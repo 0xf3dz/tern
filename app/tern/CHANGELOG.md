@@ -57,6 +57,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
+- A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
 
 ## 1.0.5
 
