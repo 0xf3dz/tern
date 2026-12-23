@@ -48,6 +48,10 @@ versions (`src/changelog.rs`).
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
 
+#### Tabs
+
+- An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status
+
 #### Plugins
 
 - Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
