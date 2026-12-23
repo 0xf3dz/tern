@@ -76,6 +76,10 @@ impl Line {
 	/// a bell's, or it has none.
 	fn source<'a>(s: &'a Session, card: &Card) -> Option<Source<'a>> {
 		let mark = card.mark?;
+		// Before reading its records, which takes its screen from its parser.
+		if mark == Mark::Bell || mark == Mark::Working && card.still {
+			return None;
+		}
 		let pane = s.pane(card.pane)?;
 		let (records, alert) = (pane.statuses(), pane.signals.alert);
 		let in_state = |state| records.filter(|r| r.iter().any(|r| r.state == state));
@@ -102,7 +106,7 @@ impl Line {
 			{
 				(reported(State::Error), None)
 			},
-			Mark::Working if !card.still => {
+			Mark::Working => {
 				// The step stands in for the agent's own text, before its jobs'.
 				(
 					pane
@@ -115,7 +119,7 @@ impl Line {
 			Mark::Done if alert == Some(Alert::Finished) || unseen(Kind::Finished).is_some() => {
 				(reported(State::Done), None)
 			},
-			Mark::Failed | Mark::Working | Mark::Done | Mark::Bell => return None,
+			Mark::Failed | Mark::Done | Mark::Bell => return None,
 		};
 		Some(Source { mark, text, blocker })
 	}
