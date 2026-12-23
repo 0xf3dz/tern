@@ -48,10 +48,15 @@ versions (`src/changelog.rs`).
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
+- The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
 
 #### Plugins
 
 - Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
+
+#### Tabs
+
+- A tab didn't show that its agent rang the bell when you had already seen that agent finish
 
 ## 1.0.5
 
