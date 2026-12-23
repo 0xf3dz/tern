@@ -703,6 +703,30 @@ fn program_status_refreshes_attention_and_progress_without_repeating_completion(
 	assert_eq!(entry.detail, "Next?", "one output batch keeps the latest question");
 }
 
+/// While tabs show what agents say, a record other than the current one
+/// changing is news too: the tab may have been showing it.
+#[test]
+fn a_record_behind_the_current_one_changing_is_news_while_tabs_show_it() {
+	let mut s = session();
+	let id = s.focus_id().expect("a pane");
+	let feed = stencil_term::Inbox::new();
+	s.pane_mut(id).expect("the pane").term =
+		Some(Terminal::remote(stencil_term::Screen::new(80, 24), Played, &feed));
+	let play = |s: &mut Session, output: &[u8]| {
+		feed.push(output);
+		s.poll()
+	};
+	const WORKING: &[u8] =
+		b"\x1b]7501;state=working:msg=TWFpbg==\x07\x1b]7501;state=working:id=job\x07";
+	const DONE: &[u8] = b"\x1b]7501;state=done\x07";
+	play(&mut s, WORKING);
+	assert_ne!(play(&mut s, DONE), Polled::State);
+	s.settings.tab_activity = true;
+	play(&mut s, WORKING);
+	assert_eq!(play(&mut s, DONE), Polled::State);
+	assert_ne!(play(&mut s, b"text"), Polled::State);
+}
+
 #[test]
 fn plugins_hear_each_agent_exit_once() {
 	struct Exited;
@@ -1509,9 +1533,9 @@ fn a_new_step_on_the_working_row_is_state_only_while_tabs_show_it() {
 	s.settings.tab_activity = false;
 	play(&mut s, &frame(6, set("label", "Building")));
 	s.settings.tab_activity = true;
-	assert_eq!(s.pane(id).expect("pane").activity().as_deref(), Some("Building"));
+	assert_eq!(s.pane(id).expect("pane").step().as_deref(), Some("Building"));
 	assert_eq!(play(&mut s, &frame(7, set("label", "Working…"))), Polled::State);
-	assert!(s.pane(id).expect("pane").activity().is_none());
+	assert!(s.pane(id).expect("pane").step().is_none());
 	assert_eq!(play(&mut s, &frame(8, set("main", "c"))), Polled::Screens);
 }
 

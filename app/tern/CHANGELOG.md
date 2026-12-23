@@ -29,6 +29,10 @@ versions (`src/changelog.rs`).
 
 - Code blocks in the Reader and Spine chat styles show their language as an icon in its GitHub color, and Copy and Run as icons that slide out on hover in Spine
 
+#### Tabs
+
+- **Show agent activity in tabs** also shows failed agents, says the state when an agent gives no text or step, and covers every block of a split tab
+
 ### Fixed
 
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open

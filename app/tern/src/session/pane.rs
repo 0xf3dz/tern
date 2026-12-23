@@ -1055,6 +1055,9 @@ pub struct PaneSignals {
 	pub since:        Option<jiff::Timestamp>,
 	/// Progress the program reported (OSC 9;4): state and percent.
 	pub progress:     Option<(ProgressState, u8)>,
+	/// Its program's status records as the tabs last read them, while
+	/// [`Settings::tab_activity`] shows what they say.
+	pub(super) told:  Records,
 }
 
 /// What views other than a pane's surface views read of its program's
@@ -1135,8 +1138,7 @@ impl SurfaceFacts {
 /// the tabs can start showing the step between frames, when the setting
 /// changes or a status message clears.
 fn silent_step(screen: &stencil_term::Screen) -> Option<String> {
-	let record = screen.status().current()?;
-	if record.state != State::Working || crate::attention::record_text(record).is_some() {
+	if !attention::works_silently(screen.status()) {
 		return None;
 	}
 	let chat = crate::agent_snapshot::chat_surface(screen).filter(|chat| chat.is_open())?;
@@ -1210,6 +1212,7 @@ impl Pane {
 				failure_seen: false,
 				since:        None,
 				progress:     None,
+				told:         Records::default(),
 			},
 			ended: None,
 			body: Body::Program,
@@ -1312,20 +1315,10 @@ impl Pane {
 		!self.hibernated && self.state().is_some_and(State::under_way)
 	}
 
-	/// What its program says it is doing while [mid-work](Self::working):
-	/// its current status record's text ([`crate::attention::record_text`]),
-	/// else the [step](crate::agent_snapshot::working_step) its chat shows.
-	pub fn activity(&self) -> Option<Cow<'_, str>> {
-		if !self.working() {
-			return None;
-		}
-		crate::attention::record_text(self.status()?)
-			.map(Cow::Borrowed)
-			.or_else(|| {
-				silent_step(self.term.as_ref()?.screen())
-					.filter(|step| !step.is_empty())
-					.map(Cow::Owned)
-			})
+	/// The step its chat shows while it works without saying at what
+	/// ([`crate::agent_snapshot::working_step`]).
+	pub fn step(&self) -> Option<String> {
+		silent_step(self.term.as_ref()?.screen()).filter(|step| !step.is_empty())
 	}
 
 	/// Whether it works: while the running command reports its status (omp
