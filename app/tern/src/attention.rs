@@ -136,9 +136,9 @@ pub fn works_silently(records: &Records) -> bool {
 			.is_none_or(|root| root.state == State::Working && record_text(root).is_none())
 }
 
-/// A hash of all a tab's line can read of `records` ([`read_first`],
-/// [`works_silently`]), 0 without any: what else a report updates (progress,
-/// tokens) leaves it be.
+/// A hash of all a tab's line and mark can read of `records` ([`read_first`],
+/// [`works_silently`], [`Records::reported`]), 0 without any: what else a
+/// report updates (progress, tokens) leaves it be.
 pub fn line_hash(records: &Records) -> u64 {
 	if records.is_empty() {
 		return 0;
@@ -150,7 +150,7 @@ pub fn line_hash(records: &Records) -> u64 {
 			read_first(records, state, |r| r.blocker),
 		)
 	});
-	stencil_hash::hash((works_silently(records), read))
+	stencil_hash::hash((records.reported(), works_silently(records), read))
 }
 
 /// `text` on one line: whitespace and control characters collapsed to single
