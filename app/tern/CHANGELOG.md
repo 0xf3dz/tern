@@ -29,6 +29,10 @@ versions (`src/changelog.rs`).
 
 - Code blocks in the Reader and Spine chat styles show their language as an icon in its GitHub color, and Copy and Run as icons that slide out on hover in Spine
 
+#### Tabs
+
+- Working tabs have a color of their own, easy to tell from failed ones, and an agent that finished out of sight keeps a green check until you view it
+
 ### Fixed
 
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open
