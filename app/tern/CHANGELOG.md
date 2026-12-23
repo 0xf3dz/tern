@@ -24,6 +24,7 @@ versions (`src/changelog.rs`).
 ### Changed
 
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
+- In many themes, running dots, timers and progress are blue or cyan instead of orange, so they no longer look like warnings
 
 #### omp & agent chats
 
@@ -31,7 +32,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
-- Working tabs have a color of their own, easy to tell from failed ones, and an agent that finished out of sight keeps a green check until you view it
+- Working tabs have a color of their own, easy to tell from failed or waiting ones, and an agent that finished out of sight keeps a green check until you view it
 
 ### Fixed
 
