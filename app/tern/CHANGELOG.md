@@ -49,6 +49,10 @@ versions (`src/changelog.rs`).
 
 - Pages that animate with view transitions could close Tern when browser blocks used WebKitGTK (2.52.6 and other versions that can turn them off)
 
+#### Tabs
+
+- Rename tab… and Tidy tab title offered an agent chat's name cut short, often to its first two words
+
 ## 1.0.4
 
 ### Added
