@@ -130,7 +130,7 @@ impl Decided {
 
 	/// How many lines longer the text gets when it is undone.
 	fn growth(&self) -> isize {
-		let breaks = |side: &str| (Rope::from(side).len_lines() - 1).cast_signed();
+		let breaks = |side: &str| stencil_textbuf::lines::count(side.as_bytes()).cast_signed();
 		breaks(&self.mine) - breaks(&self.theirs)
 	}
 }
@@ -695,16 +695,20 @@ const fn at_end(disk: &Rope, mine: &Rope, h: &Hunk) -> bool {
 	h.disk.start == disk.len_lines() || h.mine.start == mine.len_lines()
 }
 
-/// The bytes of `h` in `disk` and in `mine`: writing the first over the
-/// second takes the disk's lines.
-fn sides(disk: &Rope, mine: &Rope, h: &Hunk) -> (Range<usize>, Range<usize>) {
+/// Text to take from disk and the bytes it replaces in the buffer.
+fn sides(disk: &Rope, mine: &Rope, h: &Hunk) -> (String, Range<usize>) {
 	let mut theirs = byte_range(disk, h.disk.clone());
 	let mut yours = byte_range(mine, h.mine.clone());
 	if at_end(disk, mine, h) {
 		theirs.start = break_before(disk, h.disk.start);
 		yours.start = break_before(mine, h.mine.start);
 	}
-	(theirs, yours)
+	let mut text = disk.text(theirs).into_owned();
+	// Keep the new break separate from a preceding lone CR.
+	if text.starts_with('\n') && yours.start > 0 && mine.byte(yours.start - 1) == b'\r' {
+		text.insert(0, '\r');
+	}
+	(text, yours)
 }
 
 /// Replaces hunk `i`'s buffer lines with the disk's (one undoable edit).
@@ -718,11 +722,10 @@ fn take_disk(ui: &mut UiDocument, file_root: NodeId, root: NodeId, i: usize) {
 	let edit = with_state::<CompareView, _>(ui, root, |ui, view| {
 		let h = view.hunks.get(i).cloned()?;
 		// The hunks were computed on this text: a newer buffer re-diffs first.
-		if Some(version) != view.version {
+		if Some(version) != view.version || !view.settled() {
 			return None;
 		}
 		let (theirs, mine) = sides(&view.disk, &view.mine, &h);
-		let theirs = view.disk.text(theirs).into_owned();
 		let last = view.open() == 1;
 		if view.touch {
 			let height = view.card_height(ui, i);
@@ -903,7 +906,7 @@ mod tests {
 				line:   h.mine.start,
 				took:   true,
 				tail:   at_end(&theirs, &yours, h),
-				theirs: theirs.text(from).into_owned(),
+				theirs: from,
 				mine:   yours.text(to.clone()).into_owned(),
 			};
 			let mut text = yours.snapshot();
@@ -929,6 +932,12 @@ mod tests {
 				assert_eq!(decided.taken(&typed_on), None, "{disk:?} changed");
 			}
 		}
+
+		// A new LF must not disappear into an existing lone CR.
+		let (disk, mut mine) = (rope("one\n\n"), rope("one\r"));
+		let (text, range) = sides(&disk, &mine, &hunks(&disk, &mine)[0]);
+		mine.replace(range, &text);
+		assert!(hunks(&disk, &mine).is_empty());
 
 		// Your last line had no break after it, the disk's has.
 		let decided = Decided {
