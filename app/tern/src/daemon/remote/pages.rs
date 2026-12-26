@@ -417,17 +417,39 @@ fn route(head: &[u8], credentials: &[u8]) -> Result<Route, Refusal> {
 	if !is_token(method) || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
 		return Err(Refusal::Malformed);
 	}
+	let mut has_host = false;
+	let mut has_length = false;
 	let headers: Vec<(&str, &str)> = lines
 		.map(|line| {
-			line
+			let (name, value) = line
 				.split_once(':')
 				.filter(|(name, value)| {
 					is_token(name) && !value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
 				})
-				.map(|(name, value)| (name, value.trim()))
-				.ok_or(Refusal::Malformed)
+				.ok_or(Refusal::Malformed)?;
+			let value = value.trim_matches([' ', '\t']);
+			if name.eq_ignore_ascii_case("host") {
+				if has_host {
+					return Err(Refusal::Malformed);
+				}
+				has_host = true;
+			} else if name.eq_ignore_ascii_case("content-length") {
+				if has_length || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+					return Err(Refusal::Malformed);
+				}
+				has_length = true;
+			}
+			Ok((name, value))
 		})
 		.collect::<Result<_, _>>()?;
+	let has = |wanted: &str| {
+		headers
+			.iter()
+			.any(|&(name, _)| name.eq_ignore_ascii_case(wanted))
+	};
+	if has_length && has("transfer-encoding") {
+		return Err(Refusal::Malformed);
+	}
 	let authorized = headers.iter().any(|&(name, value)| {
 		name.eq_ignore_ascii_case("proxy-authorization")
 			&& value.split_once(' ').is_some_and(|(scheme, token)| {
@@ -464,11 +486,6 @@ fn route(head: &[u8], credentials: &[u8]) -> Result<Route, Refusal> {
 		query if query.starts_with('?') => format!("/{query}"),
 		path => path.to_owned(),
 	};
-	let has = |wanted: &str| {
-		headers
-			.iter()
-			.any(|&(name, _)| name.eq_ignore_ascii_case(wanted))
-	};
 	// `Upgrade` means something only when `Connection` names it (RFC 9110
 	// §7.8); otherwise it goes with the other connection headers.
 	let upgrade = has("upgrade")
@@ -490,7 +507,7 @@ fn route(head: &[u8], credentials: &[u8]) -> Result<Route, Refusal> {
 		}
 		let _ = write!(out, "{name}: {value}\r\n");
 	}
-	if !has("host") {
+	if !has_host {
 		let _ = write!(out, "Host: {server}\r\n");
 	}
 	if !upgrade {
@@ -660,9 +677,31 @@ mod tests {
 			" folded: a",
 			": a",
 			"no colon",
+			"Content-Length: 1, 1",
+			"Content-Length: 1, 2",
 		] {
 			let head = request("GET http://dev.lan/ HTTP/1.1", &[header], true);
 			assert_eq!(route(&head, CREDENTIALS), Err(Refusal::Malformed), "{header:?}");
+		}
+		for headers in [
+			["Content-Length: 1", "content-length: 1"],
+			["Content-Length: 1", "Content-Length: 2"],
+			["Content-Length: 1", "Transfer-Encoding: chunked"],
+			["Transfer-Encoding: chunked", "CONTENT-LENGTH: 1"],
+			["Host: dev.lan", "hOsT: other.lan"],
+		] {
+			let head = request("POST http://dev.lan/ HTTP/1.1", &headers, true);
+			assert_eq!(route(&head, CREDENTIALS), Err(Refusal::Malformed), "{headers:?}");
+		}
+		for header in ["Content-Length: 1", "Transfer-Encoding: chunked"] {
+			let head = request("POST http://dev.lan/ HTTP/1.1", &[header], true);
+			let Ok(Route::Forward { head, .. }) = route(&head, CREDENTIALS) else {
+				panic!("not forwarded: {header}");
+			};
+			assert_eq!(
+				String::from_utf8(head).expect("text"),
+				format!("POST / HTTP/1.1\r\n{header}\r\nHost: dev.lan\r\nConnection: close\r\n\r\n")
+			);
 		}
 		let kept = request("GET http://dev.lan/ HTTP/1.0", &["X-Note: a\tb é"], true);
 		let Ok(Route::Forward { head, .. }) = route(&kept, CREDENTIALS) else {
