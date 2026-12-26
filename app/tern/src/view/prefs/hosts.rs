@@ -72,17 +72,10 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			model,
 			sec,
 			&stencil_i18n::tr!("prefs.hosts.share_sessions"),
-			&if cfg!(windows) {
-				stencil_i18n::tr!(
-					"prefs.hosts.share_sessions_web",
-					machine = &crate::session::hosts::this_machine()
-				)
-			} else {
-				stencil_i18n::tr!(
-					"prefs.hosts.share_sessions_remote",
-					machine = &crate::session::hosts::this_machine()
-				)
-			},
+			&stencil_i18n::tr!(
+				"prefs.hosts.share_sessions_remote",
+				machine = &crate::session::hosts::this_machine()
+			),
 			|s| s.share_sessions,
 			|s, v| s.share_sessions = v,
 		);

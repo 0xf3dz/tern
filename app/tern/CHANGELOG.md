@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Settings › Hosts › Share sessions incorrectly said phones and other computers couldn't connect to Windows
+
 ## 1.0.4
 
 ### Added
