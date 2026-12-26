@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+#### Plugins
+
+- Go SDK: `tern.Encode` also returns an error, for a verb or parameter that cannot be framed
+
+### Fixed
+
+#### Plugins
+
+- Go, Python and TypeScript SDKs: an image or file type from an untrusted source could write its own escape sequences to the terminal, such as setting the clipboard
+
 ## 1.0.4
 
 ### Added

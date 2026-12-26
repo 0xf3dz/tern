@@ -336,14 +336,36 @@ export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
    return out;
 }
 
-/** One APC string: `ESC _ tsp;<verb>;<params>;<body> ESC \`. */
+/**
+ * One APC string: `ESC _ tsp;<verb>;<params>;<body> ESC \`. Throws a `RangeError`
+ * for a byte the framing does not allow: an ESC in the verb or a parameter would
+ * end the message early and leave the rest to the terminal as escape sequences.
+ */
 function apc(verb: string, params: readonly Param[], body: Uint8Array): Uint8Array {
+   if (verb === '' || !encoder.encode(verb).every(valueByte)) {
+      throw new RangeError(`invalid verb ${JSON.stringify(verb)}`);
+   }
    let head = `${verb};`;
-   for (const [key, value] of params) head += `${key}=${value};`;
+   for (const [key, value] of params) {
+      if (
+         key === '' ||
+         !encoder.encode(key).every(keyByte) ||
+         !encoder.encode(value).every(valueByte)
+      ) {
+         throw new RangeError(
+            `invalid parameter ${JSON.stringify(key)}=${JSON.stringify(value)}: a value is printable ASCII without spaces or ';'`
+         );
+      }
+      head += `${key}=${value};`;
+   }
    return concatBytes([APC_START, encoder.encode(head), body, ST]);
 }
 
-/** Frames `body` as one message of `verb`, chunked when it is over the limit. */
+/**
+ * Frames `body` as one message of `verb`, chunked when it is over the limit.
+ * Throws a `RangeError` when the verb, a parameter or the chunk id holds a byte
+ * that the framing does not allow.
+ */
 export function encodeMessage(
    verb: string,
    body: string | Uint8Array,
@@ -387,7 +409,10 @@ export function blobId(bytes: Uint8Array): string {
    return createHash('sha256').update(bytes).digest('hex');
 }
 
-/** Encodes a blob (`b`); throws a `RangeError` for more than 16 MiB. */
+/**
+ * Encodes a blob (`b`); throws a `RangeError` for more than 16 MiB, or a `mime`
+ * that is not printable ASCII without spaces or `;`.
+ */
 export function encodeBlob(
    bytes: Uint8Array,
    mime?: string,
