@@ -16,6 +16,7 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Cutting the last two lines with multiple cursors could crash the code editor when the file had no trailing newline
+- The editor could crash when toggling an empty block comment or toggling comments with multiple cursors on the same line in files such as CSS and HTML
 
 ## 1.0.4
 
