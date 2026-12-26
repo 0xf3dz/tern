@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Go SDK programs on Unix could hang and use a full CPU core after their input closed
+
 ## 1.0.4
 
 ### Added
