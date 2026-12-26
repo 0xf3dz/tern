@@ -353,7 +353,8 @@ impl Screen {
 		}
 		// A taller window is filled with lines from the scrollback when asked.
 		if main_active && self.config.scrollback_fill_enlarged_window {
-			while self.cursor.row + 1 < rows && rows - self.cursor.row > lines_after_cursor {
+			let extra = (rows - self.cursor.row).saturating_sub(lines_after_cursor);
+			for _ in 0..extra.min(rows - main_fitted.content_after) {
 				if !self.pull_down_from_history() {
 					break;
 				}
@@ -375,6 +376,8 @@ impl Screen {
 		// before the shell redraws it.
 		if !prompt_lines.is_empty() {
 			let start = self.cursor.row.saturating_sub(prompt_above_cursor);
+			// A prompt clipped at the top is pasted starting at row zero instead.
+			self.cursor.row = (start + prompt_above_cursor).min(rows - 1);
 			for (offset, line) in prompt_lines.into_iter().enumerate() {
 				let Some(row) = self.grid.get_mut(start + offset) else {
 					break;

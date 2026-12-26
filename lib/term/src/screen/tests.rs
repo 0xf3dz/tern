@@ -636,6 +636,27 @@ fn resize_narrower_tracks_the_cursor_after_wrapped_rows_spill() {
 }
 
 #[test]
+fn narrowing_does_not_replace_wrapped_output_with_history() {
+	let mut s = numbered();
+	s.feed("\rab世\x1b[2;1H".as_bytes());
+	s.resize(3, 3);
+	assert_eq!(rows(&s), ["7", "ab", "世"]);
+	assert_eq!(s.cursor(), Some((0, 0)));
+	s.resize(3, 4);
+	assert_eq!(rows(&s), ["6", "7", "ab", "世"]);
+	assert_eq!(s.cursor(), Some((1, 0)));
+}
+
+#[test]
+fn resize_keeps_input_on_the_cursor_row_when_the_prompt_start_spills() {
+	let mut s = screen(10, 6, "\x1b[6;1H\x1b7\x1b[Hone\r\n\x1b]133;A\x07top\r\n$ x");
+	s.resize(10, 4);
+	s.feed(b"!");
+	assert_eq!(rows(&s), ["top", "$ x!", "", ""]);
+	assert_eq!(s.prompt_mark(0), Prompt::Start);
+}
+
+#[test]
 fn resize_restores_the_prompt_above_a_saved_blank_row() {
 	let mut s = screen(10, 6, "\x1b[6;1H\x1b7\x1b[Hone\r\ntwo\r\n\x1b]133;A\x07top\r\n$ x");
 	s.resize(10, 4);
