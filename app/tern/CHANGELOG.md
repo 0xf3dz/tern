@@ -21,6 +21,7 @@ versions (`src/changelog.rs`).
 - Opening NumPy archives or PyTorch checkpoints could crash when archive entries had non-ASCII names
 - Org files with accented or non-Latin letters in a `#+` line could not be shown formatted
 - Listing files with `eza -l` could crash Tern when one row had a much longer size or user name
+- Spreadsheets with certain custom number formats (for example a CJK date format) could fail to open
 
 ## 1.0.4
 
