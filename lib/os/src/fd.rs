@@ -161,25 +161,15 @@ pub fn recv(socket: impl AsFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd
 			return Err(error);
 		}
 	};
-	let mut fds = Vec::new();
-	// SAFETY: `recvmsg` filled `msg`'s control buffer with whole headers
-	// up to `msg_controllen`, which CMSG_FIRSTHDR and CMSG_NXTHDR walk;
-	// each SCM_RIGHTS header's data holds descriptor numbers this process
-	// owns now, read unaligned.
-	unsafe {
-		let mut header = libc::CMSG_FIRSTHDR(&raw const msg);
-		while !header.is_null() {
-			if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
-				let data = libc::CMSG_DATA(header);
-				let len = (*header).cmsg_len as usize - data.offset_from(header.cast::<u8>()) as usize;
-				let data = data.cast::<RawFd>();
-				for at in 0..len / size_of::<RawFd>() {
-					fds.push(OwnedFd::from_raw_fd(data.add(at).read_unaligned()));
-				}
-			}
-			header = libc::CMSG_NXTHDR(&raw const msg, header);
-		}
-	}
+	// SAFETY: `recvmsg` filled `msg`'s control buffer up to
+	// `msg_controllen`; the descriptors numbered there are this process's
+	// now, and nothing else owns them.
+	let fds: Vec<OwnedFd> = unsafe {
+		received(&msg)
+			.into_iter()
+			.map(|fd| OwnedFd::from_raw_fd(fd))
+			.collect()
+	};
 	if msg.msg_flags & libc::MSG_CTRUNC != 0 {
 		return Err(io::Error::new(
 			io::ErrorKind::InvalidData,
@@ -191,6 +181,38 @@ pub fn recv(socket: impl AsFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd
 		set_on_exec(fd, OnExec::Close)?;
 	}
 	Ok((read, fds))
+}
+
+/// The descriptor numbers in the control data `msg` received.
+///
+/// Only those within `msg_controllen`: where the control buffer was too
+/// small (`MSG_CTRUNC`), macOS leaves `cmsg_len` at the length sent.
+///
+/// # Safety
+/// `msg_control` points at `msg_controllen` readable bytes, aligned for
+/// `cmsghdr`, that hold control messages.
+unsafe fn received(msg: &libc::msghdr) -> Vec<RawFd> {
+	let mut fds = Vec::new();
+	#[allow(clippy::unnecessary_cast, reason = "the field is a `u32` on macOS")]
+	let end = msg.msg_control.addr() + msg.msg_controllen as usize;
+	// SAFETY: CMSG_FIRSTHDR and CMSG_NXTHDR return only headers that lie
+	// within `msg_controllen`; numbers are read up to `end`, unaligned.
+	unsafe {
+		let mut header = libc::CMSG_FIRSTHDR(msg);
+		while !header.is_null() {
+			if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
+				let data = libc::CMSG_DATA(header).cast::<RawFd>();
+				let len = (header.addr() + (*header).cmsg_len as usize)
+					.min(end)
+					.saturating_sub(data.addr());
+				for at in 0..len / size_of::<RawFd>() {
+					fds.push(data.add(at).read_unaligned());
+				}
+			}
+			header = libc::CMSG_NXTHDR(msg, header);
+		}
+	}
+	fds
 }
 
 #[cfg(test)]
@@ -221,6 +243,42 @@ mod tests {
 		let mut out = String::new();
 		reader.read_to_string(&mut out).expect("reads");
 		assert_eq!(out, "through");
+	}
+
+	/// The descriptor numbers read from one `SCM_RIGHTS` message whose
+	/// header says `cmsg_len` bytes, of which `controllen` arrived; the
+	/// numbers 10, 11, … fill the buffer well past those.
+	fn numbers(cmsg_len: u32, controllen: u32) -> Vec<RawFd> {
+		let mut control = [0u64; 16];
+		// SAFETY: zero is a valid `msghdr`: no name, no buffers.
+		let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+		msg.msg_control = control.as_mut_ptr().cast();
+		msg.msg_controllen = controllen as _;
+		// SAFETY: the buffer has room for a header and the 8 numbers
+		// written, and is longer than any `controllen` the tests pass.
+		unsafe {
+			let header = libc::CMSG_FIRSTHDR(&raw const msg);
+			(*header).cmsg_level = libc::SOL_SOCKET;
+			(*header).cmsg_type = libc::SCM_RIGHTS;
+			(*header).cmsg_len = cmsg_len as _;
+			let data = libc::CMSG_DATA(header).cast::<RawFd>();
+			for at in 0..8 {
+				data.add(at).write_unaligned(10 + at as RawFd);
+			}
+			received(&msg)
+		}
+	}
+
+	/// macOS truncates the control data but not the length its header says.
+	#[test]
+	fn a_truncated_message_brings_only_the_descriptors_that_arrived() {
+		// SAFETY: CMSG_LEN only computes a size.
+		let len = |fds: u32| unsafe { libc::CMSG_LEN(fds * size_of::<RawFd>() as u32) };
+		assert_eq!(numbers(len(2), len(2)), [10, 11], "whole");
+		assert_eq!(numbers(len(6), len(2)), [10, 11], "cut after a number");
+		assert_eq!(numbers(len(6), len(2) + 2), [10, 11], "cut within a number");
+		assert_eq!(numbers(len(6), len(0)), [], "cut after the header");
+		assert_eq!(numbers(len(0) - 1, len(2)), [], "shorter than a header");
 	}
 
 	#[test]
