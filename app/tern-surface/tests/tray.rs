@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 use stencil_math::Vec2;
-use stencil_ui::{InputEvent, Key, Modifiers, NodeId};
+use stencil_ui::{InputEvent, Key, Modifiers, NodeId, ScrollPhase};
 use tern_surface::{Chat, Output, tray, view::MenuItem};
 
 use crate::support::Pane;
@@ -2062,6 +2062,70 @@ fn a_press_the_row_scrolls_under_clicks_nothing() {
 	p.release(at);
 	p.sync();
 	assert_eq!(events(&mut p), [] as [Value; 0]);
+}
+
+/// Turns the wheel by `dy` px at `at`.
+fn wheel(p: &mut Pane, at: Vec2, dy: f32, precise: bool) {
+	p.app.ui.handle_input(InputEvent::Wheel {
+		x: at.x,
+		y: at.y,
+		dx: 0.0,
+		dy,
+		precise,
+		phase: ScrollPhase::None,
+		momentum: ScrollPhase::None,
+		mods: Modifiers::default(),
+	});
+}
+
+#[test]
+fn a_mouse_notch_moves_the_row_one_card_whatever_its_px() {
+	let ids: Vec<String> = (0..12).map(|i| format!("w{i}")).collect();
+	let cards: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "running")).collect();
+	// A notch's px on macOS, on Linux and on Windows (three lines).
+	for notch in [40.0, 53.0, 100.0] {
+		let mut p = pane(&cards);
+		let s = strip(&p);
+		let at = p.app.ui.rect(s).raw().center();
+		let mut x = |id: &str| {
+			let el = p.el(id).expect("card drawn");
+			p.app.ui.rect(el).raw().x
+		};
+		let card = x("w1") - x("w0");
+		p.move_to(at);
+		for (turns, want) in [(&[1.0][..], 1.0), (&[1.0, 1.0], 3.0), (&[-1.0], 2.0)] {
+			for turn in turns {
+				wheel(&mut p, at, turn * notch, false);
+			}
+			for _ in 0..60 {
+				p.pass(16.0);
+			}
+			let shown = p.app.ui.node(s).scroll.x / card;
+			assert!((shown - want).abs() < 0.05, "{notch} px, {turns:?}: at card {shown}, not {want}");
+		}
+		// A trackpad's travel adds up to a card.
+		for _ in 0..4 {
+			wheel(&mut p, at, tray::WHEEL_STEP / 4.0, true);
+		}
+		for _ in 0..60 {
+			p.pass(16.0);
+		}
+		let shown = p.app.ui.node(s).scroll.x / card;
+		assert!((shown - 3.0).abs() < 0.05, "a trackpad's {} px: at card {shown}", tray::WHEEL_STEP);
+	}
+}
+
+#[test]
+fn on_one_line_a_mouse_notch_rolls_one_card() {
+	let mut p = pane(&[("a", "running"), ("b", "running"), ("c", "running"), ("d", "running")]);
+	room(&mut p, tray::ROW_H);
+	assert_eq!(tier(&p), "tier-row");
+	let at = p.app.ui.rect(p.el("a").expect("card drawn")).raw().center();
+	for (turn, want) in [(1.0, "b"), (1.0, "c"), (-1.0, "b")] {
+		wheel(&mut p, at, turn * 100.0, false);
+		p.sync();
+		assert_eq!(selected(&p).as_deref(), Some(want));
+	}
 }
 
 #[test]

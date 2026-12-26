@@ -43,6 +43,7 @@ versions (`src/changelog.rs`).
 
 - Prompts queued by plugins could be sent to a different chat, or run at the shell, after the intended chat closed
 - An approval's Needs you card could offer a text reply instead of Allow and Deny until you switched panes
+- One mouse wheel notch over the row of agents above the composer jumped to its first or last card; it now moves one card
 
 ## 1.0.4
 
