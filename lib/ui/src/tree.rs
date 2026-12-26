@@ -1893,18 +1893,18 @@ impl Document {
 			self.remove(child);
 			return;
 		}
-		// Only a node with children can be an ancestor, so building a tree
-		// never pays for the walk.
+		let node = &self.nodes[child];
+		let reorder = node.parent == Some(parent);
 		if parent == child
-			|| !self.nodes[child].children.is_empty() && self.ancestors(parent).any(|n| n == child)
+			|| !reorder && !node.children.is_empty() && self.ancestors(parent).any(|n| n == child)
 		{
 			return;
 		}
-		if before == Some(child) && self.parent(child) == Some(parent) {
+		if before == Some(child) && reorder {
 			return;
 		}
 		// Sibling reorders keep a projected prefix attached to its owner.
-		let prefix = if !self.item_prefixes.is_empty() && self.parent(child) == Some(parent) {
+		let prefix = if !self.item_prefixes.is_empty() && reorder {
 			self.item_prefixes.remove(&child)
 		} else {
 			None
