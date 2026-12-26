@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Carly
+
+- Carly's reply no longer showed stray dots and blank lines left by the steps she took before answering
+
 ## 1.0.4
 
 ### Added

@@ -131,12 +131,13 @@ fn finish(exchanges: &mut [Exchange], texts: &mut Vec<String>) {
 }
 
 /// A reply from its assistant messages' `texts`: each trimmed, the empty
-/// ones dropped, a blank line apart (a turn's, and a history exchange's).
+/// ones and bare `.`/`…` placeholders (a tool-call turn's filler) dropped, a
+/// blank line apart (a turn's, and a history exchange's).
 pub(crate) fn reply<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
 	texts
 		.into_iter()
 		.map(str::trim)
-		.filter(|text| !text.is_empty())
+		.filter(|text| !text.chars().all(|c| matches!(c, '.' | '\u{2026}')))
 		.collect::<Vec<_>>()
 		.join("\n\n")
 }
@@ -178,6 +179,16 @@ mod tests {
 
 	fn label(name: &str) -> String {
 		format!("label of {name}")
+	}
+
+	#[test]
+	fn reply_drops_placeholder_texts_but_keeps_a_real_preface() {
+		assert_eq!(reply([".", " . ", "\u{2026}", "The answer.", "..."]), "The answer.");
+		assert_eq!(reply([".", "\u{2026}"]), "");
+		assert_eq!(
+			reply(["Checking.", ".", "The build ran out of disk."]),
+			"Checking.\n\nThe build ran out of disk."
+		);
 	}
 
 	#[test]
