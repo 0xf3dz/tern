@@ -31,6 +31,7 @@ versions (`src/changelog.rs`).
 - An update could end your programs when the session daemon was slow to save its sessions (Linux)
 - Password and secret fields could leak their text into surrounding accessibility labels and descriptions
 - Compare with disk: Take disk could join two lines, or do nothing, at the end of a file without a final newline
+- A damaged session snapshot could wipe text already restored
 
 ## 1.0.4
 
