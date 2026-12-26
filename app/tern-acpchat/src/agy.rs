@@ -21,6 +21,11 @@ mod steps;
 use steps::Progress;
 pub use steps::Step;
 
+/// How many bytes of text go into a prompt that passes earlier messages along.
+/// Antigravity (1.5.32 to 1.6.4) cuts one after 190 KB, and what the user just
+/// wrote stands at its end.
+pub const REWOUND_PROMPT: usize = 128 * 1024;
+
 const POLL: Duration = Duration::from_millis(500);
 const DISCOVERY: u8 = 30;
 const SETTLE: u8 = 10;

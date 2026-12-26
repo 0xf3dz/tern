@@ -16,6 +16,7 @@ use super::{
 	sign_in::auth_need,
 };
 use crate::{
+	agy,
 	composer::Attachment,
 	model::{self, Entry, Tone, User},
 	osc, prompt,
@@ -437,6 +438,17 @@ impl App {
 		self.drain_queue(ui);
 	}
 
+	/// What goes ahead of `new` in a session that began without the messages
+	/// before it: all of them, for Antigravity as many as it reads along.
+	pub(super) fn earlier_messages(&self, new: &prompt::Prompt) -> Option<acp::ContentBlock> {
+		let room = if self.agy() {
+			agy::REWOUND_PROMPT.saturating_sub(new.text_len())
+		} else {
+			usize::MAX
+		};
+		self.transcript.rewind_context(room)
+	}
+
 	/// Sends `prompt` as `session/prompt`.
 	fn prompt(&mut self, ui: &mut Ui, prompt: Queued) {
 		let Some(session) = self.session.id.clone() else {
@@ -446,7 +458,7 @@ impl App {
 		if built.blocks.is_empty() {
 			return;
 		}
-		if let Some(history) = self.transcript.rewind_context() {
+		if let Some(history) = self.earlier_messages(&built) {
 			built.blocks.insert(0, history);
 		}
 		self.transcript.submit_user(User {
