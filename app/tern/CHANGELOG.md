@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Closing a running tab from the drawer asked in a dialog mostly off screen, and nothing else took a tap
+
 ## 1.0.4
 
 ### Added
