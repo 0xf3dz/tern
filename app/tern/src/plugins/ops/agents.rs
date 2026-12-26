@@ -204,13 +204,27 @@ fn queue(app: &mut Tern, id: u64, prompt: String, carly: bool) {
 pub(crate) struct QueuedPrompt {
 	text: String,
 	chat: Option<ChatTarget>,
+	launch: Option<(u64, u64)>,
 }
 
 impl QueuedPrompt {
 	/// Holds the first prompt of a newly launched agent until it identifies
 	/// itself.
 	pub(crate) const fn new(text: String) -> Self {
-		Self { text, chat: None }
+		Self { text, chat: None, launch: None }
+	}
+
+	fn delivery(&mut self, pane: &Pane) -> Result<Option<Delivery>, DeliveryError> {
+		if self.chat.is_none() {
+			if pane.agent.command.is_none()
+				&& (self.launch != Some((pane.terminal_instance(), pane.commands.generation))
+					|| !pane.is_agent())
+			{
+				return Err(DeliveryError::ChatGone);
+			}
+			self.chat = ChatTarget::capture(pane);
+		}
+		ready(pane, &self.text, self.chat.as_mut())
 	}
 
 	/// Text displayed for an agent whose first prompt is still queued.
@@ -234,7 +248,15 @@ struct ChatTarget {
 impl ChatTarget {
 	fn capture(pane: &Pane) -> Option<Self> {
 		if pane.hibernated || pane.waking {
-			return Some(Self { surface: None, session: pane.wake_target() });
+			let session = pane.wake_target();
+			if session.is_none()
+				&& let Some(command) = &pane.agent.command
+				&& !crate::program::Program::launches_chat(command)
+				&& pane.hibernate_meta.as_ref().is_some_and(|m| m.header.is_empty())
+			{
+				return None;
+			}
+			return Some(Self { surface: None, session });
 		}
 		let screen = pane.term.as_ref()?.screen();
 		let surface = screen
@@ -269,16 +291,22 @@ impl ChatTarget {
 		let surface = live
 			.filter(|s| s.listens() && is_chat(pane, screen, s))
 			.ok_or(DeliveryError::ChatGone)?;
+		if self.session.is_none() {
+			self.session = pane.wake_target();
+		}
 		if let Some(session) = &self.session {
 			let (name, expected) = match session {
 				SessionHandle::Omp(file) => (OMP_SESSION_VAR, file),
 				SessionHandle::Acp(id) => (ACP_SESSION_VAR, id),
 			};
-			if !screen
-				.user_vars()
-				.iter()
-				.any(|(key, value)| key == name && value == expected)
+			let current = screen.user_vars().iter().find(|(key, _)| key == name);
+			if current.is_none()
+				&& (screen.surfaces().composer_unready()
+					|| (surface.speaks_omp() && surface.doc().focus().is_none()))
 			{
+				return Ok(false);
+			}
+			if current.is_none_or(|(_, value)| value != expected) {
 				return Err(DeliveryError::ChatGone);
 			}
 		}
@@ -417,10 +445,7 @@ pub fn poll(session: &mut Session) -> bool {
 		let Some(mut prompt) = pane.agent.prompt.take() else {
 			continue;
 		};
-		if prompt.chat.is_none() {
-			prompt.chat = ChatTarget::capture(pane);
-		}
-		match ready(pane, &prompt.text, prompt.chat.as_mut()) {
+		match prompt.delivery(pane) {
 			Ok(Some(delivery)) => {
 				type_prompt(pane, &prompt.text, delivery);
 				changed = true;
@@ -496,8 +521,12 @@ fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<A
 			type_prompt(pane, prompt, delivery);
 			Admission::Accepted
 		} else {
-			pane.agent.prompt =
-				Some(QueuedPrompt { text: prompt.to_owned(), chat: ChatTarget::capture(pane) });
+			let mut queued = QueuedPrompt::new(prompt.to_owned());
+			queued.chat = ChatTarget::capture(pane);
+			if queued.chat.is_none() && pane.agent.command.is_none() {
+				queued.launch = Some((pane.terminal_instance(), pane.commands.generation));
+			}
+			pane.agent.prompt = Some(queued);
 			pane.agent.pending = true;
 			app.session.wake_pane(id);
 			Admission::Queued
