@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A file path clicked in a slow remote host's terminal opened over what you did next
+
 ## 1.0.4
 
 ### Added
