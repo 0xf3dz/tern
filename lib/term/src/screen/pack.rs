@@ -413,6 +413,9 @@ impl<'a> Reader<'a> {
 		for shift in (7..64).step_by(7) {
 			let byte = *self.buf.get(self.at).ok_or(Corrupt)?;
 			self.at += 1;
+			if shift == 63 && byte > 1 {
+				return Err(Corrupt);
+			}
 			value |= u64::from(byte & 0x7f) << shift;
 			if byte < 0x80 {
 				return Ok(value);
@@ -1567,6 +1570,15 @@ mod tests {
 	}
 
 	#[test]
+	fn an_overflowing_segment_varint_is_corrupt() {
+		// A length of 2^64 + 1 must not truncate to one cell.
+		let raw = [
+			0, 1, SEG_PLAIN, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 1, b'a',
+		];
+		assert_eq!(decode_lines(&raw), Err(Corrupt));
+	}
+
+	#[test]
 	fn a_segment_past_the_end_of_its_line_is_corrupt() {
 		for seg in [SEG_BLANK, SEG_PLAIN] {
 			// One cell too many, and a length that wraps the cells read so far.
@@ -1582,6 +1594,10 @@ mod tests {
 				if seg == SEG_PLAIN {
 					w.str("bc");
 				}
+				// A wrapped cell count could otherwise accept this complete suffix.
+				w.u8(SEG_PLAIN);
+				w.size(2);
+				w.str("cd");
 				assert_eq!(decode_live(&w.0), Err(Corrupt), "segment {seg:#x} of {len}");
 				assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), false), Err(Corrupt));
 				assert!(remap_live_links(&w.0, &mut |id| id).is_err());
