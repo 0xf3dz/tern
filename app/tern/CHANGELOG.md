@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The editor could crash when scanning CSS colors near multibyte characters
+
 ## 1.0.4
 
 ### Added

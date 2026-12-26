@@ -210,7 +210,8 @@ fn try_css_func(text: &str, i: usize) -> Option<(usize, Rgba)> {
 		return None;
 	};
 	// Bound closing parenthesis search so malformed lines stay O(1).
-	let search = &rest[prefix_len..rest.len().min(prefix_len + 80)];
+	let limit = rest.floor_char_boundary(rest.len().min(prefix_len + 80));
+	let search = &rest[prefix_len..limit];
 	let close = search.find(')')?;
 	let end = i + prefix_len + close + 1;
 	let full = &text[i..end];
@@ -352,6 +353,29 @@ mod tests {
 		// oklch(0.628 0.2577 29.23) ≈ pure red
 		let d = spans[3].2.to_rgba8();
 		assert!(d.0[0] >= 250 && d.0[1] <= 5 && d.0[2] <= 5);
+	}
+
+	#[test]
+	fn skips_unclosed_css_functions_at_utf8_cutoff() {
+		let padding = "a".repeat(79);
+		for prefix in ["rgb(", "rgba(", "hsl(", "hsla(", "oklch("] {
+			let line = format!("{prefix}{padding}é");
+			assert!(find_color_spans(&line).is_empty(), "{prefix}");
+		}
+	}
+
+	#[test]
+	fn detects_css_swatch_before_utf8_cutoff() {
+		let line = format!("rgb({:79}é", "255, 0, 0)");
+		let swatches = scan_swatches(&line, 0, 0, 4);
+		assert_eq!(swatches.len(), 1);
+		assert_eq!(swatches[0].color.to_rgba8(), Rgba8([255, 0, 0, 255]));
+	}
+
+	#[test]
+	fn ignores_css_function_closed_beyond_lookahead() {
+		let line = format!("rgb({:80})", "255, 0, 0");
+		assert!(find_color_spans(&line).is_empty());
 	}
 
 	#[test]
