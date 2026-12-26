@@ -40,6 +40,7 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - An approval arriving in a chat that already had focus could stay hidden, and its Needs you card offered a reply instead of Allow / Deny
+- Mermaid diagrams could become unreadable in floating panels
 
 ## 1.0.4
 
