@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Searching a font picker could crash Tern when a listed font's name starts with `İ`
+
 ## 1.0.4
 
 ### Added
