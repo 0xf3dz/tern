@@ -38,7 +38,8 @@
 //! share the row equally (a lone card at most [`LONE`]), else the row
 //! scrolls sideways a card at a time (`.over`: CSS snaps per card, fades
 //! the side that has more and shows the chevrons there on hover, which page
-//! by `k`; a vertical wheel moves it a card per [`WHEEL_STEP`] px), and the
+//! by `k`; a mouse wheel moves it a card a notch, a trackpad's vertical
+//! travel a card per [`WHEEL_STEP`] px), and the
 //! scrubber under it maps every card: its state's color, the visible window
 //! underlined, a dot over the selection; hovering names the card, a press or
 //! drag scrolls there live and the release selects and centres it. Narrow
@@ -346,7 +347,7 @@ pub const MIN_CARD: f32 = 200.0;
 pub const LONE: f32 = 360.0;
 /// Under this row width (CSS px) a page holds one card.
 pub const NARROW: f32 = 420.0;
-/// The vertical wheel distance (px) that moves the row one card.
+/// The vertical trackpad travel (px) that moves the row one card.
 pub const WHEEL_STEP: f32 = 80.0;
 /// The closer look's panel height (CSS px).
 pub const PEEK_H: f32 = 152.0;
@@ -2421,8 +2422,19 @@ fn first_shown(ui: &UiDocument, t: &Tray) -> usize {
 	first
 }
 
+/// How far a vertical wheel event of `d` px goes towards the next card: a
+/// mouse notch the whole [`WHEEL_STEP`], as its px differ by platform and
+/// system setting; a trackpad its own travel.
+const fn wheel_travel(ev: &Event, d: f32) -> f32 {
+	if ev.precise {
+		d
+	} else {
+		WHEEL_STEP.copysign(d)
+	}
+}
+
 /// A wheel over the cards: a vertical one moves the row sideways, a card a
-/// [`WHEEL_STEP`]; a sideways one scrolls it natively.
+/// [`WHEEL_STEP`] of [`wheel_travel`]; a sideways one scrolls it natively.
 fn wheel(ui: &mut UiDocument, t: &mut Tray, ev: &mut Event) {
 	let d = ev.delta;
 	if t.tier == Tier::Row {
@@ -2439,7 +2451,7 @@ fn wheel(ui: &mut UiDocument, t: &mut Tray, ev: &mut Event) {
 		t.wheel = (0.0, None, now);
 	}
 	t.wheel.2 = now;
-	t.wheel.0 += if ev.precise { d.y } else { d.y * 33.0 };
+	t.wheel.0 += wheel_travel(ev, d.y);
 	#[expect(clippy::cast_possible_truncation, reason = "whole steps")]
 	let steps = (t.wheel.0 / WHEEL_STEP).trunc() as i64;
 	if steps == 0 {
@@ -2463,7 +2475,7 @@ fn wheel(ui: &mut UiDocument, t: &mut Tray, ev: &mut Event) {
 }
 
 /// A wheel over the row tier's line: it rolls through the cards, one per
-/// [`WHEEL_STEP`] px.
+/// [`WHEEL_STEP`] of [`wheel_travel`].
 fn roll(ui: &mut UiDocument, t: &mut Tray, ev: &mut Event, d: f32) {
 	if t.cards.is_empty() {
 		return;
@@ -2475,7 +2487,7 @@ fn roll(ui: &mut UiDocument, t: &mut Tray, ev: &mut Event, d: f32) {
 		t.wheel = (0.0, None, now);
 	}
 	t.wheel.2 = now;
-	t.wheel.0 += if ev.precise { d } else { d * 33.0 };
+	t.wheel.0 += wheel_travel(ev, d);
 	#[expect(clippy::cast_possible_truncation, reason = "whole steps")]
 	let steps = (t.wheel.0 / WHEEL_STEP).trunc() as i64;
 	if steps == 0 {

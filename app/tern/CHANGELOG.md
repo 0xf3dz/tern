@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- One mouse wheel notch over the row of agents above the composer jumped to its first or last card; it now moves one card
+
 ## 1.0.4
 
 ### Added
