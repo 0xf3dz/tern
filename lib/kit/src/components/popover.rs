@@ -908,7 +908,9 @@ mod tests {
 		let root = doc.create(Tag::Div);
 		let body = doc.body();
 		doc.append(body, root);
-		Popover::new().key_scope(KeyScope::Back).attach(&mut doc, root);
+		Popover::new()
+			.key_scope(KeyScope::Back)
+			.attach(&mut doc, root);
 		Popover::new().attach(&mut doc, root);
 		assert!(!doc.layer_owns_back(), "reattaching without a scope restores the default");
 

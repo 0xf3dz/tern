@@ -696,7 +696,10 @@ fn add_file<'a>(
 	let index = files.len();
 	let mut n = index;
 	let mut path = format!("{dir}/{name}");
-	while files.iter().any(|(other, _)| other.eq_ignore_ascii_case(&path)) {
+	while files
+		.iter()
+		.any(|(other, _)| other.eq_ignore_ascii_case(&path))
+	{
 		n += 1;
 		path = format!("{dir}/{n}-{name}");
 	}
@@ -709,10 +712,13 @@ fn add_file<'a>(
 fn sanitize_export_filename(raw: &str) -> Option<&str> {
 	let base = raw.rsplit(['/', '\\']).next()?;
 	let stem = base.split('.').next()?.trim_ascii_end();
-	let port = stem.as_bytes().split_first_chunk::<3>().is_some_and(|(kind, digit)| {
-		(kind.eq_ignore_ascii_case(b"COM") || kind.eq_ignore_ascii_case(b"LPT"))
-			&& matches!(digit, [b'0'..=b'9'] | [0xc2, 0xb9 | 0xb2 | 0xb3])
-	});
+	let port = stem
+		.as_bytes()
+		.split_first_chunk::<3>()
+		.is_some_and(|(kind, digit)| {
+			(kind.eq_ignore_ascii_case(b"COM") || kind.eq_ignore_ascii_case(b"LPT"))
+				&& matches!(digit, [b'0'..=b'9'] | [0xc2, 0xb9 | 0xb2 | 0xb3])
+		});
 	if base.is_empty()
 		|| base.ends_with([' ', '.'])
 		|| base.contains('\0')
@@ -1242,6 +1248,34 @@ mod tests {
 			} else {
 				assert!(bytes.starts_with(b"<?xml"), "{name}");
 			}
+		}
+	}
+
+	#[test]
+	fn exported_files_stay_in_their_folder_and_apart() {
+		let nb = Notebook::parse(
+			r#"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[
+			{"id":"a","cell_type":"code","execution_count":1,"metadata":{},"source":"","outputs":[
+			{"output_type":"display_data","metadata":{"filename":"../../one/plot.png"},"data":{"image/png":"b25l"}},
+			{"output_type":"display_data","metadata":{"filename":"..\\two\\Plot.png"},"data":{"image/png":"dHdv"}},
+			{"output_type":"display_data","metadata":{"filename":"NUL.png"},"data":{"image/png":"bnVs"}}]},
+			{"id":"b","cell_type":"markdown","metadata":{},"source":"![up](attachment:../../plot.png)",
+			"attachments":{"../../plot.png":{"image/png":"dXA="}}}]}"#,
+		)
+		.unwrap();
+		let (text, files) = markdown(&nb, "n");
+		let bytes: Vec<&[u8]> = files.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+		assert_eq!(bytes, [b"one".as_slice(), b"two", b"nul", b"up"]);
+		let mut seen = Vec::new();
+		for (path, _) in &files {
+			let name = path
+				.strip_prefix("n_files/")
+				.expect("inside the export's folder");
+			assert!(!name.contains(['/', '\\']) && name != "..", "{path}");
+			assert!(!name.to_ascii_lowercase().starts_with("nul"), "{path}");
+			assert!(!seen.contains(&path.to_ascii_lowercase()), "{path} is written twice");
+			seen.push(path.to_ascii_lowercase());
+			assert!(text.contains(&format!("({path})")), "{path} is not linked in {text}");
 		}
 	}
 

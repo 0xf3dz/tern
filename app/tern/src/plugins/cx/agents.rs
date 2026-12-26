@@ -1205,6 +1205,26 @@ mod tests {
 	}
 
 	#[test]
+	fn agents_prompts_queued_before_the_chat_opens_never_reach_the_shell() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.session.new_block(crate::settings::BlockKind::Shell);
+		let id = app.session.focus_id().expect("shell pane");
+		let mut screen = stencil_term::Screen::new(80, 24);
+		screen.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C;cmdline=omp\x07");
+		let input = attach(&mut app.session, id, screen);
+		assert!(app.session.pane(id).expect("shell pane").is_agent());
+
+		submit(&mut app, id, "rm -rf notes").expect("queued ask");
+		assert!(!poll(&mut app.session), "omp has not opened its chat yet");
+		assert!(input.lock().is_empty());
+
+		feed(&mut app.session, id, b"\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+		assert!(poll(&mut app.session));
+		assert!(row(&app, app.session.pane(id).expect("shell pane"))["delivery_error"].is_string());
+		assert!(input.lock().is_empty(), "the shell must receive no prompt or Return");
+	}
+
+	#[test]
 	fn agents_queued_chat_prompts_follow_only_the_original_session() {
 		for (asleep, same_session) in [(true, true), (true, false), (false, false)] {
 			let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));

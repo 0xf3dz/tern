@@ -202,8 +202,8 @@ fn queue(app: &mut Tern, id: u64, prompt: String, carly: bool) {
 
 /// A window-owned prompt and the chat allowed to receive it, if identified.
 pub(crate) struct QueuedPrompt {
-	text: String,
-	chat: Option<ChatTarget>,
+	text:   String,
+	chat:   Option<ChatTarget>,
 	launch: Option<(u64, u64)>,
 }
 
@@ -252,7 +252,10 @@ impl ChatTarget {
 			if session.is_none()
 				&& let Some(command) = &pane.agent.command
 				&& !crate::program::Program::launches_chat(command)
-				&& pane.hibernate_meta.as_ref().is_some_and(|m| m.header.is_empty())
+				&& pane
+					.hibernate_meta
+					.as_ref()
+					.is_some_and(|m| m.header.is_empty())
 			{
 				return None;
 			}

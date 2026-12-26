@@ -1318,7 +1318,9 @@ impl CodeView {
 		} else {
 			let edit = &tx.changes.edits()[0];
 			let find = &mut self.search.find;
-			if find.opts.within && let Some(scope) = &mut find.within {
+			if find.opts.within
+				&& let Some(scope) = &mut find.within
+			{
 				scope.end = tx.changes.map(scope.end, stencil_textbuf::Bias::After);
 			}
 			self.find_from(ui, doc, edit.range.start + edit.text.len());

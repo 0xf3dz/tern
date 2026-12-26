@@ -1572,9 +1572,7 @@ mod tests {
 	#[test]
 	fn an_overflowing_segment_varint_is_corrupt() {
 		// A length of 2^64 + 1 must not truncate to one cell.
-		let raw = [
-			0, 1, SEG_PLAIN, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 1, b'a',
-		];
+		let raw = [0, 1, SEG_PLAIN, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 1, b'a'];
 		assert_eq!(decode_lines(&raw), Err(Corrupt));
 	}
 
