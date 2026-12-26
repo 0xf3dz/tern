@@ -650,6 +650,7 @@ smallvec = { version = "1.16", features = ["union", "const_generics"] }
 # stencil-net: UDP socket buffer sizing and enum names.
 socket2 = "0.6.5"
 strum = { version = "0.28.0", features = ["derive"] }
+subtle = "2.6.1"
 syn = { version = "3", features = ["full"] }
 # tern: ABKit's builds (`managed::unpack`), read entry by entry (Tern
 # writes every file itself). No xattr: nothing reads extended attributes.

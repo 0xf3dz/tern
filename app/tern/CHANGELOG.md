@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+- TCP automation now requires the announced `STENCIL_CONTROL_TOKEN`; on Unix, the default control socket moved to a private per-user directory
+
 ## 1.0.4
 
 ### Added

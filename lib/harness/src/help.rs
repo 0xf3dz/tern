@@ -166,11 +166,11 @@ pub fn dev<A: Harness>(color: bool) -> String {
 	w.out.push_str(&stencil_i18n::tr!("help.tooling_title"));
 	w.section(&stencil_i18n::tr!("help.usage"), &rows, Ink::Grammar);
 	w.out.push('\n');
-	w.paragraph(&stencil_i18n::tr!(
-		"help.endpoints",
-		socket = Endpoint::socket(name).to_string(),
-		name = name,
-	));
+	let socket =
+		Endpoint::socket(name).map_or_else(|err| err.to_string(), |path| path.display().to_string());
+	w.paragraph(&stencil_i18n::tr!("help.endpoints", socket = socket, name = name));
+	w.out.push('\n');
+	w.paragraph(&stencil_i18n::tr!("help.control_tcp"));
 	w.out.push('\n');
 	w.paragraph(&stencil_i18n::tr!("help.scenarios"));
 	w.out.push('\n');

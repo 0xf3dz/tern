@@ -8291,12 +8291,14 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "flume",
+ "getrandom 0.4.3",
  "jiff",
  "serde",
  "serde_json",
  "stencil-cfg",
  "stencil-checkout",
  "stencil-color",
+ "stencil-encoding",
  "stencil-film",
  "stencil-hash",
  "stencil-i18n",
@@ -8310,6 +8312,7 @@ dependencies = [
  "stencil-trace",
  "stencil-ui",
  "stencil-window",
+ "subtle",
  "tempfile",
  "tracing",
 ]

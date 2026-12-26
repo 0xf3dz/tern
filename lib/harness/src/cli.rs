@@ -24,8 +24,9 @@
 //! page.
 //!
 //! `EP` is a Unix-domain socket path or a loopback TCP port (0: any free
-//! port, printed as `{"control":{"host":…,"port":…}}`); `serve` defaults
-//! to `/tmp/<app>.sock`, and so does `ctl` unless one of the app's control
+//! port). TCP announces the port and token on stdout; `ctl` reads that
+//! token from `STENCIL_CONTROL_TOKEN`. `serve` uses a per-user socket by
+//! default, and so does `ctl` unless one of the app's control
 //! sources routes it elsewhere ([`Harness::CONTROL_SOURCES`]: e.g. in one
 //! of its panes, to the window showing it). Shots go to `target/shots/<app>`
 //! by default: `<out>/<scenario>/<shot>.png` plus `<shot>.layout.json`
@@ -505,7 +506,6 @@ fn serve<A: Harness>(args: Vec<String>) -> Result<ExitCode, Usage> {
 	let opts = parse::<A>(joined_opens(args), &["--control", "--out", "--css"])?;
 	let mut app_args = opts.positional;
 	app_args.extend(opts.app);
-	let endpoint = opts.control.unwrap_or_else(|| Endpoint::socket(A::NAME));
 	let out = opts
 		.out
 		.unwrap_or_else(|| default_out(A::NAME))
@@ -525,7 +525,11 @@ fn serve<A: Harness>(args: Vec<String>) -> Result<ExitCode, Usage> {
 	if std::env::var_os("STENCIL_PERF").is_some() {
 		session.set_perf(true);
 	}
-	let listener = match Listener::bind(&endpoint) {
+	let listener = match opts.control {
+		Some(endpoint) => Listener::bind(&endpoint).map_err(|err| err.to_string()),
+		None => Listener::bind_default(A::NAME),
+	};
+	let listener = match listener {
 		Ok(listener) => listener,
 		Err(err) => return Ok(fail::<A>(err)),
 	};
@@ -615,7 +619,13 @@ fn ctl<A: Harness>(args: Vec<String>) -> Result<ExitCode, Usage> {
 		Some(Ok(channel)) => channel,
 		Some(Err(err)) => return Ok(fail::<A>(err)),
 		None => {
-			let endpoint = endpoint.unwrap_or_else(|| Endpoint::socket(A::NAME));
+			let endpoint = match endpoint {
+				Some(endpoint) => endpoint,
+				None => match Endpoint::socket(A::NAME) {
+					Ok(path) => Endpoint::Unix(path),
+					Err(err) => return Ok(fail::<A>(err)),
+				},
+			};
 			match control::connect(&endpoint) {
 				Ok(channel) => channel,
 				Err(err) => {

@@ -5,8 +5,9 @@
  *
  * Start an app first: `just serve` (headless, /tmp/stencil-app.sock), `just live`
  * (window, /tmp/stencil-app-live.sock), or
- * `just tern . --control 0` (prints the TCP port). Commands are listed in
- * `commands.ts`; `gui_ctl` reaches app-defined ones.
+ * `just tern . --control 0` (prints the TCP port and token; set
+ * `STENCIL_CONTROL_TOKEN` in the tool's environment). Commands are listed
+ * in `commands.ts`; `gui_ctl` reaches app-defined ones.
  */
 import { resolve } from 'node:path';
 import type { CustomToolFactory } from '@oh-my-pi/pi-coding-agent';

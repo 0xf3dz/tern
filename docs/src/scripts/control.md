@@ -14,11 +14,18 @@ commands, most inspections reply immediately rather than settling animations.
 | `tern ctl [--control <endpoint>] <command...>` | Sends one line and prints its JSON reply. |
 | `tern ctl [--control <endpoint>] --file <scenario>` | Sends each nonblank, non-comment line over one connection, waiting for its reply before sending the next. |
 
-An endpoint is a socket path or a numeric TCP port on `127.0.0.1`. Port `0`
-asks the server to choose a free port. The default is `/tmp/tern.sock` on
-Unix and `tern.sock` in the user's temporary directory on Windows. Windows
-socket endpoints require Windows 10 1803 or later. Several clients may
-connect; commands run one at a time.
+An endpoint is a socket path or a numeric TCP port on `127.0.0.1`. On Unix,
+the default is `$XDG_RUNTIME_DIR/stencil-control/tern.sock`, or
+`~/.stencil-control/tern.sock` when there is no absolute runtime directory.
+Unix sockets admit only the same user. For an explicit path, use a trusted
+directory (a system sticky directory such as `/tmp` is also allowed). On
+Windows, the default is `tern.sock` in the user's temporary directory;
+socket endpoints require Windows 10 1803 or later.
+
+A numeric TCP endpoint requires authentication. Port `0` chooses a free
+port. The server announces `{"control":{"host":"127.0.0.1","port":N,"token":"…"}}`
+on stdout. Keep this line private. Give its `token` to `tern ctl` as
+`STENCIL_CONTROL_TOKEN` and use the announced port for `--control`.
 
 In a Tern pane, `tern ctl` without `--control` needs no endpoint: the session
 daemon relays each line to the Tern window on this machine showing the pane,
@@ -27,6 +34,13 @@ answers as an endpoint would. With no such window (the pane is shown only by
 a window on another machine, or its window is closed), the reply is
 `{"ok":false,"error":"…"}`. `tern ctl --control <endpoint>` in a pane still
 goes to that endpoint.
+
+On TCP, send `auth TOKEN` followed by a newline before the first command.
+This line has no reply; a missing, invalid, or incomplete authentication line
+closes the connection. Socket clients start with the command. Each endpoint
+allows up to 16 simultaneous clients and commands of up to 1 MiB including
+the terminating newline; an oversized command closes its connection.
+Commands run one at a time.
 
 The wire protocol is one command line followed by one JSON reply line:
 

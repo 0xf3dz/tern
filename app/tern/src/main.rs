@@ -12,8 +12,7 @@
 //! harness (`stencil_harness::cli`):
 //!
 //! - `tern --control EP [DIR]` also serves the automation endpoint (a socket
-//!   path or a TCP port; 0 = any, printed as
-//!   `{"control":{"host":…,"port":N}}`).
+//!   path or a TCP port; 0 = any, announced on stdout with its secret token).
 //! - `tern shot [SCENARIO…] [--dir DIR] [--size WxH] [--theme light|dark|both]
 //!   [--out DIR]` renders scenarios (`goldens/<name>.txt`) offscreen to PNGs
 //!   instead.

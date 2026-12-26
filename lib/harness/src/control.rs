@@ -5,8 +5,10 @@
 //! `AF_UNIX` since Windows 10 1803) or a loopback TCP port. Clients send one
 //! command per line and get one JSON line back per command, in order:
 //! `{"ok":true,…}` (an object result's fields merged in, any other result
-//! as `value`) or `{"ok":false,"error":"…"}`. Several clients may connect;
-//! their commands run one at a time.
+//! as `value`) or `{"ok":false,"error":"…"}`. TCP clients first send
+//! `auth TOKEN`, using the per-listener token from its startup announcement.
+//! On Unix, a domain socket requires matching peer UIDs at both ends.
+//! Several clients may connect; their commands run one at a time.
 //!
 //! Commands are scenario lines ([`crate::scenario`]) or [`Control`]
 //! inspection commands. `a11y` is both: bare, the accessibility tree
@@ -41,6 +43,7 @@ use std::{
 	net::{TcpListener, TcpStream},
 	path::{Path, PathBuf},
 	str::FromStr,
+	sync::Arc,
 	time::{Duration, Instant},
 };
 
@@ -48,9 +51,21 @@ use serde_json::{Map, Value, json};
 use stencil_thread::{Builder, Qos, Wake};
 use stencil_trace::profile::{self, Recorded, Stopping};
 use stencil_ui::a11y::accesskit::{Action, Affine, AriaCurrent, Live, Node, NodeId, Role, Toggled};
+use subtle::ConstantTimeEq;
 
 pub use crate::live::{REMOTE_OUT, RemoteTarget, install_remote_source, remote_target};
 use crate::scenario;
+
+#[cfg(unix)]
+mod local;
+
+const MAX_CLIENTS: usize = 16;
+const MAX_LINE_BYTES: u64 = 1024 * 1024;
+const TOKEN_BYTES: usize = 32;
+const TOKEN_LEN: usize = TOKEN_BYTES * 2;
+const AUTH_PREFIX: &str = "auth ";
+const AUTH_TIMEOUT: Duration = Duration::from_secs(3);
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Where a control channel listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,14 +97,20 @@ impl fmt::Display for Endpoint {
 }
 
 impl Endpoint {
-	/// The default socket `<name>.sock`: in `/tmp` on Unix (a fixed path the
-	/// `just` recipes share), the user's temp directory on Windows.
-	pub fn socket(name: &str) -> Self {
+	/// The default socket path, in the user's runtime directory on Unix
+	/// or temporary directory on Windows.
+	///
+	/// # Errors
+	/// No absolute runtime or home directory is configured on Unix.
+	pub fn socket(name: &str) -> io::Result<PathBuf> {
 		#[cfg(unix)]
-		let dir = PathBuf::from("/tmp");
+		let dir = local::default_dir();
 		#[cfg(windows)]
-		let dir = std::env::temp_dir();
-		Self::Unix(dir.join(format!("{name}.sock")))
+		let dir = Some(std::env::temp_dir());
+		let dir = dir.filter(|path| path.is_absolute()).ok_or_else(|| {
+			io::Error::other(stencil_i18n::tr!("control.no_default_socket").into_owned())
+		})?;
+		Ok(dir.join(format!("{name}.sock")))
 	}
 }
 
@@ -108,6 +129,20 @@ impl Conn {
 			Self::Unix(s) => Self::Unix(s.try_clone()?),
 			Self::Tcp(s) => Self::Tcp(s.try_clone()?),
 		})
+	}
+
+	fn set_timeouts(&self) -> io::Result<()> {
+		let timeout = Some(CLIENT_TIMEOUT);
+		match self {
+			Self::Unix(s) => {
+				s.set_read_timeout(timeout)?;
+				s.set_write_timeout(timeout)
+			},
+			Self::Tcp(s) => {
+				s.set_read_timeout(timeout)?;
+				s.set_write_timeout(timeout)
+			},
+		}
 	}
 }
 
@@ -148,8 +183,8 @@ pub struct Listener {
 enum Inner {
 	/// Unix-domain socket.
 	Unix(UnixListener),
-	/// Loopback TCP.
-	Tcp(TcpListener),
+	/// Loopback TCP and the per-listener bearer token.
+	Tcp { listener: TcpListener, token: Arc<str> },
 }
 
 /// Why a control endpoint could not be bound.
@@ -192,8 +227,17 @@ impl std::error::Error for BindError {
 }
 
 impl Listener {
-	/// Binds `endpoint`, replacing a stale socket file but never an
-	/// unrelated file.
+	/// Binds the application's default socket, creating its private directory.
+	pub(crate) fn bind_default(name: &str) -> Result<Self, String> {
+		let path = Endpoint::socket(name).map_err(|err| err.to_string())?;
+		#[cfg(unix)]
+		let path = local::prepare_default(&path)
+			.map_err(|source| BindError::Io { endpoint: Endpoint::Unix(path), source }.to_string())?;
+		Self::bind(&Endpoint::Unix(path)).map_err(|err| err.to_string())
+	}
+
+	/// Binds `endpoint`, replacing an existing socket file owned by this
+	/// user but never an unrelated file.
 	///
 	/// # Errors
 	/// The path is taken by a non-socket, or binding failed.
@@ -201,35 +245,54 @@ impl Listener {
 		let io_err = |source| BindError::Io { endpoint: endpoint.clone(), source };
 		match endpoint {
 			Endpoint::Unix(path) => {
-				if let Ok(meta) = fs::symlink_metadata(path) {
-					if !is_socket(&meta) {
-						return Err(BindError::Occupied(path.clone()));
-					}
-					fs::remove_file(path).map_err(io_err)?;
+				#[cfg(unix)]
+				let path = local::checked_path(path).map_err(io_err)?;
+				#[cfg(windows)]
+				let path = path.clone();
+				match fs::symlink_metadata(&path) {
+					Ok(meta) => {
+						if !is_socket(&meta) {
+							return Err(BindError::Occupied(path));
+						}
+						#[cfg(unix)]
+						local::check_owner(&meta).map_err(io_err)?;
+						fs::remove_file(&path).map_err(io_err)?;
+					},
+					Err(err) if err.kind() == io::ErrorKind::NotFound => {},
+					Err(err) => return Err(io_err(err)),
 				}
-				let listener = UnixListener::bind(path).map_err(io_err)?;
-				Ok(Self { inner: Inner::Unix(listener), endpoint: endpoint.clone() })
+				let listener = UnixListener::bind(&path).map_err(io_err)?;
+				#[cfg(unix)]
+				if let Err(err) = local::restrict(&path) {
+					let _ = fs::remove_file(path);
+					return Err(io_err(err));
+				}
+				Ok(Self { inner: Inner::Unix(listener), endpoint: Endpoint::Unix(path) })
 			},
 			Endpoint::Tcp(port) => {
+				let mut bytes = [0; TOKEN_BYTES];
+				getrandom::fill(&mut bytes)
+					.map_err(io::Error::other)
+					.map_err(io_err)?;
+				let token = Arc::from(stencil_encoding::hex::encode(&bytes));
 				let listener = TcpListener::bind(("127.0.0.1", *port)).map_err(io_err)?;
 				let port = listener.local_addr().map_err(io_err)?.port();
-				Ok(Self { inner: Inner::Tcp(listener), endpoint: Endpoint::Tcp(port) })
+				Ok(Self { inner: Inner::Tcp { listener, token }, endpoint: Endpoint::Tcp(port) })
 			},
 		}
 	}
 
-	/// Announces the endpoint: `{"control":{"host":…,"port":…}}` on stdout
-	/// for TCP (scripts read the resolved port), a note on stderr for a
-	/// socket.
+	/// Announces the endpoint: a JSON line on stdout with TCP's resolved port
+	/// and secret token, or a socket path on stderr.
 	pub fn announce(&self, name: &str) {
-		match &self.endpoint {
-			Endpoint::Tcp(port) => {
+		match (&self.endpoint, &self.inner) {
+			(Endpoint::Tcp(port), Inner::Tcp { token, .. }) => {
 				stencil_trace::outln!(
 					"{}",
-					json!({ "control": { "host": "127.0.0.1", "port": port } })
+					json!({ "control": { "host": "127.0.0.1", "port": port, "token": &**token } })
 				);
 			},
-			Endpoint::Unix(path) => stencil_trace::errln!(
+			(Endpoint::Unix(path), _) => stencil_trace::errln!(
 				"{}",
 				stencil_i18n::tr!(
 					"control.socket_listening",
@@ -237,6 +300,7 @@ impl Listener {
 					path = path.to_string_lossy(),
 				),
 			),
+			_ => unreachable!("a bound TCP endpoint has a token"),
 		}
 	}
 
@@ -244,27 +308,42 @@ impl Listener {
 	/// [`Request`] and calling `wake` after each; a client's next line is
 	/// read only after its reply went out.
 	pub fn spawn(self, wake: Wake) -> flume::Receiver<Request> {
-		let (tx, rx) = flume::unbounded();
+		let (tx, rx) = flume::bounded(MAX_CLIENTS);
 		tracing::info!(endpoint = %self.endpoint, "control endpoint listening");
 		Builder::new("stencil-control", Qos::User)
 			.spawn(move || {
-				let next = || -> Option<io::Result<Conn>> {
-					Some(match &self.inner {
-						Inner::Unix(l) => l.accept().map(|(s, _)| Conn::Unix(s)),
-						Inner::Tcp(l) => l.accept().map(|(s, _)| Conn::Tcp(s)),
-					})
-				};
-				while let Some(conn) = next() {
-					match conn {
-						Ok(conn) => {
-							let (tx, wake) = (tx.clone(), wake.clone());
-							let spawned = Builder::new("stencil-control-client", Qos::User)
-								.spawn(move || client(conn, &tx, &wake));
-							if let Err(err) = spawned {
-								tracing::warn!(error = %err, "cannot serve a control client");
-							}
+				// Only the accept loop acquires a slot; workers only release them.
+				let slots = Arc::new(());
+				while !tx.is_disconnected() {
+					let accepted = match &self.inner {
+						Inner::Unix(listener) => listener.accept().and_then(|(stream, _)| {
+							#[cfg(unix)]
+							local::check_peer(&stream)?;
+							Ok((Conn::Unix(stream), None))
+						}),
+						Inner::Tcp { listener, token } => listener
+							.accept()
+							.map(|(stream, _)| (Conn::Tcp(stream), Some(token))),
+					};
+					let (conn, token) = match accepted {
+						Ok(accepted) => accepted,
+						Err(err) if err.kind() == io::ErrorKind::PermissionDenied => continue,
+						Err(err) => {
+							tracing::warn!(error = %err, "control accept failed");
+							continue;
 						},
-						Err(err) => tracing::warn!(error = %err, "control accept failed"),
+					};
+					if Arc::strong_count(&slots) > MAX_CLIENTS {
+						continue;
+					}
+					let (slot, tx, wake, token) =
+						(Arc::clone(&slots), tx.clone(), wake.clone(), token.cloned());
+					let spawned = Builder::new("stencil-control-client", Qos::User).spawn(move || {
+						client(conn, token.as_deref(), &tx, &wake);
+						drop(slot);
+					});
+					if let Err(err) = spawned {
+						tracing::warn!(error = %err, "cannot serve a control client");
 					}
 				}
 			})
@@ -278,7 +357,19 @@ impl Listener {
 	/// The file could not be removed.
 	pub fn remove(endpoint: &Endpoint) -> io::Result<()> {
 		match endpoint {
-			Endpoint::Unix(path) => fs::remove_file(path),
+			Endpoint::Unix(path) => {
+				#[cfg(unix)]
+				let checked = local::checked_path(path)?;
+				#[cfg(unix)]
+				let path = &checked;
+				let meta = fs::symlink_metadata(path)?;
+				if !is_socket(&meta) {
+					return Err(io::Error::from(io::ErrorKind::AddrInUse));
+				}
+				#[cfg(unix)]
+				local::check_owner(&meta)?;
+				fs::remove_file(path)
+			},
 			Endpoint::Tcp(_) => Ok(()),
 		}
 	}
@@ -354,8 +445,52 @@ pub fn add_source(name: &'static str, requests: flume::Receiver<Request>) {
 	crate::live::add_source(name, requests);
 }
 
+/// Reads only the first frame, with an absolute deadline even if bytes keep
+/// arriving.
+fn authenticate(read: &mut BufReader<Conn>, token: &str) -> io::Result<bool> {
+	let deadline = Instant::now() + AUTH_TIMEOUT;
+	let mut frame = [0; AUTH_PREFIX.len() + TOKEN_LEN + 1];
+	let mut len = 0;
+	while len < frame.len() {
+		let remaining = deadline.saturating_duration_since(Instant::now());
+		if remaining.is_zero() {
+			return Ok(false);
+		}
+		let Conn::Tcp(stream) = read.get_ref() else {
+			return Ok(false);
+		};
+		stream.set_read_timeout(Some(remaining))?;
+		let chunk = read.fill_buf()?;
+		let chunk = &chunk[..chunk.len().min(frame.len() - len)];
+		if chunk.is_empty() {
+			return Ok(false);
+		}
+		let end = chunk.iter().position(|&b| b == b'\n');
+		let count = end.map_or(chunk.len(), |index| index + 1);
+		frame[len..len + count].copy_from_slice(&chunk[..count]);
+		read.consume(count);
+		len += count;
+		if end.is_some() {
+			break;
+		}
+	}
+	Ok(len == frame.len()
+		&& frame
+			.strip_prefix(AUTH_PREFIX.as_bytes())
+			.and_then(|payload| payload.strip_suffix(b"\n"))
+			.is_some_and(|candidate| bool::from(token.as_bytes().ct_eq(candidate))))
+}
+
+/// EOF, an invalid UTF-8 line, or an overlong line ends the connection.
+/// Require the delimiter inside the budget so a clipped line never runs.
+fn command(read: &mut impl BufRead) -> Option<String> {
+	let mut line = String::new();
+	read.take(MAX_LINE_BYTES).read_line(&mut line).ok()?;
+	(line.pop() == Some('\n')).then_some(line)
+}
+
 /// Forwards one client's lines, writing each reply before reading on.
-fn client(conn: Conn, tx: &flume::Sender<Request>, wake: &Wake) {
+fn client(conn: Conn, token: Option<&str>, tx: &flume::Sender<Request>, wake: &Wake) {
 	let read = match conn.try_clone() {
 		Ok(read) => read,
 		Err(err) => {
@@ -363,18 +498,26 @@ fn client(conn: Conn, tx: &flume::Sender<Request>, wake: &Wake) {
 			return;
 		},
 	};
+	let mut read = BufReader::new(read);
+	if token.is_some_and(|token| !authenticate(&mut read, token).unwrap_or_default())
+		|| conn.set_timeouts().is_err()
+	{
+		return;
+	}
 	tracing::debug!("control client connected");
 	let mut write = conn;
-	for line in BufReader::new(read).lines() {
-		let Ok(line) = line else {
-			break;
-		};
-		let line = line.trim();
-		if line.is_empty() {
+	while let Some(line) = command(&mut read) {
+		let trimmed = line.trim();
+		if trimmed.is_empty() {
 			continue;
 		}
-		let (reply, answer) = flume::unbounded();
-		if tx.send(Request { line: line.to_owned(), reply }).is_err() {
+		let line = if trimmed.len() == line.len() {
+			line
+		} else {
+			trimmed.to_owned()
+		};
+		let (reply, answer) = flume::bounded(1);
+		if tx.send(Request { line, reply }).is_err() {
 			break;
 		}
 		wake.wake();
@@ -463,14 +606,35 @@ impl Channel for Socket {
 /// Connects to `endpoint`, for [`ctl`] and [`ctl_file`].
 ///
 /// # Errors
-/// Nothing listens there.
+/// Nothing listens there, the Unix peer belongs to another user, or the
+/// TCP token is missing or malformed.
 pub fn connect(endpoint: &Endpoint) -> io::Result<Box<dyn Channel>> {
 	let write = match endpoint {
-		Endpoint::Unix(path) => Conn::Unix(UnixStream::connect(path)?),
-		Endpoint::Tcp(port) => Conn::Tcp(TcpStream::connect(("127.0.0.1", *port))?),
+		Endpoint::Unix(path) => {
+			let stream = UnixStream::connect(path)?;
+			#[cfg(unix)]
+			local::check_peer(&stream)?;
+			Conn::Unix(stream)
+		},
+		Endpoint::Tcp(port) => {
+			let token = std::env::var("STENCIL_CONTROL_TOKEN").unwrap_or_default();
+			Conn::Tcp(connect_tcp(*port, &token)?)
+		},
 	};
 	let read = BufReader::new(write.try_clone()?);
 	Ok(Box::new(Socket { endpoint: endpoint.clone(), write, read }))
+}
+
+fn connect_tcp(port: u16, token: &str) -> io::Result<TcpStream> {
+	if token.len() != TOKEN_LEN || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+		return Err(io::Error::new(
+			io::ErrorKind::InvalidInput,
+			stencil_i18n::tr!("control.tcp_token").into_owned(),
+		));
+	}
+	let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+	writeln!(stream, "{AUTH_PREFIX}{token}")?;
+	Ok(stream)
 }
 
 /// `line` with the paths of a `css` command made absolute against `cwd`:
@@ -1150,12 +1314,8 @@ mod tests {
 	/// without the client missing the reply.
 	#[test]
 	fn a_quit_waits_until_its_reply_went_out() {
-		let listener = Listener::bind(&Endpoint::Tcp(0)).expect("binds");
-		let Endpoint::Tcp(port) = listener.endpoint else {
-			panic!("a TCP endpoint")
-		};
-		let requests = listener.spawn(Wake::Noop);
-		let mut conn = TcpStream::connect(("127.0.0.1", port)).expect("connects");
+		let (port, token, requests) = tcp_session();
+		let mut conn = connect_tcp(port, &token).expect("connects");
 		conn.write_all(b"quit\n").expect("sends");
 		let request = requests
 			.recv_timeout(Duration::from_secs(10))
@@ -1179,6 +1339,130 @@ mod tests {
 			.read_line(&mut line)
 			.expect("the reply");
 		assert_eq!(line.trim_end(), r#"{"ok":true}"#);
+	}
+
+	fn tcp_session() -> (u16, Arc<str>, flume::Receiver<Request>) {
+		let listener = Listener::bind(&Endpoint::Tcp(0)).expect("binds");
+		let (Endpoint::Tcp(port), Inner::Tcp { token, .. }) = (&listener.endpoint, &listener.inner)
+		else {
+			panic!("a TCP endpoint");
+		};
+		(*port, Arc::clone(token), listener.spawn(Wake::Noop))
+	}
+
+	fn assert_closed(mut stream: TcpStream) {
+		stream
+			.set_read_timeout(Some(Duration::from_secs(5)))
+			.unwrap();
+		match stream.read(&mut [0]) {
+			Ok(0) => {},
+			Err(err) if err.kind() == io::ErrorKind::ConnectionReset => {},
+			other => panic!("expected connection to close without a reply, got {other:?}"),
+		}
+	}
+
+	#[test]
+	fn tcp_closes_connections_without_the_current_token() {
+		let (port, token, requests) = tcp_session();
+		let other = Listener::bind(&Endpoint::Tcp(0)).unwrap();
+		let Inner::Tcp { token: other_token, .. } = other.inner else {
+			unreachable!()
+		};
+		assert_ne!(token, other_token);
+		let mut anonymous = TcpStream::connect(("127.0.0.1", port)).unwrap();
+		anonymous.write_all(b"state\n").unwrap();
+		assert_closed(anonymous);
+		assert_closed(connect_tcp(port, &other_token).unwrap());
+		assert!(matches!(requests.try_recv(), Err(flume::TryRecvError::Empty)));
+	}
+
+	#[test]
+	fn tcp_does_not_keep_an_incomplete_handshake_open() {
+		let (port, _, requests) = tcp_session();
+		let mut conn = TcpStream::connect(("127.0.0.1", port)).unwrap();
+		conn.write_all(AUTH_PREFIX.as_bytes()).unwrap();
+		assert_closed(conn);
+		assert!(matches!(requests.try_recv(), Err(flume::TryRecvError::Empty)));
+	}
+
+	#[test]
+	fn commands_require_a_complete_line_within_the_byte_limit() {
+		let mut bytes = vec![b'x'; usize::try_from(MAX_LINE_BYTES).unwrap()];
+		let last = bytes.len() - 1;
+		bytes[last] = b'\n';
+		bytes.extend_from_slice(b"state\n");
+		let mut read = bytes.as_slice();
+		assert_eq!(command(&mut read).unwrap().len(), last);
+		assert_eq!(command(&mut read).as_deref(), Some("state"));
+
+		bytes[last] = b'x';
+		assert!(command(&mut bytes.as_slice()).is_none());
+		assert!(command(&mut b"state".as_slice()).is_none());
+	}
+
+	#[test]
+	fn client_slots_are_bounded_and_reused() {
+		let (port, token, requests) = tcp_session();
+		let mut clients = Vec::new();
+		let timeout = Duration::from_secs(5);
+		for _ in 0..MAX_CLIENTS {
+			let mut conn = connect_tcp(port, &token).unwrap();
+			conn.write_all(b"state\n").unwrap();
+			let request = requests.recv_timeout(timeout).unwrap();
+			assert_eq!(request.line, "state");
+			request.reply.send(reply(Ok(None))).unwrap();
+			clients.push(conn);
+		}
+		assert_closed(TcpStream::connect(("127.0.0.1", port)).unwrap());
+
+		drop(clients.pop());
+		let deadline = Instant::now() + timeout;
+		loop {
+			let mut conn = connect_tcp(port, &token).unwrap();
+			if conn.write_all(b"state\n").is_ok()
+				&& let Ok(request) = requests.recv_timeout(Duration::from_millis(50))
+			{
+				assert_eq!(request.line, "state");
+				break;
+			}
+			assert!(Instant::now() < deadline, "a freed slot was not reused");
+		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn unix_socket_is_private_and_accepts_same_user_ctl() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let dir = local::private_test_dir();
+		let path = dir.path().join("control").join("a.sock");
+		let path = local::prepare_default(&path).unwrap();
+		assert_eq!(
+			path
+				.parent()
+				.unwrap()
+				.metadata()
+				.unwrap()
+				.permissions()
+				.mode()
+				& 0o777,
+			0o700
+		);
+		let endpoint = Endpoint::Unix(path.clone());
+		let requests = Listener::bind(&endpoint).unwrap().spawn(Wake::Noop);
+		assert_eq!(path.symlink_metadata().unwrap().permissions().mode() & 0o777, 0o600);
+		let target = endpoint.clone();
+		let worker = Builder::new("test-control", Qos::User)
+			.spawn(move || connect(&target)?.send("state"))
+			.unwrap();
+		let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+		assert_eq!(request.line, "state");
+		request
+			.reply
+			.send(reply(Ok(Some(json!({"value": 7})))))
+			.unwrap();
+		assert_eq!(worker.join().unwrap().unwrap(), r#"{"ok":true,"value":7}"#);
+		Listener::remove(&endpoint).unwrap();
 	}
 
 	#[test]

@@ -17,8 +17,10 @@ dev-fixtures = []
 
 [dependencies]
 stencil-checkout.workspace = true
+stencil-encoding.workspace = true
 bytemuck.workspace = true
 flume.workspace = true
+getrandom.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +34,7 @@ stencil-time.workspace = true
 stencil-trace.workspace = true
 stencil-ui = { workspace = true, features = ["inspect"] }
 stencil-window.workspace = true
+subtle.workspace = true
 tracing.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies]

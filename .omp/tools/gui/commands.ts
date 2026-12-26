@@ -102,7 +102,7 @@ export function commands(z: Zod): Command[] {
          .string()
          .optional()
          .describe(
-            'Control endpoint: Unix socket path or loopback TCP port. Default: $STENCIL_GUI_CONTROL, else /tmp/stencil-app.sock (`just serve`). `just live` listens on /tmp/stencil-app-live.sock; tern started with `--control 0` print their port.'
+            'Control endpoint: Unix socket path or loopback TCP port. Default: $STENCIL_GUI_CONTROL, else /tmp/stencil-app.sock (`just serve`). TCP requires $STENCIL_CONTROL_TOKEN from the app’s startup announcement.'
          ),
       timeoutMs: z.number().optional().describe('Give up after this many ms (default 30000).'),
    };

@@ -5308,6 +5308,9 @@ vi = "{head}: không nhận đối số"
 zh-Hans = "{head}：不接受参数"
 zh-Hant = "{head}：不接受引數"
 
+[control.no_default_socket]
+en = "No absolute per-user directory for the default control socket"
+
 [control.no_drag]
 en = "drag-end: no drag out of the window in progress"
 ar = "drag-end: لا توجد عملية سحب جارية إلى خارج النافذة"
@@ -5892,6 +5895,9 @@ ur = "{path} موجود ہے لیکن ساکٹ نہیں ہے"
 vi = "{path} tồn tại và không phải là socket"
 zh-Hans = "{path} 已存在，但不是套接字"
 zh-Hant = "{path} 已存在，但不是通訊端"
+
+[control.tcp_token]
+en = "Set STENCIL_CONTROL_TOKEN to the token announced by the TCP listener"
 
 [control.timeout]
 en = "timed out after {seconds}s"
@@ -6522,6 +6528,9 @@ ur = "سیناریو کی کمانڈز بھیجیں، ہر جواب کے بعد 
 vi = "gửi các lệnh của một kịch bản, nhịp theo các phản hồi"
 zh-Hans = "依次发送场景中的命令，收到回复后再发送下一条"
 zh-Hant = "依次傳送場景中的命令，收到回覆後再傳送下一條"
+
+[help.control_tcp]
+en = "For TCP, serve and window announce a port and secret token on stdout. Set STENCIL_CONTROL_TOKEN to that token when running ctl. Keep the announcement private."
 
 [help.endpoints]
 en = "EP is a Unix-domain socket path or a TCP port on 127.0.0.1 (0: any free port); serve defaults to {socket}, and so does ctl unless the app routes it elsewhere (`{name} help` says where). ctl sends css paths absolute, against the directory it runs in. Shots go to target/shots/{name} unless --out says otherwise. ARGS go to the app. The window, shot and serve take --open-url URL and --open-file PATH, delivered to the app as system events once it runs: how registered links and files launch it."

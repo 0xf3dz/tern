@@ -28,10 +28,10 @@ shot split-status
 | `tern ctl [--control EP] COMMAND...` | Sends one command to `serve` or a window and prints its JSON reply. In a Tern pane, without `--control`: to the window showing the pane. |
 | `tern ctl [--control EP] --file SCENARIO` | Sends a script's commands one by one, each after the last one's reply. |
 
-`EP` is a Unix-domain socket path or a TCP port on 127.0.0.1 (`0`: any free
-port); `serve` defaults to `/tmp/tern.sock` (on Windows, `tern.sock` in the
-temporary directory), and so does `ctl` outside a Tern pane. `tern help dev`
-prints the same summary with every command family. Every reply is one JSON line:
+`EP` is a [control endpoint](control.md#connection-and-replies): a socket
+path or an authenticated TCP port on 127.0.0.1 (`0`: any free port).
+`serve` and `ctl` outside a Tern pane default to a per-user socket.
+`tern help dev` prints its path and the command families. Every reply is one JSON line:
 `{"ok":true,…}` or `{"ok":false,"error":"…"}`.
 
 Headless runs (`shot`, `serve`) are deterministic: default settings that are

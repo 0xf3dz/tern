@@ -1,5 +1,5 @@
 /**
- * Client for the stencil-window control protocol (`lib/window/src/control.rs`).
+ * Client for the harness control protocol (`lib/harness/src/control.rs`).
  *
  * One command line in, one JSON line out: `{"ok":true,…}` or
  * `{"ok":false,"error":"…"}`. Endpoints are Unix-domain socket paths or
@@ -52,12 +52,14 @@ export function send(
    line: string,
    opts: { timeoutMs: number; signal: AbortSignal | undefined }
 ): Promise<Reply> {
-   const { promise, resolve, reject } = Promise.withResolvers<Reply>();
    const port = /^\d+$/.test(endpoint) ? Number(endpoint) : NaN;
-   const socket =
-      port <= 65535
-         ? createConnection({ host: '127.0.0.1', port })
-         : createConnection({ path: endpoint });
+   const tcp = port <= 65535;
+   const token = tcp ? process.env.STENCIL_CONTROL_TOKEN : undefined;
+   if (tcp && (token?.length !== 64 || !/^[0-9a-f]+$/i.test(token))) {
+      return Promise.reject(new Error('Set STENCIL_CONTROL_TOKEN to the token announced by the TCP listener'));
+   }
+   const { promise, resolve, reject } = Promise.withResolvers<Reply>();
+   const socket = tcp ? createConnection({ host: '127.0.0.1', port }) : createConnection({ path: endpoint });
    let buffer = '';
    let settled = false;
    const settle = (finish: () => void) => {
@@ -78,7 +80,9 @@ export function send(
    opts.signal?.addEventListener('abort', onAbort);
 
    socket.setEncoding('utf8');
-   socket.on('connect', () => socket.write(`${line.replaceAll('\n', ' ')}\n`));
+   socket.on('connect', () =>
+      socket.write(`${token ? `auth ${token}\n` : ''}${line.replaceAll('\n', ' ')}\n`)
+   );
    socket.on('data', chunk => {
       buffer += chunk;
       const end = buffer.indexOf('\n');
