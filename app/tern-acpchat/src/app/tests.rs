@@ -925,9 +925,7 @@ impl Chat {
 
 	/// The approval on screen once `session` sent `update`.
 	fn asks_after(&mut self, session: &str, update: Value) -> Option<String> {
-		let update = serde_json::from_value(update).expect("a call's update");
-		let note = acp::SessionNotification::new(acp::SessionId::new(session.to_owned()), update);
-		self.app.event(&mut self.ui, Event::Update(note));
+		self.update_in(session, update);
 		self.app.show_waiting();
 		self
 			.app
