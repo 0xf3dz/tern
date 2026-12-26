@@ -12,7 +12,9 @@
 //! `ws://` addresses (libsoup, `WebKitGTK`'s and WPE's network library, sends
 //! a plain WebSocket's handshake to its proxy as `GET ws://…`), which go to
 //! the server in origin form with `Connection: close` (an upgrade, a plain
-//! WebSocket, keeps its own). A tunnel the host cannot open closes without
+//! WebSocket, keeps its own). A head with control characters in it is
+//! refused: a server that ends lines at a bare line feed would read other
+//! headers than the proxy did. A tunnel the host cannot open closes without
 //! an answer: libsoup hands a `CONNECT`'s error status to the request it
 //! tunnels as though the server answered it, so a page's `fetch` of a site
 //! the host may not reach would resolve. Every request must carry
@@ -48,7 +50,7 @@ use tokio::{
 };
 
 use super::{
-	origin::{Origin, Origins},
+	origin::{Origin, Origins, token_matches},
 	tunnel,
 };
 use crate::settings::RemoteLocalhost;
@@ -383,25 +385,46 @@ pub(super) fn bad_gateway(why: &str) -> String {
 	)
 }
 
+/// Whether `text` is an HTTP token (RFC 9110 §5.6.2), as methods and header
+/// names are.
+fn is_token(text: &str) -> bool {
+	!text.is_empty()
+		&& text
+			.bytes()
+			.all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
 /// Where request head `head` goes, if it carries `credentials`
 /// (`user:password`, Basic).
+///
+/// # Errors
+/// [`Refusal::Malformed`] when it is no proxy request, or a line of it holds
+/// control characters (tabs in header values aside);
+/// [`Refusal::Unauthorized`] when it lacks the credentials.
 fn route(head: &[u8], credentials: &[u8]) -> Result<Route, Refusal> {
 	let head = std::str::from_utf8(head).map_err(|_| Refusal::Malformed)?;
 	let mut lines = head.split("\r\n").take_while(|line| !line.is_empty());
-	let mut first = lines.next().ok_or(Refusal::Malformed)?.split(' ');
+	let first = lines.next().ok_or(Refusal::Malformed)?;
+	if first.bytes().any(|b| b.is_ascii_control()) {
+		return Err(Refusal::Malformed);
+	}
+	let mut first = first.split(' ');
 	let (Some(method), Some(target), Some(version), None) =
 		(first.next(), first.next(), first.next(), first.next())
 	else {
 		return Err(Refusal::Malformed);
 	};
-	if !version.starts_with("HTTP/1.") {
+	if !is_token(method) || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
 		return Err(Refusal::Malformed);
 	}
 	let headers: Vec<(&str, &str)> = lines
 		.map(|line| {
 			line
 				.split_once(':')
-				.map(|(name, value)| (name.trim(), value.trim()))
+				.filter(|(name, value)| {
+					is_token(name) && !value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+				})
+				.map(|(name, value)| (name, value.trim()))
 				.ok_or(Refusal::Malformed)
 		})
 		.collect::<Result<_, _>>()?;
@@ -411,7 +434,7 @@ fn route(head: &[u8], credentials: &[u8]) -> Result<Route, Refusal> {
 				scheme.eq_ignore_ascii_case("basic")
 					&& STANDARD
 						.decode(token.trim())
-						.is_ok_and(|decoded| decoded == credentials)
+						.is_ok_and(|decoded| token_matches(decoded, credentials))
 			})
 	});
 	if !authorized {
@@ -446,14 +469,23 @@ fn route(head: &[u8], credentials: &[u8]) -> Result<Route, Refusal> {
 			.iter()
 			.any(|&(name, _)| name.eq_ignore_ascii_case(wanted))
 	};
-	let upgrade = has("upgrade");
+	// `Upgrade` means something only when `Connection` names it (RFC 9110
+	// §7.8); otherwise it goes with the other connection headers.
+	let upgrade = has("upgrade")
+		&& headers.iter().any(|&(name, value)| {
+			name.eq_ignore_ascii_case("connection")
+				&& value
+					.split(',')
+					.any(|option| option.trim().eq_ignore_ascii_case("upgrade"))
+		});
 	let mut out = format!("{method} {path} {version}\r\n");
 	for &(name, value) in &headers {
 		let proxy_only = name.eq_ignore_ascii_case("proxy-authorization")
 			|| name.eq_ignore_ascii_case("proxy-connection");
-		let persistence =
-			name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive");
-		if proxy_only || (persistence && !upgrade) {
+		let connection = name.eq_ignore_ascii_case("connection")
+			|| name.eq_ignore_ascii_case("keep-alive")
+			|| name.eq_ignore_ascii_case("upgrade");
+		if proxy_only || (connection && !upgrade) {
 			continue;
 		}
 		let _ = write!(out, "{name}: {value}\r\n");
@@ -544,7 +576,9 @@ mod tests {
 		);
 		let bare = request("CONNECT localhost:3000 HTTP/1.1", &[], false);
 		assert_eq!(route(&bare, CREDENTIALS), Err(Refusal::Unauthorized));
-		assert_eq!(route(&connect, b"tern:other"), Err(Refusal::Unauthorized));
+		for other in [&b"tern:other"[..], b"tern:secreT", b"Tern:secret", b"tern:secret2", b""] {
+			assert_eq!(route(&connect, other), Err(Refusal::Unauthorized));
+		}
 		// A page's own request to the proxy (origin form) is no proxy request.
 		let page = request("GET / HTTP/1.1", &["Host: 127.0.0.1:1234"], true);
 		assert_eq!(route(&page, CREDENTIALS), Err(Refusal::Malformed));
@@ -590,6 +624,92 @@ mod tests {
 		);
 		let tls = request("GET https://example.com/ HTTP/1.1", &[], true);
 		assert_eq!(route(&tls, CREDENTIALS), Err(Refusal::Malformed), "HTTPS tunnels");
+	}
+
+	/// A head a server could read other lines or headers in than the proxy did
+	/// is refused, even with the proxy's credentials.
+	#[test]
+	fn ambiguous_heads_are_malformed() {
+		for first in [
+			"GET http://dev.lan/\nX-Injected:1 HTTP/1.1",
+			"GET http://dev.lan/\rX-Injected:1 HTTP/1.1",
+			"GET http://dev.lan\n/ HTTP/1.1",
+			"GET http://dev.lan/\0 HTTP/1.1",
+			"GET http://dev.lan/\t HTTP/1.1",
+			"GET http://dev.lan/\x7f HTTP/1.1",
+			"GET\nX: http://dev.lan/ HTTP/1.1",
+			"G(T http://dev.lan/ HTTP/1.1",
+			" http://dev.lan/ HTTP/1.1",
+			"GET http://dev.lan/ HTTP/1.1\nX-Injected:1",
+			"GET http://dev.lan/ HTTP/1.",
+			"GET http://dev.lan/ HTTP/1.2",
+			"GET http://dev.lan/ HTTP/1.10",
+			"CONNECT dev.lan\n:443 HTTP/1.1",
+		] {
+			let head = request(first, &[], true);
+			assert_eq!(route(&head, CREDENTIALS), Err(Refusal::Malformed), "{first:?}");
+		}
+		for header in [
+			"X: a\nConnection: keep-alive",
+			"X: a\rConnection: keep-alive",
+			"X: a\n\nGET /smuggled HTTP/1.1",
+			"X: a\n",
+			"X: a\0b",
+			"X\nY: a",
+			"Connection : keep-alive",
+			" folded: a",
+			": a",
+			"no colon",
+		] {
+			let head = request("GET http://dev.lan/ HTTP/1.1", &[header], true);
+			assert_eq!(route(&head, CREDENTIALS), Err(Refusal::Malformed), "{header:?}");
+		}
+		let kept = request("GET http://dev.lan/ HTTP/1.0", &["X-Note: a\tb é"], true);
+		let Ok(Route::Forward { head, .. }) = route(&kept, CREDENTIALS) else {
+			panic!("not forwarded");
+		};
+		assert_eq!(
+			String::from_utf8(head).expect("text"),
+			"GET / HTTP/1.0\r\nX-Note: a\tb é\r\nHost: dev.lan\r\nConnection: close\r\n\r\n"
+		);
+	}
+
+	/// Only an `Upgrade` that `Connection` names, among other options or in
+	/// another `Connection` header, keeps the connection's headers; any other
+	/// goes, and the server is asked to close.
+	#[test]
+	fn an_upgrade_is_one_only_when_connection_names_it() {
+		let closed = "GET / HTTP/1.1\r\nHost: dev.lan\r\nConnection: close\r\n\r\n";
+		for (headers, sent) in [
+			(&["Host: dev.lan", "Upgrade: websocket"][..], closed),
+			(
+				&["Host: dev.lan", "Upgrade: x", "Connection: keep-alive", "Keep-Alive: timeout=60"],
+				closed,
+			),
+			(&["Host: dev.lan", "Upgrade: x", "Connection: not-upgrade"], closed),
+			(&["Host: dev.lan", "Connection: Upgrade"], closed),
+			(
+				&["Host: dev.lan", "Connection: keep-alive, UPGRADE", "Upgrade: websocket"],
+				"GET / HTTP/1.1\r\nHost: dev.lan\r\nConnection: keep-alive, UPGRADE\r\nUpgrade: \
+				 websocket\r\n\r\n",
+			),
+			(
+				&[
+					"Host: dev.lan",
+					"Connection: keep-alive",
+					"Connection: upgrade",
+					"Upgrade: websocket",
+				],
+				"GET / HTTP/1.1\r\nHost: dev.lan\r\nConnection: keep-alive\r\nConnection: \
+				 upgrade\r\nUpgrade: websocket\r\n\r\n",
+			),
+		] {
+			let head = request("GET http://dev.lan/ HTTP/1.1", headers, true);
+			let Ok(Route::Forward { head, .. }) = route(&head, CREDENTIALS) else {
+				panic!("not forwarded: {headers:?}");
+			};
+			assert_eq!(String::from_utf8(head).expect("text"), sent, "{headers:?}");
+		}
 	}
 
 	/// libsoup sends a plain WebSocket's handshake to its proxy in absolute
