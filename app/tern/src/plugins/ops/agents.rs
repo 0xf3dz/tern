@@ -424,7 +424,9 @@ fn ready(
 			}
 		}));
 	}
-	Ok((!omp && pane.plugin.is_none() && pane.at_prompt()).then_some(Delivery::Pty))
+	// What a starting chat has not read yet, the shell runs once it exits.
+	let typed = !omp && pane.plugin.is_none() && pane.at_prompt() && !pane.starting_chat();
+	Ok(typed.then_some(Delivery::Pty))
 }
 
 /// Delivers window-owned prompts once, independently of their launching VM.

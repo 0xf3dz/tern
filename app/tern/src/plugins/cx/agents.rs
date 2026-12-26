@@ -1209,17 +1209,24 @@ mod tests {
 		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
 		app.session.new_block(crate::settings::BlockKind::Shell);
 		let id = app.session.focus_id().expect("shell pane");
-		let mut screen = stencil_term::Screen::new(80, 24);
-		screen.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C;cmdline=omp\x07");
-		let input = attach(&mut app.session, id, screen);
+		let input = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+		let output = stencil_term::Inbox::new();
+		app.session.pane_mut(id).expect("shell pane").term = Some(stencil_term::Terminal::remote(
+			stencil_term::Screen::new(80, 24),
+			Input(std::sync::Arc::clone(&input)),
+			&output,
+		));
+		output.push(b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C;cmdline=omp\x07");
+		app.session.poll();
 		assert!(app.session.pane(id).expect("shell pane").is_agent());
 
 		submit(&mut app, id, "rm -rf notes").expect("queued ask");
 		assert!(!poll(&mut app.session), "omp has not opened its chat yet");
-		assert!(input.lock().is_empty());
+		assert_eq!(String::from_utf8_lossy(&input.lock()), "");
 
-		feed(&mut app.session, id, b"\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
-		assert!(poll(&mut app.session));
+		output.push(b"\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+		app.session.poll();
+		poll(&mut app.session);
 		assert!(row(&app, app.session.pane(id).expect("shell pane"))["delivery_error"].is_string());
 		assert!(input.lock().is_empty(), "the shell must receive no prompt or Return");
 	}
