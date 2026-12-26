@@ -1917,6 +1917,36 @@ export type HostMessage = {
 	reply: (self: HostMessage, value: any) -> (),
 }
 
+--- One of an agent's commands or skills, as it advertises them: it runs as `/name`.
+export type ChatCommand = { name: string, description: string }
+
+--- Host only: the word the caret is in while someone writes to an ACP agent, for `tern.chat.complete`.
+export type ChatCompletion = {
+	--- The character the word starts with, and the rest of it up to the caret (`rev` for `$rev`).
+	trigger: string, query: string,
+	--- The agent's id (`pi`, `codex`), as `tern acp ID` takes it.
+	agent: string,
+	--- The session's working directory, on this host.
+	cwd: string,
+	--- What the agent offers now; empty until it has said.
+	commands: { ChatCommand },
+	--- The chat's pane.
+	pane: number,
+	--- Answers later (after a process, a timer): the rows, or false to leave the word to Tern. The first answer
+	--- counts; one later than 1 s, or to a word that changed meanwhile, is dropped.
+	reply: (self: ChatCompletion, rows: { ChatSuggestion } | false) -> (),
+}
+
+--- A row of `tern.chat.complete`: `insert` or `path` takes the word's place, trigger included, and a space follows.
+export type ChatSuggestion = {
+	--- Text put in as it is (`/skill:code-review`).
+	insert: string?,
+	--- A file or folder, relative to `cwd` or absolute: Tern writes the `@` mention and quotes it.
+	path: string?,
+	--- What the row shows in place of that text or path, a dim second column, and a Tern or package icon.
+	label: string?, detail: string?, icon: string?,
+}
+
 --- A zero-based position as language servers count it: `character` counts UTF-16 code units.
 export type EditorPosition = { line: number, character: number }
 
@@ -3336,6 +3366,16 @@ declare tern: {
 		write: (pane: number, text: string) -> (),
 		--- Host only: every pane on this host.
 		list: () -> { PaneInfo },
+	},
+
+	--- Host only: the composer of ACP agent chats on this host.
+	chat: {
+		--- Host only: suggests what completes a word starting with `trigger` (one ASCII punctuation character, not
+		--- `/`; `@` goes before Tern's file search). `fn` returns the rows, shown in its order (the first 50; none
+		--- closes the list), false to leave the word to Tern, or nil to answer with `ev:reply`. Registering a trigger
+		--- again replaces its handler, nil takes it away; the first plugin in id order has a trigger. Raises
+		--- `tern.chat.complete: bad trigger …`.
+		complete: (trigger: string, fn: ((ev: ChatCompletion) -> ({ ChatSuggestion } | false)?)?) -> (),
 	},
 
 	--- Subscribes `fn` to lifecycle event `name`; annotate its parameters with the payload types.

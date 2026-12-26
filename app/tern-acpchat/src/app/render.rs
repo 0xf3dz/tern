@@ -6,6 +6,7 @@ use tern_sdk::{View, ui};
 use super::{App, DIALOG_ID, INPUT_ID, Ui};
 use crate::{
 	config::{choices, current_name, select_of},
+	overlays::completion::Sources,
 	transcript::now_ms,
 	view::{Context, dock},
 };
@@ -50,6 +51,17 @@ impl App {
 		}
 	}
 
+	/// Takes in what the plugins suggest for the word at the caret.
+	pub(super) fn drain_suggestions(&mut self) {
+		while let Some((id, rows)) = self.draft.plugins.answer() {
+			self.screen.dirty |=
+				self
+					.draft
+					.completion
+					.answer(id, rows, &mut self.draft.files, &self.launch.cwd);
+		}
+	}
+
 	/// Renders the whole view (only while the surface is open) and moves
 	/// the caret to the field that should hold it.
 	pub(super) fn render(&mut self, ui: &mut Ui) {
@@ -71,13 +83,17 @@ impl App {
 			self.draft.completion.dismiss();
 		} else {
 			let commands = self.all_commands();
-			self.draft.completion.update(
-				&self.draft.composer,
-				&commands,
-				&self.transcript.session.commands,
-				&mut self.draft.files,
-				&self.launch.cwd,
-			);
+			self
+				.draft
+				.completion
+				.update(&self.draft.composer, &mut Sources {
+					commands: &commands,
+					agent:    &self.launch.agent.id,
+					listed:   &self.transcript.session.commands,
+					files:    &mut self.draft.files,
+					plugins:  &mut self.draft.plugins,
+					cwd:      &self.launch.cwd,
+				});
 		}
 		let now = now_ms();
 		let client = self.agent.client.as_ref();

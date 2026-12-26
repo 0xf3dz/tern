@@ -37,11 +37,17 @@ use stencil_acp::{
 	catalog::{self, Agent, Custom, Inputs},
 	registry,
 };
-use tern_acpchat::{Exit, ForkHook, ForkRequest, Forward, Launch, Start, Target};
+use tern_acpchat::{
+	Exit, ForkHook, ForkRequest, Forward, Launch, Start, Target, suggest::SuggestHook,
+};
 
 use self::args::Invocation;
 use crate::{
-	daemon::identity::{PANE_ENV, PANE_SOCKET_ENV},
+	daemon::{
+		complete,
+		identity::{PANE_ENV, PANE_SOCKET_ENV},
+		script::pane_here,
+	},
 	exec,
 	settings::{
 		Settings,
@@ -303,6 +309,11 @@ fn run_chat(
 		let cache = dirs.cache.clone();
 		Box::new(move |request: &ForkRequest<'_>| fork::fork_pane(&cache, request)) as _
 	});
+	let suggest = std::env::var_os(PANE_SOCKET_ENV).and_then(|socket| {
+		let socket = PathBuf::from(socket);
+		let pane = pane_here(&socket)?;
+		Some(Box::new(move |wake| complete::start(socket, pane, wake)) as SuggestHook)
+	});
 	let mcp_servers = mcp_servers(settings, &agent.id);
 	let host_tools = host_tools(settings, &agent.id);
 	// The chat creates it when it first writes there.
@@ -328,6 +339,7 @@ fn run_chat(
 		dirs,
 		path,
 		fork,
+		suggest,
 		tern_version: crate::VERSION.to_owned(),
 		exe: crate::exe().map(str::to_owned),
 		mcp_servers,

@@ -16,7 +16,10 @@
 //! virtual time, which wakes them as it reaches their timers. The widgets
 //! host halves offer the widget bar (`tern.chrome.widget`) render on their
 //! workers; the owner hears [`Out::Widgets`] when they change and hands
-//! [`Runtime::widgets`] to every window.
+//! [`Runtime::widgets`] to every window. The triggers host halves complete in
+//! agent chats (`tern.chat.complete`) are told the same way
+//! ([`Out::Triggers`]); a chat's question goes to one of them
+//! ([`Runtime::complete`]) and comes back as [`Out::Answer`].
 
 use std::{
 	collections::{BTreeMap, HashMap, VecDeque},
@@ -429,6 +432,19 @@ pub enum In {
 		/// The window it came from (`None`: this process's own window).
 		origin: Option<Origin>,
 	},
+	/// An agent chat asks what completes a word its composer's caret is in,
+	/// for the plugin's `tern.chat.complete` handler of `trigger`; its rows
+	/// go back as [`Out::Answer`].
+	Complete {
+		/// The chat's connection.
+		conn:    u64,
+		/// Its call.
+		ticket:  u64,
+		/// The character the word starts with.
+		trigger: char,
+		/// What the handler hears (a JSON object).
+		ask:     Value,
+	},
 	/// Run the `spawn` filters on `spec`; the filtered spec comes back on
 	/// `reply`.
 	Spawn {
@@ -580,11 +596,14 @@ pub enum Out {
 	/// The host halves' widgets changed: hand [`Runtime::widgets`] to every
 	/// window.
 	Widgets,
-	/// The answer to message `ticket` ([`In::Message`]) for the window on
+	/// The triggers the host halves complete changed: hand
+	/// [`Runtime::triggers`] to every agent chat.
+	Triggers,
+	/// The answer to call `ticket` ([`In::Message`], [`In::Complete`]) of
 	/// connection `conn` (`None`: this process's own window): the JSON a
-	/// `message` hook answered with, or why none did.
+	/// handler answered with, or why none did.
 	Answer {
-		/// The window's connection.
+		/// The caller's connection.
 		conn:   Option<u64>,
 		/// Its call.
 		ticket: u64,
@@ -769,8 +788,8 @@ impl Router {
 	}
 }
 
-/// Each plugin's widgets with the worker generation that rendered them.
-type WidgetsByPlugin = BTreeMap<String, (u64, Vec<HostWidget>)>;
+/// What each plugin offers, by id, with the worker generation that offered it.
+type Offers<T> = BTreeMap<String, (u64, Vec<T>)>;
 
 /// Asks a worker (from any thread) to let a browser VM hear its
 /// capabilities' news: their pump runs there on the next turn.
@@ -831,7 +850,10 @@ pub(crate) struct Shared {
 	paused:               Arc<Mutex<BTreeMap<String, Vec<String>>>>,
 	/// Each plugin's widgets, as the worker that last told them
 	/// (its [`Shared::generation`]) rendered them.
-	widgets:              Arc<Mutex<WidgetsByPlugin>>,
+	widgets:              Arc<Mutex<Offers<HostWidget>>>,
+	/// Each plugin's completion triggers, as the worker that last told them
+	/// registered them.
+	triggers:             Arc<Mutex<Offers<char>>>,
 	/// The last generation handed to a worker.
 	generations:          Arc<AtomicU64>,
 }
@@ -855,35 +877,59 @@ impl Shared {
 	/// `generation` rendered them (a worker a reload replaced loses to its
 	/// successor), and tells the owner when that changed them.
 	pub(crate) fn set_widgets(&self, plugin: &str, generation: u64, widgets: Vec<HostWidget>) {
-		let mut all = self.widgets.lock();
-		let changed = match all.get(plugin) {
-			Some((current, _)) if *current > generation => return,
-			Some((_, old)) => *old != widgets,
-			None => !widgets.is_empty(),
-		};
-		if widgets.is_empty() {
-			all.remove(plugin);
-		} else {
-			all.insert(plugin.to_owned(), (generation, widgets));
-		}
-		drop(all);
-		if changed {
+		if offer(&mut self.widgets.lock(), plugin, generation, widgets) {
 			self.push(vec![Out::Widgets]);
 		}
 	}
 
-	/// Forgets the widgets of every plugin `keep` refuses, telling the owner
-	/// when some went.
-	fn retain_widgets(&self, keep: impl Fn(&str) -> bool) {
-		let mut all = self.widgets.lock();
-		let before = all.len();
-		all.retain(|plugin, _| keep(plugin));
-		let changed = all.len() != before;
-		drop(all);
-		if changed {
-			self.push(vec![Out::Widgets]);
+	/// Makes `triggers` plugin `plugin`'s, as [`Self::set_widgets`] does its
+	/// widgets.
+	pub(crate) fn set_triggers(&self, plugin: &str, generation: u64, triggers: Vec<char>) {
+		if offer(&mut self.triggers.lock(), plugin, generation, triggers) {
+			self.push(vec![Out::Triggers]);
 		}
 	}
+
+	/// Forgets the widgets and triggers of every plugin `keep` refuses,
+	/// telling the owner when some went.
+	fn retain(&self, keep: impl Fn(&str) -> bool) {
+		let mut gone = Vec::new();
+		if self
+			.widgets
+			.lock()
+			.extract_if(.., |plugin, _| !keep(plugin))
+			.count()
+			> 0
+		{
+			gone.push(Out::Widgets);
+		}
+		if self
+			.triggers
+			.lock()
+			.extract_if(.., |plugin, _| !keep(plugin))
+			.count()
+			> 0
+		{
+			gone.push(Out::Triggers);
+		}
+		self.push(gone);
+	}
+}
+
+/// Makes `items` what plugin `plugin` offers in `all`, unless a worker later
+/// than generation `generation` offered some; whether that changed `all`.
+fn offer<T: PartialEq>(all: &mut Offers<T>, plugin: &str, generation: u64, items: Vec<T>) -> bool {
+	let changed = match all.get(plugin) {
+		Some((current, _)) if *current > generation => return false,
+		Some((_, old)) => *old != items,
+		None => !items.is_empty(),
+	};
+	if items.is_empty() {
+		all.remove(plugin);
+	} else {
+		all.insert(plugin.to_owned(), (generation, items));
+	}
+	changed
 }
 
 /// A worker thread and how to reach it.
@@ -970,6 +1016,7 @@ impl Runtime {
 			panes: Arc::default(),
 			paused: Arc::default(),
 			widgets: Arc::default(),
+			triggers: Arc::default(),
 			// A restarted daemon must not reuse an old connection's instance
 			// epoch.
 			generations: {
@@ -1064,7 +1111,7 @@ impl Runtime {
 			}
 		}
 		*self.shared.router.0.workers.write() = routes;
-		self.drop_stale_widgets();
+		self.drop_stale();
 		self.catalog =
 			Catalog { plugins: entries, problems: installed.problems.clone(), jit, canvas: true };
 		self.json = self.catalog.to_json();
@@ -1163,20 +1210,18 @@ impl Runtime {
 			self.catalog.plugins.push(entry);
 			self.catalog.plugins.sort_by(|a, b| a.id.cmp(&b.id));
 		}
-		self.drop_stale_widgets();
+		self.drop_stale();
 		self.json = self.catalog.to_json();
 		self.rules.set(self.catalog.clone());
 		self.restart_blocks(Some(id));
 		self.json != before
 	}
 
-	/// Forgets the widgets of plugins no worker runs now (turned off,
-	/// removed, or failing to load since).
-	fn drop_stale_widgets(&self) {
+	/// Forgets the widgets and triggers of plugins no worker runs now (turned
+	/// off, removed, or failing to load since).
+	fn drop_stale(&self) {
 		let running: Vec<&str> = self.workers.iter().map(|w| w.id.as_str()).collect();
-		self
-			.shared
-			.retain_widgets(|plugin| running.contains(&plugin));
+		self.shared.retain(|plugin| running.contains(&plugin));
 	}
 
 	/// Plugin `package`'s catalog entry and, when its host half loaded,
@@ -1502,6 +1547,42 @@ impl Runtime {
 			.shared
 			.router
 			.send(plugin, In::Message { ticket, data, origin })
+	}
+
+	/// The characters some host half completes words after in agent chats
+	/// (`tern.chat.complete`), in order.
+	#[must_use]
+	pub fn triggers(&self) -> Vec<char> {
+		let mut triggers: Vec<char> = self
+			.shared
+			.triggers
+			.lock()
+			.values()
+			.flat_map(|(_, triggers)| triggers.iter().copied())
+			.collect();
+		triggers.sort_unstable();
+		triggers.dedup();
+		triggers
+	}
+
+	/// Hands `ask`, an agent chat's question about a word starting with
+	/// `trigger`, to the first plugin by id that completes it, which answers
+	/// [`Out::Answer`] to `conn` with `ticket`. False when none does: nothing
+	/// will answer.
+	pub fn complete(&self, conn: u64, ticket: u64, trigger: char, ask: Value) -> bool {
+		let plugin = self
+			.shared
+			.triggers
+			.lock()
+			.iter()
+			.find(|(_, (_, triggers))| triggers.contains(&trigger))
+			.map(|(plugin, _)| plugin.clone());
+		plugin.is_some_and(|plugin| {
+			self
+				.shared
+				.router
+				.send(&plugin, In::Complete { conn, ticket, trigger, ask })
+		})
 	}
 
 	/// Runs the `tern.on` hooks of every plugin on `event`.

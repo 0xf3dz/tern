@@ -1167,6 +1167,8 @@ impl Session {
 					return true;
 				}
 			},
+			// Agent chats ask a session daemon's plugins.
+			Out::Triggers => {},
 			// Only this window sends the runtime here messages.
 			Out::Answer { ticket, result, .. } => {
 				super::keep_answer(&mut self.plugin.message_answers, LOCAL, ticket, result);

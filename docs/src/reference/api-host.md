@@ -3,8 +3,8 @@
 The host context runs `host.luau` on one worker thread per plugin, where the
 machine's panes run: inside the session daemon, or inside a window when no
 daemon serves its panes. It owns plugin blocks, command lenses, host events
-with the spawn filter, writing to panes, and widgets that show the host's
-state in every attached window. Every call into it has a 2 s budget (a
+with the spawn filter, writing to panes, widgets that show the host's
+state in every attached window, and suggestions in agent chats. Every call into it has a 2 s budget (a
 widget's `render`, 4 ms). See [Architecture](../concepts/architecture.md) for where the worker
 lives and [Lifecycle and Reload](../concepts/lifecycle.md) for what a reload
 does to running blocks and lenses.
@@ -865,6 +865,109 @@ tern.process.run({ "kata", "status", "--json" }, {}, function(result)
 	tern.chrome.refresh()
 end)
 ```
+
+## `tern.chat.complete`
+
+```lua
+tern.chat.complete: (trigger: string, fn: ((ev: ChatCompletion) -> ({ ChatSuggestion } | false)?)?) -> ()
+
+type ChatCompletion = {
+	trigger: string,
+	query: string,
+	agent: string,
+	cwd: string,
+	commands: { { name: string, description: string } },
+	pane: number,
+	reply: (self: ChatCompletion, rows: { ChatSuggestion } | false) -> (),
+}
+
+type ChatSuggestion = {
+	insert: string?,
+	path: string?,
+	label: string?,
+	detail: string?,
+	icon: string?,
+}
+```
+
+Suggests what completes a word in the composer of an ACP agent's chat, for
+every agent. When the caret is in a word that starts with `trigger`, at the
+start of the message or after whitespace, `fn` is called with the word and
+its chat, and Tern shows the rows it answers with. Accepting a row replaces
+the word, trigger included; text nobody accepts is sent as typed.
+
+`trigger` is one ASCII punctuation character. `/` is Tern's and the agent's
+own; `@` goes before Tern's file search. Registering a trigger again
+replaces its handler and `nil` takes it away. When several plugins register
+one, the first in id order has it.
+
+| Field | Meaning |
+| --- | --- |
+| `trigger`, `query` | The word's first character and the rest of it up to the caret: `$` and `rev` for `$rev` |
+| `agent` | The agent's id, as `tern acp ID` takes it |
+| `cwd` | The session's working directory, on this host |
+| `commands` | The commands and skills the agent advertises, each run as `/name`; empty until it has said |
+| `pane` | The chat's pane |
+
+`fn` answers in one of these ways:
+
+- **Rows**: shown in its order, unfiltered, the first 50. An empty list
+  shows none.
+- **`false`**: leaves the word to Tern, which lists files for `@` and
+  nothing for other triggers. A handler that fails or answers with something
+  else does too, and its failure toasts in the chat's window.
+- **`nil`**: answers later, from a process, timer or fetch callback, with
+  `ev:reply(rows)` or `ev:reply(false)`. The first answer counts. After 1 s
+  Tern goes on as after `false`; an answer that comes later, or to a word
+  that changed since, is dropped.
+
+A row has either `insert` or `path`:
+
+| Field | Meaning |
+| --- | --- |
+| `insert` | Text to put in as it is; a space follows |
+| `path` | A file or folder to mention, relative to `cwd` or absolute; Tern adds the `@` and quotes the path |
+| `label` | What the row shows instead of that |
+| `detail` | A dim second column |
+| `icon` | A Tern icon or one of the package's; a `path` has a file's or folder's by default |
+
+`fn` is called again for each change to the word, so keep it quick or
+answer later. It runs on the host the chat runs on, a remote one included,
+where the chat's files are. A chat outside a Tern pane, or in a window that
+runs its panes without the session daemon, asks no plugins.
+
+```lua
+-- `$rev` lists the agent's skills by their bare name.
+tern.chat.complete("$", function(ev)
+	local rows = {}
+	for _, command in ev.commands do
+		local skill = string.match(command.name, "^skill:(.+)$")
+		if skill and string.find(skill, ev.query, 1, true) then
+			table.insert(rows, { insert = "/" .. command.name, label = skill, detail = command.description, icon = "skill" })
+		end
+	end
+	return rows
+end)
+
+-- `@` asks a search program, which prints one path per line, best first.
+tern.chat.complete("@", function(ev)
+	tern.process.run({ "my-file-search", ev.query }, { cwd = ev.cwd, timeout_ms = 900 }, function(result)
+		if result.status ~= 0 then
+			ev:reply(false)
+			return
+		end
+		local rows = {}
+		for path in string.gmatch(result.stdout, "[^\n]+") do
+			table.insert(rows, { path = path })
+		end
+		ev:reply(rows)
+	end)
+	return nil
+end)
+```
+
+Raises `tern.chat.complete: bad trigger "<trigger>" (one punctuation
+character other than /)`.
 
 ## Related pages
 

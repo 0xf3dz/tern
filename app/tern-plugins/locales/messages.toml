@@ -3868,6 +3868,21 @@ vi = "không có mô-đun"
 zh-Hans = "没有模块"
 zh-Hant = "沒有模組"
 
+[chat.trigger]
+en = "tern.chat.complete: bad trigger {trigger} (one punctuation character other than /)"
+
+[chat.rows]
+en = "expected a list of rows or false, got {kind}"
+
+[chat.row]
+en = "row {at}: {reason}"
+
+[chat.control]
+en = "`{field}` has control characters"
+
+[chat.insert_or_path]
+en = "needs either `insert` or `path`"
+
 [host_api.undeclared_block]
 en = "tern.block.define: block {id} is not declared in plugin.toml"
 ar = "tern.block.define: لم يُصرّح بالكتلة {id} في plugin.toml"

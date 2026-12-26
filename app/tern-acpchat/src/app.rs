@@ -44,6 +44,7 @@ use crate::{
 	},
 	paste::Paste,
 	sessions::Index,
+	suggest::Plugins,
 	transcript::{Limits, Transcript},
 	view::{self, Main, dock::Queued},
 };
@@ -146,6 +147,7 @@ fn chat(launch: Launch) -> Exit {
 		app.drain_install();
 		app.drain_news();
 		app.poll(&mut ui);
+		app.drain_suggestions();
 		if let Some(method) = app.sign_in.login.take() {
 			let Some(next) = app.sign_in_here(ui, method) else {
 				app.stop_agent();
@@ -408,6 +410,8 @@ struct Draft {
 	completion: Completion,
 	/// The working directory's files, for `@` completion.
 	files:      Files,
+	/// The plugins that complete words too.
+	plugins:    Plugins,
 	/// The OSC 5522 paste state machine.
 	paste:      Paste,
 	/// When an Esc armed the draft's clearing (a second Esc clears it).
@@ -490,7 +494,7 @@ fn params(value: &impl Serialize) -> Value {
 
 impl App {
 	/// The chat for `launch`, its welcome card on screen.
-	fn new(launch: Launch, options: Options, ui: &mut Ui) -> Self {
+	fn new(mut launch: Launch, options: Options, ui: &mut Ui) -> Self {
 		let history = History::path().map_or_default(History::load);
 		let logo = view::welcome::logo_svg(&launch.agent.icon).and_then(|bytes| {
 			let id = ui
@@ -501,15 +505,14 @@ impl App {
 		});
 		let mut transcript = Transcript::new();
 		transcript.push(Entry::Welcome);
+		let waker = Later::default();
+		waker.set(ui.tsp_wake());
+		let suggester = launch
+			.suggest
+			.take()
+			.and_then(|start| start(Wake::Later(waker.clone())));
 		Self {
-			tsp: Tsp {
-				options,
-				waker: {
-					let waker = Later::default();
-					waker.set(ui.tsp_wake());
-					waker
-				},
-			},
+			tsp: Tsp { options, waker },
 			agent: Agent::default(),
 			sign_in: SignIn::default(),
 			session: SessionState {
@@ -537,6 +540,7 @@ impl App {
 				composer:   Composer::new(history),
 				completion: Completion::default(),
 				files:      Files::default(),
+				plugins:    Plugins::new(suggester),
 				paste:      Paste::new(),
 				escaped:    None,
 			},

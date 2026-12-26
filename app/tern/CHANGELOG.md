@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Plugins
+
+- **Suggestions in ACP chats**: plugins can complete words after a character of their own, such as `$`, or take over `@` file search (`tern.chat.complete`)
+
 ## 1.0.4
 
 ### Added

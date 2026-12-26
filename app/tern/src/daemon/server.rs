@@ -277,6 +277,23 @@ enum Note {
 		/// Its id for the answer.
 		id:     u64,
 	},
+	/// A JSON script follows the plugins' completion triggers
+	/// ([`Daemon::follow_triggers`]).
+	Triggers {
+		/// The script.
+		client: u64,
+		/// Its id for the answers.
+		id:     u64,
+	},
+	/// A JSON script asked what completes a word ([`json::Complete`]).
+	Complete {
+		/// The script.
+		client: u64,
+		/// Its id for the answer.
+		id:     u64,
+		/// The op, or what is wrong with it.
+		op:     Result<json::Complete, String>,
+	},
 	/// A window disconnected.
 	Gone(u64),
 	/// A client's Files tree session has events ready.
@@ -1060,6 +1077,8 @@ fn decode_request(id: u64, payload: Vec<u8>, is_json: bool) -> Result<Note, Deco
 			},
 			json::Message::Fork { id: op_id, op } => Note::Fork { client: id, id: op_id, op },
 			json::Message::Stencil { id: op_id } => Note::Stencil { client: id, id: op_id },
+			json::Message::Triggers { id: op_id } => Note::Triggers { client: id, id: op_id },
+			json::Message::Complete { id: op_id, op } => Note::Complete { client: id, id: op_id, op },
 		})
 	} else {
 		Request::decode(Bytes::from(payload)).map(|request| Note::Request(id, request))
@@ -2412,6 +2431,8 @@ impl Daemon {
 			},
 			Note::Fork { client, id, op } => self.fork(client, id, op),
 			Note::Stencil { client, id } => self.stencil(client, id),
+			Note::Triggers { client, id } => self.follow_triggers(client, id),
+			Note::Complete { client, id, op } => self.complete(client, id, op),
 			#[cfg(hosts)]
 			Note::Push(outcome) => self.push_outcome(&outcome),
 			#[cfg(hosts)]

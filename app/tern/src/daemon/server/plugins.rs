@@ -30,7 +30,7 @@ use tern_plugins::host::{
 
 #[cfg(hosts)]
 use super::Note;
-use super::{Daemon, Identity, PluginLaunch, Reply, Spawn, state::Opening};
+use super::{Daemon, Identity, PluginLaunch, Reply, Spawn, json, state::Opening};
 #[cfg(hosts)]
 use super::{Pane, attention::Attention, expand_home, replay::Replay};
 use crate::settings::Settings;
@@ -818,6 +818,69 @@ impl Daemon {
 		self.send(from, &Reply::PluginAnswer { ticket, ok: false, value });
 	}
 
+	/// The characters this machine's plugins complete words after in agent
+	/// chats.
+	#[cfg_attr(
+		not(hosts),
+		expect(
+			clippy::missing_const_for_fn,
+			clippy::unused_self,
+			reason = "no plugins run in this process here"
+		)
+	)]
+	fn triggers(&self) -> Vec<char> {
+		#[cfg(hosts)]
+		if let Some(plugins) = &self.hubs.plugins {
+			return plugins.triggers();
+		}
+		Vec::new()
+	}
+
+	/// Tells script `from` the plugins' completion triggers under op `id`,
+	/// now and whenever they change.
+	pub(super) fn follow_triggers(&mut self, from: u64, id: u64) {
+		let triggers = self.triggers();
+		if let Some(client) = self.greeted(from) {
+			client.triggers = Some(id);
+			client.answer(&json::triggers_answer(id, &triggers));
+		}
+	}
+
+	/// Tells the scripts that follow them the plugins' completion triggers.
+	#[cfg(hosts)]
+	fn tell_triggers(&self) {
+		let triggers = self.triggers();
+		for client in self.clients.values() {
+			if let Some(id) = client.triggers {
+				client.answer(&json::triggers_answer(id, &triggers));
+			}
+		}
+	}
+
+	/// Hands script `from`'s complete op `id` to the plugin that completes its
+	/// trigger, which answers [`Reply::PluginAnswer`] (the runtime's
+	/// `Out::Answer`); answered at once when none does.
+	pub(super) fn complete(&mut self, from: u64, id: u64, op: Result<json::Complete, String>) {
+		if self.greeted(from).is_none() {
+			return;
+		}
+		let why = match op {
+			Ok(json::Complete { trigger, ask }) => {
+				#[cfg(hosts)]
+				if let Some(plugins) = &self.hubs.plugins
+					&& plugins.complete(from, id, trigger, ask)
+				{
+					return;
+				}
+				#[cfg(not(hosts))]
+				drop(ask);
+				format!("no plugin on this host completes {trigger}")
+			},
+			Err(why) => why,
+		};
+		self.send(from, &Reply::PluginAnswer { ticket: id, ok: false, value: why });
+	}
+
 	/// Window `from` clicked `action`, a button of plugin `plugin`'s widget
 	/// card: to the plugin's host half, its effects to that window.
 	#[cfg_attr(
@@ -1116,6 +1179,7 @@ impl Daemon {
 				});
 			},
 			Out::Widgets => self.tell_windows(&self.widgets_reply()),
+			Out::Triggers => self.tell_triggers(),
 			Out::Answer { conn: Some(conn), ticket, result } => {
 				let (ok, value) = match result {
 					Ok(value) => (true, value),

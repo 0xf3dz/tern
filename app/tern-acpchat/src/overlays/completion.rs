@@ -1,6 +1,11 @@
 //! Completions for the composer (← Hermes `completion.tsx`): `/` at the
 //! start of the draft lists local and agent commands; an `@token` lists the
-//! working directory's files. A caret-anchored list (`omp.autocomplete`):
+//! working directory's files. A word starting with a plugin's trigger (`@`
+//! too) lists what the plugin suggests, in its order
+//! ([`crate::suggest`]); the rows for the text before stay until it answers,
+//! and the chat's own come when it leaves the word to them.
+//!
+//! A caret-anchored list (`omp.autocomplete`):
 //! ↑/↓ move, Tab accepts, Enter accepts a row that changes the token (else
 //! the draft is sent), Esc closes. Once the draft reads `/command ` and the
 //! agent's command takes input, its `input.hint` shows as ghost text until
@@ -17,6 +22,7 @@ use crate::{
 	files::Files,
 	msg::Msg,
 	overlay::{Action, item_key},
+	suggest::{Ask, Command, Plugins, Suggestion, With},
 };
 
 /// The completion list's key in `layer` (its events arrive as
@@ -33,8 +39,64 @@ struct Row {
 	label:  String,
 	/// A dim second column.
 	detail: Option<String>,
-	/// Its icon.
-	icon:   &'static str,
+	/// Its icon's name.
+	icon:   Option<String>,
+}
+
+impl Row {
+	/// The mention of file `path`.
+	fn file(path: &str) -> Self {
+		Self {
+			text:   if path.contains(char::is_whitespace) || path.contains(['\\', '\'', '"']) {
+				format!("@'{}' ", path.replace('\'', "'\\''"))
+			} else {
+				format!("@{path} ")
+			},
+			label:  path.to_owned(),
+			detail: None,
+			icon:   Some(
+				if path.ends_with('/') {
+					"folder"
+				} else {
+					"file"
+				}
+				.to_owned(),
+			),
+		}
+	}
+}
+
+impl From<Suggestion> for Row {
+	fn from(suggestion: Suggestion) -> Self {
+		let row = match suggestion.with {
+			With::Path(path) => Self::file(&path),
+			With::Insert(text) => {
+				Self { text: format!("{text} "), label: text, detail: None, icon: None }
+			},
+		};
+		Self {
+			text:   row.text,
+			label:  suggestion.label.unwrap_or(row.label),
+			detail: suggestion.detail,
+			icon:   suggestion.icon.or(row.icon),
+		}
+	}
+}
+
+/// What the list's rows come from.
+pub struct Sources<'a> {
+	/// The commands of a leading `/` (`(name, description)`).
+	pub commands: &'a [(String, String)],
+	/// The agent's id.
+	pub agent:    &'a str,
+	/// The agent's command list.
+	pub listed:   &'a [acp::AvailableCommand],
+	/// The files of an `@token`.
+	pub files:    &'a mut Files,
+	/// The plugins and their triggers.
+	pub plugins:  &'a mut Plugins,
+	/// The working directory.
+	pub cwd:      &'a Path,
 }
 
 /// The composer's completion list.
@@ -55,6 +117,10 @@ pub struct Completion {
 	/// The input hint of the command the draft names, while no argument is
 	/// typed.
 	hint:     Option<String>,
+	/// The trigger of the plugin the word at the caret is up to.
+	trigger:  Option<char>,
+	/// The ask whose answer the rows wait for.
+	waiting:  Option<u64>,
 }
 
 /// The byte index of UTF-16 offset `at` in `text`.
@@ -90,35 +156,108 @@ fn input_hint(before: &str, agent: &[acp::AvailableCommand]) -> Option<String> {
 	}
 }
 
+/// What follows the last `/` of `path`.
+fn last_segment(path: &str) -> &str {
+	path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+/// The files of `cwd` that match `query`, best first.
+fn file_rows(query: &str, files: &mut Files, cwd: &Path) -> Vec<Row> {
+	stencil_textbuf::fuzzy::rank(files.list(cwd).iter(), query, |path| path.as_str())
+		.into_iter()
+		.take(LIMIT)
+		.map(|hit| Row::file(hit.item))
+		.collect()
+}
+
 impl Completion {
 	/// Whether the list shows.
 	pub const fn is_open(&self) -> bool {
 		!self.rows.is_empty()
 	}
 
-	/// Looks again when the text before `composer`'s caret changed:
-	/// `commands` (`(name, description)`) for a leading `/`, the files of
-	/// `cwd` for an `@token`. `agent` is the agent's command list: a draft
-	/// reading `/name ` for one with `input.hint` ghosts the hint.
-	pub fn update(
-		&mut self,
-		composer: &Composer,
-		commands: &[(String, String)],
-		agent: &[acp::AvailableCommand],
-		files: &mut Files,
-		cwd: &Path,
-	) {
+	/// Looks again when the text before `composer`'s caret changed: asks the
+	/// plugin a word's first character triggers, else lists the commands for
+	/// a leading `/` and the files for an `@token`. A draft reading `/name `
+	/// for an agent's command with `input.hint` ghosts the hint.
+	pub fn update(&mut self, composer: &Composer, from: &mut Sources<'_>) {
 		let before = &composer.text[..byte_at(&composer.text, composer.cursor)];
 		if self.asked.as_deref() == Some(before) {
 			return;
 		}
 		self.asked = Some(before.to_owned());
+		self.hint = input_hint(before, from.listed);
+		self.waiting = None;
+		let word = from.plugins.triggers().iter().find_map(|&trigger| {
+			let mut utf8 = [0; char::MAX_LEN_UTF8];
+			let found = trigger::find(
+				before,
+				before.len(),
+				trigger.encode_utf8(&mut utf8),
+				Start::Token,
+				None,
+			)?;
+			Some((trigger, found))
+		});
+		let Some((trigger, found)) = word else {
+			self.trigger = None;
+			self.list(before, from);
+			return;
+		};
+		// The rows of the same word stay until the answer comes, and can be
+		// accepted meanwhile.
+		let start = found.range.start;
+		if self.trigger != Some(trigger) || self.before.get(..start) != Some(&before[..start]) {
+			self.rows.clear();
+			self.selected = 0;
+		}
+		self.trigger = Some(trigger);
+		self.set_word(before, start, last_segment(found.query));
+		self.waiting = Some(
+			from.plugins.ask(Ask {
+				trigger,
+				query: found.query.to_owned(),
+				agent: from.agent.to_owned(),
+				cwd: from.cwd.to_owned(),
+				commands: from
+					.listed
+					.iter()
+					.map(|c| Command { name: c.name.clone(), description: c.description.clone() })
+					.collect(),
+			}),
+		);
+	}
+
+	/// Takes the plugins' answer to ask `id`: their `rows`, or for `None` the
+	/// files of `cwd` when the word is an `@token`. False when the list waits
+	/// for no such answer (the draft moved on, Esc closed it).
+	pub fn answer(
+		&mut self,
+		id: u64,
+		rows: Option<Vec<Suggestion>>,
+		files: &mut Files,
+		cwd: &Path,
+	) -> bool {
+		if self.waiting.take_if(|waiting| *waiting == id).is_none() {
+			return false;
+		}
+		self.selected = 0;
+		self.rows = match rows {
+			Some(rows) => rows.into_iter().map(Row::from).collect(),
+			None if self.trigger == Some('@') => file_rows(&self.before[self.from + 1..], files, cwd),
+			None => Vec::new(),
+		};
+		true
+	}
+
+	/// Lists the chat's own rows for `before`.
+	fn list(&mut self, before: &str, from: &mut Sources<'_>) {
 		self.rows.clear();
 		self.selected = 0;
-		self.hint = input_hint(before, agent);
 		if before.contains('\n') {
 			return;
 		}
+		let commands = from.commands;
 		if let Some(found) = trigger::find(before, before.len(), "/", Start::Line, None)
 			&& found.range.start == 0
 		{
@@ -143,52 +282,27 @@ impl Completion {
 					text:   format!("/{} ", hit.item.0),
 					label:  hit.item.0.clone(),
 					detail: (!hit.item.1.is_empty()).then(|| hit.item.1.clone()),
-					icon:   "slash",
+					icon:   Some("slash".to_owned()),
 				})
 				.collect();
-			self.from = 0;
-			query.clone_into(&mut self.query);
-		} else {
-			let Some(found) = trigger::find(before, before.len(), "@", Start::Token, None) else {
-				return;
-			};
-			let start = found.range.start;
-			let query = found.query;
-			let ranked =
-				stencil_textbuf::fuzzy::rank(files.list(cwd).iter(), query, |path| path.as_str());
-			self.rows = ranked
-				.into_iter()
-				.take(LIMIT)
-				.map(|hit| Row {
-					text:   if hit.item.contains(char::is_whitespace)
-						|| hit.item.contains(['\\', '\'', '"'])
-					{
-						format!("@'{}' ", hit.item.replace('\'', "'\\''"))
-					} else {
-						format!("@{} ", hit.item)
-					},
-					label:  hit.item.clone(),
-					detail: None,
-					icon:   if hit.item.ends_with('/') {
-						"folder"
-					} else {
-						"file"
-					},
-				})
-				.collect();
-			self.from = start;
-			query
-				.rsplit('/')
-				.next()
-				.unwrap_or(query)
-				.clone_into(&mut self.query);
+			self.set_word(before, 0, query);
+		} else if let Some(found) = trigger::find(before, before.len(), "@", Start::Token, None) {
+			self.rows = file_rows(found.query, from.files, from.cwd);
+			self.set_word(before, found.range.start, last_segment(found.query));
 		}
+	}
+
+	/// The rows answer `before`, whose word from byte `from` on they replace;
+	/// `mark` is marked in them.
+	fn set_word(&mut self, before: &str, from: usize, mark: &str) {
 		before.clone_into(&mut self.before);
+		self.from = from;
+		mark.clone_into(&mut self.query);
 	}
 
 	/// Agents may advertise commands after the user has already typed `/`.
 	pub fn commands_changed(&mut self) {
-		if self.asked.as_deref().is_some_and(|s| s.starts_with('/')) {
+		if self.trigger.is_some() || self.asked.as_deref().is_some_and(|s| s.starts_with('/')) {
 			self.asked = None;
 		}
 	}
@@ -196,6 +310,8 @@ impl Completion {
 	/// Hides the list until the text before the caret changes.
 	pub fn dismiss(&mut self) {
 		self.rows.clear();
+		self.trigger = None;
+		self.waiting = None;
 	}
 
 	/// The text before the caret with row `i` accepted.
@@ -297,7 +413,10 @@ impl Completion {
 		let list_id = format!("layer.{KEY}.select.list");
 		let msg = |action: Action| Msg::Overlay(KEY.to_owned(), action);
 		let rows = self.rows.iter().enumerate().map(|(i, r)| {
-			let mut item = ui::item(r.label.as_str()).key(i).icon(r.icon);
+			let mut item = ui::item(r.label.as_str()).key(i);
+			if let Some(icon) = &r.icon {
+				item = item.icon(icon.as_str());
+			}
 			if let Some(detail) = &r.detail {
 				item = item.detail(ui::span(detail.as_str()).style("dim"));
 			}
@@ -333,7 +452,10 @@ impl Completion {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::history::History;
+	use crate::{
+		history::History,
+		suggest::{News, Suggester},
+	};
 
 	/// A composer reading `text`, the caret at its end.
 	fn composer(text: &str) -> Composer {
@@ -354,12 +476,30 @@ mod tests {
 		]
 	}
 
+	/// `completion` looks at `composer` with the chat's own rows alone.
+	fn look(
+		completion: &mut Completion,
+		composer: &Composer,
+		commands: &[(String, String)],
+		listed: &[acp::AvailableCommand],
+		cwd: &Path,
+	) {
+		completion.update(composer, &mut Sources {
+			commands,
+			agent: "pi",
+			listed,
+			files: &mut Files::default(),
+			plugins: &mut Plugins::default(),
+			cwd,
+		});
+	}
+
 	/// The ghost text after `text` is looked at.
 	fn ghost(text: &str) -> String {
 		let mut completion = Completion::default();
 		let composer = composer(text);
 		let commands = [("review".to_owned(), "Review a file".to_owned())];
-		completion.update(&composer, &commands, &agent(), &mut Files::default(), Path::new("/"));
+		look(&mut completion, &composer, &commands, &agent(), Path::new("/"));
 		completion.ghost(&composer)
 	}
 
@@ -375,12 +515,12 @@ mod tests {
 	fn a_dashed_skill_name_finds_its_namespaced_command_and_late_commands_reopen_the_list() {
 		let mut completion = Completion::default();
 		let composer = composer("/ck-co");
-		completion.update(&composer, &[], &[], &mut Files::default(), Path::new("/"));
+		look(&mut completion, &composer, &[], &[], Path::new("/"));
 		assert!(!completion.is_open(), "the agent listed nothing yet");
 		let commands =
 			[("ck:cook".to_owned(), "Cook".to_owned()), ("cost".to_owned(), String::new())];
 		completion.commands_changed();
-		completion.update(&composer, &commands, &[], &mut Files::default(), Path::new("/"));
+		look(&mut completion, &composer, &commands, &[], Path::new("/"));
 		assert_eq!(completion.rows.first().map(|r| r.label.as_str()), Some("ck:cook"));
 	}
 
@@ -392,7 +532,7 @@ mod tests {
 		std::fs::write(root.join("a.mp3 notes.pdf"), b"%PDF").unwrap();
 		let mut composer = composer("see @notes");
 		let mut completion = Completion::default();
-		completion.update(&composer, &[], &[], &mut Files::default(), root);
+		look(&mut completion, &composer, &[], &[], root);
 		assert!(completion.key_press(&Key::named("tab"), &mut composer));
 		let prompt =
 			crate::prompt::build(&composer.text, root, Vec::new(), &acp::PromptCapabilities::new());
@@ -405,10 +545,155 @@ mod tests {
 		let mut composer = composer("/rev");
 		let commands = [("review".to_owned(), "Review a file".to_owned())];
 		let agent = agent();
-		completion.update(&composer, &commands, &agent, &mut Files::default(), Path::new("/"));
+		look(&mut completion, &composer, &commands, &agent, Path::new("/"));
 		assert!(completion.key_press(&Key::named("tab"), &mut composer));
 		assert_eq!(composer.text, "/review ");
-		completion.update(&composer, &commands, &agent, &mut Files::default(), Path::new("/"));
+		look(&mut completion, &composer, &commands, &agent, Path::new("/"));
 		assert_eq!(completion.ghost(&composer), "file to review");
+	}
+
+	/// A chat in a folder with `src/feature.ts` whose plugins complete `$` and
+	/// `@`, as the test answers for them.
+	struct Asked {
+		completion: Completion,
+		composer:   Composer,
+		files:      Files,
+		plugins:    Plugins,
+		asks:       flume::Receiver<(u64, Ask)>,
+		dir:        tempfile::TempDir,
+	}
+
+	impl Asked {
+		fn new() -> Self {
+			let dir = tempfile::tempdir().unwrap();
+			std::fs::create_dir(dir.path().join("src")).unwrap();
+			std::fs::write(dir.path().join("src/feature.ts"), b"").unwrap();
+			let (tell, news) = flume::unbounded();
+			let (send, asks) = flume::unbounded();
+			tell.send(News::Triggers(vec!['$', '@'])).unwrap();
+			let mut plugins = Plugins::new(Some(Suggester {
+				send: Box::new(move |id, ask| send.send((id, ask)).unwrap()),
+				news,
+			}));
+			assert_eq!(plugins.answer(), None);
+			Self {
+				completion: Completion::default(),
+				composer: composer(""),
+				files: Files::default(),
+				plugins,
+				asks,
+				dir,
+			}
+		}
+
+		/// The draft reads `text`, the caret at its end; what is asked.
+		fn write(&mut self, text: &str) -> Option<(u64, Ask)> {
+			self.composer.set(text, None);
+			self.completion.update(&self.composer, &mut Sources {
+				commands: &[],
+				agent:    "pi",
+				listed:   &agent(),
+				files:    &mut self.files,
+				plugins:  &mut self.plugins,
+				cwd:      self.dir.path(),
+			});
+			self.asks.try_recv().ok()
+		}
+
+		fn answer(&mut self, id: u64, rows: Option<Vec<Suggestion>>) -> bool {
+			self
+				.completion
+				.answer(id, rows, &mut self.files, self.dir.path())
+		}
+
+		fn labels(&self) -> Vec<&str> {
+			self
+				.completion
+				.rows
+				.iter()
+				.map(|r| r.label.as_str())
+				.collect()
+		}
+	}
+
+	/// The row that puts `with` in, shown as `label`.
+	fn row(with: With, label: Option<&str>) -> Suggestion {
+		Suggestion { with, label: label.map(str::to_owned), detail: None, icon: None }
+	}
+
+	#[test]
+	fn a_plugin_completes_its_trigger_inside_a_message_on_any_line() {
+		let mut chat = Asked::new();
+		let (id, ask) = chat.write("Look\nPlease use $rev").expect("asked");
+		assert_eq!((ask.trigger, ask.query.as_str(), ask.agent.as_str()), ('$', "rev", "pi"));
+		assert_eq!(ask.commands[0].name, "review");
+		let skill = row(With::Insert("/skill:code-review".to_owned()), Some("code-review"));
+		assert!(chat.answer(id, Some(vec![skill])));
+		assert_eq!(chat.labels(), ["code-review"]);
+		assert!(
+			chat
+				.completion
+				.key_press(&Key::named("enter"), &mut chat.composer)
+		);
+		assert_eq!(chat.composer.text, "Look\nPlease use /skill:code-review ");
+		assert!(chat.write("costs US$20").is_none(), "no word starts there");
+	}
+
+	#[test]
+	fn a_plugins_files_keep_its_order_and_are_quoted_as_the_chats_own() {
+		let mut chat = Asked::new();
+		let (id, _) = chat.write("Check @feautre").expect("asked");
+		let paths = ["src/feature.ts", "a feature.md"].map(|p| row(With::Path(p.to_owned()), None));
+		chat.answer(id, Some(paths.to_vec()));
+		assert_eq!(chat.labels(), ["src/feature.ts", "a feature.md"], "typo and all");
+		chat
+			.completion
+			.key_press(&Key::named("down"), &mut chat.composer);
+		chat
+			.completion
+			.key_press(&Key::named("tab"), &mut chat.composer);
+		assert_eq!(chat.composer.text, "Check @'a feature.md' ");
+	}
+
+	#[test]
+	fn a_word_the_plugin_leaves_gets_the_chats_files_and_other_triggers_nothing() {
+		let mut chat = Asked::new();
+		let (id, _) = chat.write("Check @feat").expect("asked");
+		assert!(!chat.completion.is_open(), "the plugin goes first");
+		chat.answer(id, None);
+		assert_eq!(chat.labels(), ["src/feature.ts"]);
+		let (id, _) = chat.write("echo $HOME").expect("asked");
+		assert!(!chat.completion.is_open(), "another word's rows go");
+		chat.answer(id, None);
+		assert!(!chat.completion.is_open());
+		assert!(
+			!chat
+				.completion
+				.key_press(&Key::named("enter"), &mut chat.composer),
+			"Enter sends the draft"
+		);
+		assert_eq!(chat.composer.text, "echo $HOME");
+	}
+
+	#[test]
+	fn late_answers_are_dropped_and_shown_rows_can_be_taken_while_the_next_come() {
+		let mut chat = Asked::new();
+		let rows = |name: &str| Some(vec![row(With::Insert(format!("${name}")), None)]);
+		let (first, _) = chat.write("$r").expect("asked");
+		let (second, _) = chat.write("$re").expect("asked");
+		assert!(!chat.answer(first, rows("old")), "the draft moved on");
+		assert!(chat.answer(second, rows("review")));
+		let (third, _) = chat.write("$rev").expect("asked");
+		assert_eq!(chat.labels(), ["$review"], "no flicker between keys");
+		chat
+			.completion
+			.key_press(&Key::named("tab"), &mut chat.composer);
+		assert_eq!(chat.composer.text, "$review ");
+		assert!(!chat.answer(third, rows("late")), "taken already");
+
+		let (id, _) = chat.write("again $re").expect("asked");
+		chat.completion.dismiss();
+		assert!(!chat.answer(id, rows("late")), "Esc closed it");
+		assert!(!chat.completion.is_open());
 	}
 }

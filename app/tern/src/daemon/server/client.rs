@@ -45,6 +45,9 @@ pub(super) struct Client {
 	/// It follows what the panes ask of their user
 	/// ([`Request::Attention`]).
 	pub(super) attention: bool,
+	/// The op under which it follows the plugins' completion triggers
+	/// ([`Daemon::follow_triggers`]).
+	pub(super) triggers:  Option<u64>,
 	/// Its app left the front ([`Request::Presence`]) and has not come
 	/// back: its user looks at nothing here, so what the panes ask is
 	/// pushed.
@@ -493,6 +496,7 @@ impl Client {
 			view:               View::default(),
 			theme:              None,
 			attention:          false,
+			triggers:           None,
 			#[cfg(hosts)]
 			away:               false,
 		}
@@ -668,6 +672,16 @@ impl Client {
 			.is_none_or(|frame| self.conn.tx.send(frame).is_ok())
 	}
 
+	/// Queues `payload`, a JSON script's answer.
+	pub(super) fn answer(&self, payload: &[u8]) {
+		match wire::frame(payload) {
+			Ok(frame) => {
+				let _ = self.conn.tx.send(frame);
+			},
+			Err(error) => tracing::warn!(%error, "cannot frame a script's answer"),
+		}
+	}
+
 	/// `reply` as a frame for it: protobuf, or for a JSON script the
 	/// replies it reads (`None` for the rest).
 	pub(super) fn frame(&self, reply: &Reply) -> Option<Bytes> {
@@ -681,6 +695,17 @@ impl Client {
 }
 
 impl Daemon {
+	/// Client `from`, whose JSON op is to be served; one that said no hello
+	/// yet is dropped.
+	pub(super) fn greeted(&mut self, from: u64) -> Option<&mut Client> {
+		if !self.clients.get(&from)?.conn.ready {
+			tracing::warn!(id = from, "daemon request before hello");
+			self.note(Note::Gone(from));
+			return None;
+		}
+		self.clients.get_mut(&from)
+	}
+
 	/// Handles [`Request::PaneCredit`] from client `from`: returns parsed-byte
 	/// credit for `pane` and resumes paused panes that now have room.
 	pub(super) fn pane_credit(&mut self, from: u64, pane: u64, bytes: u64) {

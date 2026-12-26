@@ -30,7 +30,7 @@ use tern_plugins::{
 	lens::{Lenses, Rules},
 };
 
-use crate::checkout;
+use crate::{checkout, json_script::JsonScript};
 
 /// What windows tell the daemon: native surfaces and command lenses on.
 const SURFACES: SurfaceEnv = SurfaceEnv {
@@ -809,4 +809,108 @@ window = "window.luau"
 			.any(|t| t.contains("Plugin Probe: widget wrong failed")),
 		"the failure toasts: {shown:?}"
 	);
+}
+
+/// A chat's completions reach the daemon's plugins over the JSON script
+/// protocol, and [`tern::daemon::complete`] speaks it for the chat: it hears
+/// the triggers, gets the plugin's rows in order, hears of a word the plugin
+/// leaves alone or never answers, and of the triggers a reload takes away.
+#[test]
+fn a_chats_words_are_completed_by_the_daemons_plugins() {
+	use stencil_thread::Wake;
+	use tern_acpchat::suggest::{Ask, Command as Skill, News, With};
+
+	const FINDER: &str = r#"
+tern.chat.complete("@", function(ev)
+	if ev.query == "no" then
+		return false
+	elseif ev.query == "slow" then
+		return nil
+	end
+	tern.process.run({ "printf", "src/feature.ts\\nzz.ts\\n" }, { cwd = ev.cwd }, function(result)
+		local rows = {}
+		for path in string.gmatch(result.stdout, "[^\n]+") do
+			table.insert(rows, { path = path, detail = ev.commands[1].name .. ev.pane })
+		end
+		ev:reply(rows)
+	end)
+	return nil
+end)
+"#;
+	let d = Daemon::start("complete", config_dir(None, &[("finder", FINDER)]));
+	let (mut script, _) = JsonScript::connect(&d.socket);
+	script.send(&json!({ "id": 1, "complete": { "trigger": "$", "query": "" } }));
+	let refused = script.next();
+	assert_eq!(
+		(&refused["id"], &refused["complete"]["error"]["kind"]),
+		(&json!(1), &json!("declined"))
+	);
+
+	let (woke, wakes) = flume::unbounded();
+	let plugins = tern::daemon::complete::start(d.socket.clone(), 7, Wake::Channel(woke))
+		.expect("the thread starts");
+	let next = |what: &str| {
+		plugins
+			.news
+			.recv_timeout(Duration::from_secs(10))
+			.unwrap_or_else(|error| panic!("{what}: {error}"))
+	};
+	// A worker may tell its triggers just after the daemon starts to listen.
+	while next("the triggers") != News::Triggers(vec!['@']) {}
+	assert!(wakes.try_recv().is_ok(), "the chat is woken");
+	let ask = |id, query: &str| {
+		(plugins.send)(id, Ask {
+			trigger:  '@',
+			query:    query.to_owned(),
+			agent:    String::from("pi"),
+			cwd:      std::env::temp_dir(),
+			commands: vec![Skill { name: String::from("review"), description: String::new() }],
+		});
+	};
+	ask(1, "feautre");
+	let News::Answer(1, Some(rows)) = next("the rows") else {
+		panic!("no rows");
+	};
+	let found: Vec<_> = rows
+		.iter()
+		.map(|r| (&r.with, r.detail.as_deref()))
+		.collect();
+	assert_eq!(found, [
+		(&With::Path(String::from("src/feature.ts")), Some("review7")),
+		(&With::Path(String::from("zz.ts")), Some("review7")),
+	]);
+	ask(2, "no");
+	assert_eq!(next("a decline"), News::Answer(2, None));
+	ask(3, "slow");
+	assert_eq!(next("the chat's patience ends"), News::Answer(3, None));
+
+	std::fs::remove_dir_all(d.config.path().join("plugins/finder")).expect("removed");
+	assert_eq!(next("the plugin is gone"), News::Triggers(Vec::new()));
+}
+
+/// A chat whose daemon restarts completes on its own meanwhile, and has the
+/// plugins back once one listens again.
+#[test]
+fn a_chat_finds_the_plugins_again_after_the_daemon_restarts() {
+	use stencil_thread::Wake;
+	use tern_acpchat::suggest::News;
+
+	const DOLLAR: &str = r#"tern.chat.complete("$", function() return {} end)"#;
+	let mut d = Daemon::start("complete-again", config_dir(None, &[("dollar", DOLLAR)]));
+	let plugins =
+		tern::daemon::complete::start(d.socket.clone(), 1, Wake::Noop).expect("the thread starts");
+	let until = |triggers: &[char]| {
+		while plugins
+			.news
+			.recv_timeout(Duration::from_secs(20))
+			.expect("news")
+			!= News::Triggers(triggers.to_vec())
+		{}
+	};
+	until(&['$']);
+	let _ = d.child.kill();
+	let _ = d.child.wait();
+	until(&[]);
+	d.child = spawn_daemon(&d.socket, d.config.path());
+	until(&['$']);
 }

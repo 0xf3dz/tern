@@ -18,7 +18,7 @@
 //! from elsewhere.
 
 use super::{
-	Daemon, Note,
+	Daemon,
 	json::{self, Bearer, NoToken},
 	wire,
 };
@@ -27,14 +27,9 @@ impl Daemon {
 	/// Answers client `from`'s stencil op `id` once there is a token or a
 	/// reason for none; a client that said no hello yet is dropped.
 	pub(super) fn stencil(&mut self, from: u64, id: u64) {
-		let Some(client) = self.clients.get(&from) else {
+		let Some(client) = self.greeted(from) else {
 			return;
 		};
-		if !client.conn.ready {
-			tracing::warn!(id = from, "daemon request before hello");
-			self.note(Note::Gone(from));
-			return;
-		}
 		let tx = client.conn.tx.clone();
 		let say = move |answer: Result<Bearer, NoToken>| {
 			let payload = json::stencil_answer(id, &answer);

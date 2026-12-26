@@ -14,7 +14,7 @@
 //! chat that asked stays on its own session.
 
 use super::{
-	Daemon, Note, Spawn,
+	Daemon, Spawn,
 	json::{self, ForkError, Forked},
 	state::{self, Handle, Opening, Reopen},
 };
@@ -29,14 +29,8 @@ impl Daemon {
 	/// Answers client `from`'s fork op `id`; a client that said no hello
 	/// yet is dropped.
 	pub(super) fn fork(&mut self, from: u64, id: u64, op: Result<json::Fork, String>) {
-		match self.clients.get(&from) {
-			None => return,
-			Some(client) if !client.conn.ready => {
-				tracing::warn!(id = from, "daemon request before hello");
-				self.note(Note::Gone(from));
-				return;
-			},
-			Some(_) => {},
+		if self.greeted(from).is_none() {
+			return;
 		}
 		let _span = tracing::debug_span!("pane_fork", client = from).entered();
 		let answer = op
@@ -45,14 +39,8 @@ impl Daemon {
 		if let Err(error) = &answer {
 			tracing::debug!(?error, "fork refused");
 		}
-		let Some(client) = self.clients.get(&from) else {
-			return;
-		};
-		match super::wire::frame(&json::fork_answer(id, &answer)) {
-			Ok(frame) => {
-				let _ = client.conn.tx.send(frame);
-			},
-			Err(error) => tracing::warn!(%error, "cannot frame a fork answer"),
+		if let Some(client) = self.clients.get(&from) {
+			client.answer(&json::fork_answer(id, &answer));
 		}
 	}
 

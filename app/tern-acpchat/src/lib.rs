@@ -34,6 +34,7 @@ mod prompt;
 pub mod quota;
 mod search;
 mod sessions;
+pub mod suggest;
 mod transcript;
 mod view;
 
@@ -81,6 +82,9 @@ pub struct Launch {
 	/// Splits the pane into a copy of this chat (`/fork`); `None` outside a
 	/// daemon pane.
 	pub fork:          Option<ForkHook>,
+	/// Asks Tern's plugins what completes a word in the composer
+	/// (`tern.chat.complete`); `None` outside a daemon pane.
+	pub suggest:       Option<suggest::SuggestHook>,
 	/// Tern's version, for `clientInfo`.
 	pub tern_version:  String,
 	/// The program that runs this Tern from a console (`tern::exe`: on

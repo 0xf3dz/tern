@@ -1802,3 +1802,94 @@ end)
 		"{got:?}"
 	);
 }
+
+/// An agent chat's question reaches the first plugin by id with its trigger,
+/// which answers with rows at once or later, or leaves the word to the chat:
+/// by saying so, by failing, or by answering what is no list of rows. The
+/// triggers follow reloads.
+#[test]
+fn chat_completions_are_answered_declined_and_follow_reloads() {
+	const SKILLS: &str = r#"local tern = require("tern")
+local ok, err = pcall(tern.chat.complete, "/", function() end)
+assert(not ok and string.find(tostring(err), "bad trigger", 1, true), tostring(err))
+tern.chat.complete("$", function(ev)
+	if ev.query == "later" then
+		tern.timer(5, function()
+			ev:reply({ { path = "a b.md", detail = ev.agent } })
+			ev:reply(false)
+		end)
+		return nil
+	elseif ev.query == "HOME" then
+		return false
+	elseif ev.query == "20" then
+		return {}
+	elseif ev.query == "boom" then
+		error("boom")
+	elseif ev.query == "both" then
+		return { { insert = "a", path = "b" } }
+	end
+	local rows = {}
+	for _, c in ev.commands do
+		table.insert(rows, { insert = "/skill:" .. c.name, label = c.name, icon = "skill" })
+	end
+	return rows
+end)
+"#;
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	plugin(&plugins, "a-skills", "", SKILLS);
+	plugin(
+		&plugins,
+		"b-more",
+		"",
+		r#"local tern = require("tern")
+tern.chat.complete("$", function() error("never asked") end)
+tern.chat.complete("@", function() return false end)
+tern.chat.complete("%", function() return false end)
+tern.chat.complete("%", nil)"#,
+	);
+	let mut rt = runtime(&plugins, &tmp.path().join("data"));
+	ready(&rt, "a-skills");
+	ready(&rt, "b-more");
+	collect(&rt, Duration::from_secs(10), |_| rt.triggers() == ['$', '@']);
+	assert_eq!(rt.triggers(), ['$', '@']);
+
+	let ask = |ticket: u64, query: &str| {
+		let ask = json!({
+			"trigger": "$", "query": query, "agent": "pi",
+			"commands": [{"name": "code-review", "description": ""}],
+		});
+		assert!(rt.complete(3, ticket, '$', ask));
+		let outs = collect(&rt, Duration::from_secs(10), |outs| {
+			outs.iter().any(|o| matches!(o, Out::Answer { .. }))
+		});
+		outs
+			.into_iter()
+			.find_map(|o| match o {
+				Out::Answer { conn: Some(3), ticket: t, result } if t == ticket => {
+					Some(result.map(|json| serde_json::from_str::<Value>(&json).unwrap()))
+				},
+				_ => None,
+			})
+			.expect("an answer")
+	};
+	assert_eq!(
+		ask(1, "rev"),
+		Ok(json!([{"insert": "/skill:code-review", "label": "code-review", "icon": "lightbulb"}]))
+	);
+	assert_eq!(ask(2, "later"), Ok(json!([{"path": "a b.md", "detail": "pi"}])));
+	assert_eq!(ask(3, "20"), Ok(json!([])), "no rows is an answer");
+	for (ticket, query) in [(4, "HOME"), (5, "boom"), (6, "both")] {
+		assert!(ask(ticket, query).is_err(), "{query} is left to the chat");
+	}
+	assert!(!rt.complete(3, 9, '%', json!({})), "taken back");
+
+	plugin(&plugins, "a-skills", "", r#"local tern = require("tern")"#);
+	fs::remove_dir_all(plugins.join("b-more")).unwrap();
+	rt.reload(Switches::default());
+	let outs = collect(&rt, Duration::from_secs(10), |outs| {
+		outs.contains(&Out::Triggers) && rt.triggers().is_empty()
+	});
+	assert!(outs.contains(&Out::Triggers), "{outs:?}");
+	assert!(rt.triggers().is_empty());
+}

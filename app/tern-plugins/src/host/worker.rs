@@ -1,20 +1,21 @@
 //! One plugin's host worker: the thread owning its host-context VM.
 //!
 //! The thread loads the plugin's `host` entry with the host API
-//! (`tern.block`, `tern.lens`, `tern.on`, `tern.pane`, `tern.chrome`), reports
-//! whether it loaded, then serves [`Msg`]s, due timers and ended processes and
-//! requests until it is stopped (or, retired by a reload, until its last lens
-//! capture ends). Retiring runs the plugin's `unload` handlers; the ends of
-//! children an earlier VM of the plugin started reach its `process_exit`
-//! handlers. What Lua asks for through a `cx` (renders, saves, exits, frames,
-//! blobs, effects) is queued and applied after each call returns, so no handler
-//! runs inside another. Widgets (`tern.chrome.widget`) render after the
-//! call that registered them or asked for it (`tern.chrome.refresh`), and
-//! reach the runtime's owner only when what they show changed.
+//! (`tern.block`, `tern.lens`, `tern.on`, `tern.pane`, `tern.chrome`,
+//! `tern.chat`), reports whether it loaded, then serves [`Msg`]s, due timers
+//! and ended processes and requests until it is stopped (or, retired by a
+//! reload, until its last lens capture ends). Retiring runs the plugin's
+//! `unload` handlers; the ends of children an earlier VM of the plugin started
+//! reach its `process_exit` handlers. What Lua asks for through a `cx`
+//! (renders, saves, exits, frames, blobs, effects) is queued and applied after
+//! each call returns, so no handler runs inside another. Widgets
+//! (`tern.chrome.widget`) render after the call that registered them or asked
+//! for it (`tern.chrome.refresh`), and reach the runtime's owner only when what
+//! they show changed.
 
 use std::{
 	cell::{Cell, RefCell},
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
 	path::PathBuf,
 	rc::Rc,
 	sync::Arc,
@@ -53,6 +54,8 @@ use crate::{
 	widget::{self, HostWidget, WidgetAction},
 };
 
+mod complete;
+
 /// Most lens captures a worker keeps state for.
 const LENS_STATES: usize = 256;
 
@@ -90,6 +93,31 @@ const USER_EVENTS: [&str; 11] = [
 	"action", "select", "activate", "change", "input", "toggle", "focus", "edit", "undo", "scroll",
 	"range",
 ];
+
+/// A call's way back to the runtime's owner ([`Out::Answer`]): the first
+/// answer counts, later ones are dropped.
+#[derive(Clone)]
+struct Answer {
+	/// Where it is queued.
+	shared: Shared,
+	/// The caller's connection.
+	conn:   Option<u64>,
+	/// Its call.
+	ticket: u64,
+	/// It was answered.
+	given:  Rc<Cell<bool>>,
+}
+
+impl Answer {
+	/// Answers with `result`, unless something did before.
+	fn give(&self, result: Result<String, String>) {
+		if !self.given.replace(true) {
+			self
+				.shared
+				.push(vec![Out::Answer { conn: self.conn, ticket: self.ticket, result }]);
+		}
+	}
+}
 
 /// A started worker thread.
 pub(super) struct Spawned {
@@ -203,6 +231,10 @@ struct HostState {
 	widgets_due:     Cell<bool>,
 	/// A widget's `render` runs now (`tern.chrome.refresh` refuses).
 	rendering:       Cell<bool>,
+	/// `tern.chat.complete` handlers by trigger.
+	completers:      RefCell<BTreeMap<char, Function>>,
+	/// [`Self::completers`]' triggers changed since the runtime was told.
+	completers_due:  Cell<bool>,
 }
 
 impl HostState {
@@ -218,6 +250,7 @@ impl HostState {
 		self.hooks.borrow_mut().clear();
 		self.queue.borrow_mut().clear();
 		self.widgets.borrow_mut().clear();
+		self.completers.borrow_mut().clear();
 	}
 
 	/// The `tern.on` handlers of `name`.
@@ -356,7 +389,8 @@ fn install(lua: &Lua, tern: &Table, host: &Rc<HostState>) -> mlua::Result<()> {
 			Ok(())
 		})?,
 	)?;
-	tern.set("chrome", chrome)
+	tern.set("chrome", chrome)?;
+	complete::install(lua, tern, host)
 }
 
 /// Errors unless `def` has a function under each of `names`.
@@ -958,6 +992,9 @@ impl Worker {
 			widgets: RefCell::default(),
 			widgets_due: Cell::new(false),
 			rendering: Cell::new(false),
+			completers: RefCell::default(),
+			// Told once after loading too: a reload may have dropped some.
+			completers_due: Cell::new(true),
 		});
 		let serial = shared.generation();
 		let worker = Self {
@@ -1385,6 +1422,9 @@ impl Worker {
 				self.host.origin.replace(origin);
 				self.message(ticket, &data);
 				self.host.origin.replace(None);
+			},
+			In::Complete { conn, ticket, trigger, ask } => {
+				self.complete(conn, ticket, trigger, &ask);
 			},
 			In::Spawn { spec, reply } => self.spawn(spec, &reply),
 			In::Reopen { reopening, reply } => self.reopen(reopening, &reply),
@@ -2200,19 +2240,12 @@ impl Worker {
 	/// window hears at once that nothing listens.
 	fn message(&self, ticket: u64, data: &str) {
 		let conn = self.host.origin.borrow().as_ref().map(|origin| origin.conn);
-		let answered = Rc::new(Cell::new(false));
-		let answer: Rc<dyn Fn(Result<String, String>)> = {
-			let (shared, answered) = (self.shared.clone(), Rc::clone(&answered));
-			Rc::new(move |result| {
-				if !answered.replace(true) {
-					shared.push(vec![Out::Answer { conn, ticket, result }]);
-				}
-			})
-		};
+		let answer =
+			Answer { shared: self.shared.clone(), conn, ticket, given: Rc::new(Cell::new(false)) };
 		let handlers = self.host.handlers("message");
 		if handlers.is_empty() {
 			tracing::debug!(plugin = self.plugin, "no message handler");
-			answer(Err(format!("plugin {} has no `message` handler on this host", self.plugin)));
+			answer.give(Err(format!("plugin {} has no `message` handler on this host", self.plugin)));
 			return;
 		}
 		let target = match conn {
@@ -2224,11 +2257,11 @@ impl Worker {
 			let value: Json = serde_json::from_str(data).map_err(mlua::Error::external)?;
 			let ev = lua.create_table()?;
 			ev.set("data", from_json(lua, &value)?)?;
-			let reply = Rc::clone(&answer);
+			let reply = answer.clone();
 			ev.set(
 				"reply",
 				lua.create_function(move |_, (_ev, value): (Value, Value)| {
-					reply(encode_answer(&value));
+					reply.give(encode_answer(&value));
 					Ok(())
 				})?,
 			)?;
@@ -2238,18 +2271,18 @@ impl Worker {
 		})();
 		let (ev, cx) = match made {
 			Ok(made) => made,
-			Err(error) => return answer(Err(error.to_string())),
+			Err(error) => return answer.give(Err(error.to_string())),
 		};
 		if !self.name_sender(&ev) {
-			return answer(Err(String::from("the message reached no window")));
+			return answer.give(Err(String::from("the message reached no window")));
 		}
 		for f in handlers {
 			let value: Option<Value> =
 				self.call("message", target.clone(), &f, (ev.clone(), cx.clone()));
 			if let Some(value) = value.filter(|v| !v.is_nil()) {
-				answer(encode_answer(&value));
+				answer.give(encode_answer(&value));
 			}
-			if answered.get() {
+			if answer.given.get() {
 				break;
 			}
 		}
@@ -2308,6 +2341,7 @@ impl Worker {
 	/// Renders the widgets when due, then applies queued `cx` requests
 	/// (render failures among them), and hands the step's outputs over.
 	fn flush(&mut self) {
+		self.publish_completers();
 		for _ in 0..QUEUE_ROUNDS {
 			self.publish_widgets();
 			let cmds = std::mem::take(&mut *self.host.queue.borrow_mut());

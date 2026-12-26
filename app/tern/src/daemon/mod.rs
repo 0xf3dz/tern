@@ -662,6 +662,16 @@
 //! itself (`server/stencil.rs`), so the refresh token stays in Tern and a
 //! sign-out in a window ends it for the panes too.
 //!
+//! # Completions
+//!
+//! A `tern acp` chat asks this machine's plugins what completes the word at
+//! its composer's caret over the same JSON frames ([`complete`]): it follows
+//! the characters they complete words after (`{"id":N,"triggers":{}}`,
+//! answered now and at each change) and asks about a word that starts with
+//! one (`{"id":N,"complete":{"trigger","query",…}}`). The first plugin by id
+//! with that trigger answers from its host half (`tern.chat.complete`), so a
+//! chat gets the suggestions of the machine its files are on.
+//!
 //! # Screen sharing
 //!
 //! The daemon shares its machine's display with any client it admits (a
@@ -732,6 +742,8 @@ pub mod agents;
 #[cfg(native)]
 pub mod cli;
 pub mod client;
+#[cfg(native)]
+pub mod complete;
 #[cfg(native)]
 pub mod copy;
 #[cfg(native)]

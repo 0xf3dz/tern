@@ -1,7 +1,8 @@
 //! The JSON script protocol: how a program that does not link Tern (omp)
-//! drives browser blocks, forks itself into a block of its own and gets the
-//! Stencil account's access tokens over the daemon's socket (see the
-//! [module docs](super#browser-automation)), without Tern's protobuf schema.
+//! drives browser blocks, forks itself into a block of its own, gets the
+//! Stencil account's access tokens and asks plugins what completes a word
+//! over the daemon's socket (see the [module docs](super#browser-automation)),
+//! without Tern's protobuf schema.
 //!
 //! Frames are delimited as on the wire ([`read_frame`]: a
 //! little-endian `u32` length), each payload one UTF-8 JSON object. The
@@ -25,6 +26,15 @@
 //!   account the windows of this machine signed in to (`server/stencil.rs`);
 //!   answered by `{"id":N,"stencil":{"ok":{"token":T,"expires":E}}}`
 //!   ([`Bearer`]), or an error of a [`NoToken`] kind.
+//! - `{"id":N,"triggers":{}}`: the characters this machine's plugins complete
+//!   words after (`tern.chat.complete`); answered by
+//!   `{"id":N,"triggers":{"ok":["$","@"]}}` now and again, under the same id,
+//!   whenever they change.
+//! - `{"id":N,"complete":{"trigger":"@","query":Q,…}}` ([`Complete`]): what
+//!   completes the word `@Q`, asked of the plugin with that trigger, whose
+//!   handler hears the op as it is; answered by
+//!   `{"id":N,"complete":{"ok":ROWS}}`, or an error of kind `declined` when no
+//!   plugin has rows for it. A plugin that never answers leaves it unanswered.
 //!
 //! Members and message kinds a side does not know are skipped; a frame
 //! that is no such object ends the connection. A JSON script is a
@@ -40,7 +50,7 @@
 //! # Example
 //! ```text
 //! → {"hello":{}}
-//! ← {"welcome":{"ops":["browser","fork","stencil"]}}
+//! ← {"welcome":{"ops":["browser","fork","stencil","triggers","complete"]}}
 //! → {"id":1,"browser":{"op":"open","owner":3,"url":"https://example.com"}}
 //! ← {"id":1,"browser":{"ok":{"block":12,"url":"https://example.com/"}}}
 //! → {"id":2,"fork":{"block":3}}
@@ -55,7 +65,7 @@
 //! [`read_frame`]: super::wire::read_frame
 
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde_json::{Map, Value, value::RawValue};
 
 use super::wire::{DecodeError, Reply};
 use crate::layout::Axis;
@@ -90,6 +100,45 @@ pub(super) enum Message {
 		/// The script's id for the answer.
 		id: u64,
 	},
+	/// `{"id":…,"triggers":…}`: the plugins' completion triggers, now and as
+	/// they change, under the script's `id`.
+	Triggers {
+		/// The script's id for the answers.
+		id: u64,
+	},
+	/// `{"id":…,"complete":…}`: the complete op under the script's `id`.
+	Complete {
+		/// The script's id for the answer.
+		id: u64,
+		/// The op, or what is wrong with it (answered `declined`).
+		op: Result<Complete, String>,
+	},
+}
+
+/// A complete op: which rows complete the word an agent chat's caret is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Complete {
+	/// The character the word starts with (`trigger`).
+	pub(super) trigger: char,
+	/// The whole op, as the plugin's handler hears it.
+	pub(super) ask:     Value,
+}
+
+impl Complete {
+	/// The complete op `json`.
+	fn parse(json: &str) -> Result<Self, String> {
+		let ask: Map<String, Value> =
+			serde_json::from_str(json).map_err(|error| format!("not a complete op: {error}"))?;
+		let mut trigger = ask
+			.get("trigger")
+			.and_then(Value::as_str)
+			.unwrap_or_default()
+			.chars();
+		match (trigger.next(), trigger.next()) {
+			(Some(trigger), None) => Ok(Self { trigger, ask: Value::Object(ask) }),
+			_ => Err(String::from("not a complete op: `trigger` must be one character")),
+		}
+	}
 }
 
 /// A fork op: block `block`'s chat goes on in a block of its own beside it,
@@ -226,19 +275,25 @@ impl NoToken {
 #[derive(Deserialize)]
 struct Frame<'a> {
 	/// The id an op's answer repeats.
-	id:      Option<u64>,
+	id:       Option<u64>,
 	/// A hello.
 	#[serde(borrow)]
-	hello:   Option<&'a RawValue>,
+	hello:    Option<&'a RawValue>,
 	/// A browser op.
 	#[serde(borrow)]
-	browser: Option<&'a RawValue>,
+	browser:  Option<&'a RawValue>,
 	/// A fork op.
 	#[serde(borrow)]
-	fork:    Option<&'a RawValue>,
+	fork:     Option<&'a RawValue>,
 	/// A stencil op.
 	#[serde(borrow)]
-	stencil: Option<&'a RawValue>,
+	stencil:  Option<&'a RawValue>,
+	/// A triggers op.
+	#[serde(borrow)]
+	triggers: Option<&'a RawValue>,
+	/// A complete op.
+	#[serde(borrow)]
+	complete: Option<&'a RawValue>,
 }
 
 /// A JSON script's frame `payload`.
@@ -262,27 +317,54 @@ pub(super) fn decode(payload: &[u8]) -> Result<Message, DecodeError> {
 			op: serde_json::from_str(op.get()).map_err(|error| error.to_string()),
 		}),
 		Frame { stencil: Some(_), id: Some(id), .. } => Ok(Message::Stencil { id }),
+		Frame { triggers: Some(_), id: Some(id), .. } => Ok(Message::Triggers { id }),
+		Frame { complete: Some(op), id: Some(id), .. } => {
+			Ok(Message::Complete { id, op: Complete::parse(op.get()) })
+		},
 		Frame { browser: Some(_), id: None, .. }
 		| Frame { fork: Some(_), id: None, .. }
-		| Frame { stencil: Some(_), id: None, .. } => Err(DecodeError::Malformed),
+		| Frame { stencil: Some(_), id: None, .. }
+		| Frame { triggers: Some(_), id: None, .. }
+		| Frame { complete: Some(_), id: None, .. } => Err(DecodeError::Malformed),
 		Frame { .. } => Err(DecodeError::Unknown),
 	}
 }
 
-/// `reply` as a JSON script's frame payload: its welcome and its browser
-/// answers (`None` for any other reply; fork answers are
+/// `reply` as a JSON script's frame payload: its welcome and its browser and
+/// complete answers (`None` for any other reply; fork answers are
 /// [`fork_answer`]s).
 pub(super) fn encode(reply: &Reply) -> Option<Vec<u8>> {
 	match reply {
 		Reply::Welcome { .. } => {
-			Some(br#"{"welcome":{"ops":["browser","fork","stencil"]}}"#.to_vec())
+			Some(br#"{"welcome":{"ops":["browser","fork","stencil","triggers","complete"]}}"#.to_vec())
 		},
 		// Every answer the relay hands on is JSON (`Relay::answer`).
 		Reply::Browser { id, json } => {
 			Some(format!(r#"{{"id":{id},"browser":{json}}}"#).into_bytes())
 		},
+		// A script messages no plugin: this answers its complete op, with the
+		// rows' JSON (`tern_plugins::host::Runtime::complete`).
+		Reply::PluginAnswer { ticket, ok: true, value } => {
+			Some(format!(r#"{{"id":{ticket},"complete":{{"ok":{value}}}}}"#).into_bytes())
+		},
+		Reply::PluginAnswer { ticket, ok: false, value } => Some(
+			serde_json::json!({
+				"id": ticket,
+				"complete": { "error": { "kind": "declined", "message": value } },
+			})
+			.to_string()
+			.into_bytes(),
+		),
 		_ => None,
 	}
+}
+
+/// The frame payload answering triggers op `id`: `triggers` are what the
+/// plugins complete words after now.
+pub(super) fn triggers_answer(id: u64, triggers: &[char]) -> Vec<u8> {
+	serde_json::json!({ "id": id, "triggers": { "ok": triggers } })
+		.to_string()
+		.into_bytes()
 }
 
 /// The frame payload answering fork op `id`: where the new block went, or
@@ -332,6 +414,8 @@ mod tests {
 			&br#"{"browser":{"op":"state"}}"#[..],
 			br#"{"fork":{"block":3}}"#,
 			br#"{"stencil":{}}"#,
+			br#"{"triggers":{}}"#,
+			br#"{"complete":{"trigger":"@"}}"#,
 			br#"{"id":-1,"browser":{}}"#,
 			br#"{"id":1,"browser":"#,
 			b"[7,null,{}]",
@@ -343,6 +427,25 @@ mod tests {
 				"{}",
 				String::from_utf8_lossy(broken)
 			);
+		}
+	}
+
+	#[test]
+	fn a_complete_op_reaches_the_plugin_whole_and_needs_a_one_character_trigger() {
+		let complete = |payload: &[u8]| match decode(payload) {
+			Ok(Message::Complete { id: 4, op }) => op,
+			other => panic!("not complete 4: {other:?}"),
+		};
+		let op =
+			complete(br#"{"id":4,"complete":{"trigger":"$","query":"rev","new":1}}"#).expect("parses");
+		assert_eq!(op.trigger, '$');
+		assert_eq!(op.ask, serde_json::json!({"trigger": "$", "query": "rev", "new": 1}));
+		for bad in [
+			&br#"{"id":4,"complete":{"query":"rev"}}"#[..],
+			br#"{"id":4,"complete":{"trigger":"$$"}}"#,
+			br#"{"id":4,"complete":["$"]}"#,
+		] {
+			assert!(complete(bad).is_err(), "{}", String::from_utf8_lossy(bad));
 		}
 	}
 

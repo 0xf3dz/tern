@@ -48,6 +48,8 @@ returns (an unbounded `tern.fs.read` of a FIFO) hangs its thread. See
 | Limit | Value | At the limit |
 | --- | --- | --- |
 | `spawn` filter wait | 50 ms per plugin | That plugin's answer is discarded; logged `plugin spawn filter took over 50 ms; skipped` |
+| `tern.chat.complete` answer wait | 1 s | The chat goes on with its own completion; the late answer is dropped |
+| `tern.chat.complete` rows | 50 per answer | The rest are dropped |
 | Retiring worker on reload | 3 s to release its blocks | Logged `plugin worker didn't retire in time`; the reload goes on |
 | `cx` request rounds after one call | 8 | Requests still queued (a `view` that calls `cx:render`) are dropped; logged `plugin keeps re-rendering; requests dropped` |
 | Lens capture states per plugin | 256 | Finished captures are dropped first, least recently used first; a dropped capture is rebuilt from the block's output on its next event |
