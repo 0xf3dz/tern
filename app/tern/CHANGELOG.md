@@ -34,6 +34,9 @@ versions (`src/changelog.rs`).
 - A damaged session snapshot could wipe text already restored
 - Using Replace in the code editor could skip the next match
 - Making a terminal pane shorter or narrower could move the cursor or shell prompt to the wrong line
+#### omp & agent chats
+
+- Prompts queued by plugins could be sent to a different chat or run at the shell after the intended chat closed.
 
 ## 1.0.4
 
