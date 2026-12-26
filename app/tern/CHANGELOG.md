@@ -29,6 +29,7 @@ versions (`src/changelog.rs`).
 - Scrolling back down in a terminal app could replace its fixed header with a line from scrollback
 - Panes could be missing after a session daemon restart when an earlier update had failed to switch the daemon to the new build
 - An update could end your programs when the session daemon was slow to save its sessions (Linux)
+- Password and secret fields could leak their text into surrounding accessibility labels and descriptions
 
 ## 1.0.4
 
