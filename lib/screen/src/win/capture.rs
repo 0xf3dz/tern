@@ -965,9 +965,9 @@ impl Duplication {
 	}
 }
 
-/// Duplicates `output` for `device`: as B8G8R8A8 through `DuplicateOutput1`
-/// where Windows has it (HDR and wide color desktops convert), else through
-/// `DuplicateOutput`, which can hand those desktops out as scRGB ([`Wide`]).
+/// Requests BGRA8 through `DuplicateOutput1`, falling back to
+/// `DuplicateOutput`. Either call can still yield scRGB on an Advanced Color
+/// desktop, including the first acquired frame when `LastPresentTime` is zero.
 fn duplicate(output: &IDXGIOutput, device: &ID3D11Device) -> Result<IDXGIOutputDuplication, Error> {
 	if let Ok(output5) = output.cast::<IDXGIOutput5>() {
 		// SAFETY: a live device on the output's adapter and a format list.
