@@ -28,20 +28,21 @@ versions (`src/changelog.rs`).
 - Resizing a terminal pane while in a full-screen program could push shell output into scrollback and leave a blank screen on exit
 - Scrolling back down in a terminal app could replace its fixed header with a line from scrollback
 - Panes could be missing after a session daemon restart when an earlier update had failed to switch the daemon to the new build
-- An update could end your programs when the session daemon was slow to save its sessions (Linux)
+- An update could end your programs when the session daemon was slow to save its sessions
 - Password and secret fields could leak their text into surrounding accessibility labels and descriptions
 - Compare with disk: Take disk could join two lines, or do nothing, at the end of a file without a final newline
-- A damaged session snapshot could wipe text already restored
+- Damaged session snapshots that report impossible text lengths are refused instead of being restored as wrong text
+- Exporting a notebook as Markdown could save images and attachments outside the chosen folder, or overwrite one image with another
+- Pages opened through a remote host could receive a malformed request that the website read differently than Tern did
 - Using Replace in the code editor could skip the next match
 - Making a terminal pane shorter or narrower could move the cursor or shell prompt to the wrong line
-#### omp & agent chats
-
-- Prompts queued by plugins could be sent to a different chat or run at the shell after the intended chat closed.
-#### omp & agent chats
-
-- An approval arriving in a chat that already had focus could stay hidden, and its Needs you card offered a reply instead of Allow / Deny
 - Mermaid diagrams could become unreadable in floating panels
 - Pressing Escape while a statusbar widget card was open sent Escape to the focused terminal instead of closing the card
+
+#### omp & agent chats
+
+- Prompts queued by plugins could be sent to a different chat, or run at the shell, after the intended chat closed
+- An approval's Needs you card could offer a text reply instead of Allow and Deny until you switched panes
 
 ## 1.0.4
 
