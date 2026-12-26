@@ -24,6 +24,7 @@ versions (`src/changelog.rs`).
 - Spreadsheets with certain custom number formats (for example a CJK date format) could fail to open
 - Notebook HTML outputs with some non-English text or emoji could crash the notebook
 - A MediaWiki page with a stray slash inside a tag never finished rendering and kept a CPU core busy
+- A program that asked to move by a huge number of tab stops could freeze its pane
 
 ## 1.0.4
 
