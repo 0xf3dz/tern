@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Tern could freeze when you closed a read-only database while another program was writing to it
+
 ## 1.0.4
 
 ### Added
