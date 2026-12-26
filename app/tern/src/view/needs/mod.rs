@@ -2043,7 +2043,7 @@ mod tests {
 	};
 
 	#[test]
-	fn a_permission_overlay_arriving_in_the_focused_chat_shows_with_its_buttons() {
+	fn a_late_permission_sheet_updates_the_waiting_card_without_a_focus_change() {
 		let mut session = Session::new(Settings::default(), std::env::temp_dir(), true);
 		let pane = session.focus_id().expect("the focused pane");
 		let output = Inbox::new();
@@ -2056,9 +2056,10 @@ mod tests {
 		app.ui.set_viewport(1280.0, 800.0, 1.0);
 		app.render();
 		let play = |app: &mut Tern, bytes: &[u8]| {
-			app.stage.reclaim_terms(&mut app.session);
 			output.push(bytes);
-			app.poll();
+			// A headless poll wakes unrelated services that force a full render.
+			app.resume_session();
+			app.render_stale_screens();
 		};
 		play(
 			&mut app,

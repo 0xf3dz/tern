@@ -1098,18 +1098,13 @@ impl SurfaceFacts {
 		}
 	}
 
-	/// The structured prompt views outside its pane read: while `term`'s
-	/// program is blocked, or before it reported a status and may wait on a
-	/// notification. Elsewhere (streaming output of a working program) none
-	/// is read, so it costs no prompt scan.
+	/// The structured prompt a blocked program asks, if any.
 	fn prompt(term: &Terminal) -> Option<attention::Prompt> {
 		let screen = term.screen();
-		let status = screen.status();
-		let asks = status
-			.current()
-			.is_some_and(|record| record.state == State::Blocked)
-			|| !status.reported();
-		asks.then(|| attention::prompt_all(screen, "")).flatten()
+		if screen.status().current()?.state != State::Blocked {
+			return None;
+		}
+		attention::prompt_all(screen, "")
 	}
 
 	/// Whether `term` still shows these: the surface facts, and while its
