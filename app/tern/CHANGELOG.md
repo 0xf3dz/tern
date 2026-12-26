@@ -26,6 +26,7 @@ versions (`src/changelog.rs`).
 - A MediaWiki page with a stray slash inside a tag never finished rendering and kept a CPU core busy
 - A program that asked to move by a huge number of tab stops could freeze its pane
 - Resizing a terminal pane while in a full-screen program could push shell output into scrollback and leave a blank screen on exit
+- Scrolling back down in a terminal app could replace its fixed header with a line from scrollback
 
 ## 1.0.4
 
