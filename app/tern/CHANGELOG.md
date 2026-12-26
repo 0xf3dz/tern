@@ -17,6 +17,7 @@ versions (`src/changelog.rs`).
 
 - Cutting the last two lines with multiple cursors could crash the code editor when the file had no trailing newline
 - The editor could crash when toggling an empty block comment or toggling comments with multiple cursors on the same line in files such as CSS and HTML
+- Searching a font picker could crash Tern when a listed font's name starts with `İ`
 
 ## 1.0.4
 
