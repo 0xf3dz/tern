@@ -637,7 +637,7 @@ func (s *Session) sendLocked(verb string, params []Param, body []byte, trailer s
 	if len(body) > s.caps.APC {
 		s.chunks++
 	}
-	out, err := Encode(verb, params, body, s.caps.APC, chunkID(s.chunks))
+	out, err := encode(verb, params, body, s.caps.APC, chunkID(s.chunks))
 	if err != nil {
 		return err
 	}

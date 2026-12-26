@@ -13,11 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
-### Breaking Changes
+### Changed
 
 #### Plugins
 
-- Go SDK: `tern.Encode` also returns an error, for a verb or parameter that cannot be framed
+- Go, Python and TypeScript SDKs: sending a blob with a type like `text/plain; charset=utf-8` is now an error; pass the bare type (`text/plain`)
 
 ### Fixed
 

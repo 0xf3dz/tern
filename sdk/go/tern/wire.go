@@ -396,9 +396,18 @@ func checkHead(verb string, params []Param) error {
 }
 
 // Encode frames body as one TSP message of verb with params, chunked with
-// chunk id chunk when body is over limit. It fails when verb, a parameter or
-// chunk holds a byte that the framing does not allow.
-func Encode(verb string, params []Param, body []byte, limit int, chunk string) ([]byte, error) {
+// chunk id chunk when body is over limit. It returns nil when verb, a parameter
+// or chunk holds a byte that the framing does not allow.
+func Encode(verb string, params []Param, body []byte, limit int, chunk string) []byte {
+	out, err := encode(verb, params, body, limit, chunk)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// encode is Encode with the reason a message was refused.
+func encode(verb string, params []Param, body []byte, limit int, chunk string) ([]byte, error) {
 	if err := checkHead(verb, params); err != nil {
 		return nil, err
 	}
@@ -461,7 +470,7 @@ func EncodeBlob(data []byte, mime string, limit int, chunk string) ([]byte, stri
 		params = append(params, Param{"mime", mime})
 	}
 	body := []byte(encodeBase64(data))
-	out, err := Encode(VerbBlob, params, body, limit, chunk)
+	out, err := encode(VerbBlob, params, body, limit, chunk)
 	if err != nil {
 		return nil, "", err
 	}

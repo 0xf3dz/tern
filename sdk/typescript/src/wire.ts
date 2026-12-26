@@ -337,15 +337,21 @@ export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
 }
 
 /**
- * One APC string: `ESC _ tsp;<verb>;<params>;<body> ESC \`. Throws a `RangeError`
- * for a byte the framing does not allow: an ESC in the verb or a parameter would
- * end the message early and leave the rest to the terminal as escape sequences.
+ * `verb` as framed. Throws a `RangeError` for a byte the framing does not allow:
+ * an ESC there or in a parameter would end the message early and leave the rest
+ * to the terminal as escape sequences.
  */
-function apc(verb: string, params: readonly Param[], body: Uint8Array): Uint8Array {
-   if (verb === '' || !encoder.encode(verb).every(valueByte)) {
+function encodeVerb(verb: string): Uint8Array {
+   const bytes = encoder.encode(verb);
+   if (bytes.length === 0 || !bytes.every(valueByte)) {
       throw new RangeError(`invalid verb ${JSON.stringify(verb)}`);
    }
-   let head = `${verb};`;
+   return encoder.encode(`${verb};`);
+}
+
+/** `params` as framed; throws a `RangeError` as {@link encodeVerb} does. */
+function encodeParams(params: readonly Param[]): Uint8Array {
+   let head = '';
    for (const [key, value] of params) {
       if (
          key === '' ||
@@ -358,7 +364,7 @@ function apc(verb: string, params: readonly Param[], body: Uint8Array): Uint8Arr
       }
       head += `${key}=${value};`;
    }
-   return concatBytes([APC_START, encoder.encode(head), body, ST]);
+   return encoder.encode(head);
 }
 
 /**
@@ -372,17 +378,20 @@ export function encodeMessage(
    options: EncodeOptions = {}
 ): Uint8Array {
    const bytes = typeof body === 'string' ? encoder.encode(body) : body;
-   const params = options.params ?? [];
    const limit = options.limit ?? DEFAULT_APC;
-   if (bytes.length <= limit) return apc(verb, params, bytes);
+   // One APC string: `ESC _ tsp;<verb>;<params>;<body> ESC \`.
+   const start = concatBytes([APC_START, encodeVerb(verb)]);
+   const head = encodeParams(options.params ?? []);
+   if (bytes.length <= limit) return concatBytes([start, head, bytes, ST]);
    const id = options.chunk ? options.chunk() : '0';
+   const last = encodeParams([['c', id]]);
+   const more = concatBytes([last, encodeParams([['m', '1']])]);
    const pieces = chunks(bytes, limit);
    const out: Uint8Array[] = [];
    pieces.forEach((piece, i) => {
-      const last = i === pieces.length - 1;
-      const head: Param[] = i === 0 ? [...params, ['c', id]] : [['c', id]];
-      if (!last) head.push(['m', '1']);
-      out.push(apc(verb, head, piece));
+      out.push(start);
+      if (i === 0) out.push(head);
+      out.push(i === pieces.length - 1 ? last : more, piece, ST);
    });
    return concatBytes(out);
 }
