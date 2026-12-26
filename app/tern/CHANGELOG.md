@@ -49,6 +49,10 @@ versions (`src/changelog.rs`).
 
 - Pages that animate with view transitions could close Tern when browser blocks used WebKitGTK (2.52.6 and other versions that can turn them off)
 
+#### Windows
+
+- Settings › Hosts › Share sessions incorrectly said phones and other computers couldn't connect to Windows
+
 ## 1.0.4
 
 ### Added
