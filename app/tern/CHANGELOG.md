@@ -19,6 +19,7 @@ versions (`src/changelog.rs`).
 - The editor could crash when toggling an empty block comment or toggling comments with multiple cursors on the same line in files such as CSS and HTML
 - Searching a font picker could crash Tern when a listed font's name starts with `İ`
 - Opening NumPy archives or PyTorch checkpoints could crash when archive entries had non-ASCII names
+- Org files with accented or non-Latin letters in a `#+` line could not be shown formatted
 
 ## 1.0.4
 
