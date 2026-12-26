@@ -41,6 +41,7 @@ versions (`src/changelog.rs`).
 
 - An approval arriving in a chat that already had focus could stay hidden, and its Needs you card offered a reply instead of Allow / Deny
 - Mermaid diagrams could become unreadable in floating panels
+- Pressing Escape while a statusbar widget card was open sent Escape to the focused terminal instead of closing the card
 
 ## 1.0.4
 
