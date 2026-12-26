@@ -44,6 +44,10 @@ versions (`src/changelog.rs`).
 - Prompts queued by plugins could be sent to a different chat, or run at the shell, after the intended chat closed
 - An approval's Needs you card could offer a text reply instead of Allow and Deny until you switched panes
 
+#### Linux
+
+- Pages that animate with view transitions could close Tern when browser blocks used WebKitGTK (2.52.6 and other versions that can turn them off)
+
 ## 1.0.4
 
 ### Added
