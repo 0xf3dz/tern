@@ -603,17 +603,14 @@ impl Looper {
 		self.push_tokens();
 		self.deliver_posted();
 		if !self.drawable() {
-			self.state.frames.take();
-			self.held = None;
+			self.take_vsync();
 			return;
 		}
 		if self.state.due.get().is_some_and(|due| due <= now()) {
 			self.state.due.set(None);
 			self.state.frame.set(true);
 		}
-		// A new vsync replaces the one held.
-		let held = self.held.take();
-		let vsync = self.state.frames.take().or(held);
+		let vsync = self.take_vsync();
 		if vsync.is_some_and(|time| self.awaited(time).is_some()) {
 			self.state.frames.request();
 			self.held = vsync;
@@ -633,6 +630,12 @@ impl Looper {
 		if self.state.frame.get() {
 			self.state.frames.request();
 		}
+	}
+
+	/// The vsync to draw for, consumed: a new one replaces the one held.
+	fn take_vsync(&mut self) -> Option<crate::FrameTime> {
+		let held = self.held.take();
+		self.state.frames.take().or(held)
 	}
 
 	/// How long the frame of the vsync `time` still waits for a finger's moves
@@ -656,10 +659,10 @@ impl Looper {
 			.due
 			.get()
 			.filter(|_| self.drawable() && !self.state.frame.get());
+		// Due now if its wait ran out since the last turn looked.
 		let held = self
 			.held
-			.and_then(|time| self.awaited(time))
-			.map(|left| now() + left);
+			.map(|time| now() + self.awaited(time).unwrap_or(0.0));
 		let wake = [due, input::edge_due(&self.state), held]
 			.into_iter()
 			.flatten()
@@ -741,7 +744,7 @@ impl Looper {
 			MainEvent::Stop => {
 				tracing::debug!("activity stopped");
 				self.visible = false;
-				self.state.frames.take();
+				self.take_vsync();
 				self.app_phase(AppPhase::Background);
 			},
 			MainEvent::Pause => {
@@ -814,7 +817,7 @@ impl Looper {
 			self.app.surface_destroyed(&mut self.host);
 		}
 		self.state.window.replace(None);
-		self.state.frames.take();
+		self.take_vsync();
 	}
 
 	/// Reports changed content, backing surface or density, then draws the
@@ -834,7 +837,7 @@ impl Looper {
 
 	/// Lifecycle redraws are synchronous; animation frames use Choreographer.
 	fn frame(&mut self) {
-		self.state.frames.take();
+		self.take_vsync();
 		let now = now();
 		self.draw(crate::FrameTime { now, target: now });
 	}

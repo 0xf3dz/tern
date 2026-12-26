@@ -9,14 +9,20 @@
 use std::cell::Cell;
 
 /// How long after its vsync a frame that something else asked for draws
-/// without them (seconds). On a Pixel 10 Pro 96% come by then.
+/// without them (seconds). On a Pixel 10 Pro 98% come by then.
 const LATEST: f64 = 0.005;
+/// The same as a share of the refresh, for displays past 120 Hz. The looper
+/// waits whole milliseconds: this leaves it one before the next vsync.
+const SHARE: f64 = 0.6;
+/// How many refreshes without a move mean that the finger rests. A touch
+/// screen can report less often than the display refreshes.
+const REST: f64 = 2.0;
 
 /// The moves of the fingers on screen. All times are seconds on the host
 /// clock.
 #[derive(Default)]
 pub struct Moves {
-	/// When the newest was read, while they keep coming.
+	/// When the newest was read, until the last finger lifts.
 	read: Cell<Option<f64>>,
 }
 
@@ -32,19 +38,25 @@ impl Moves {
 	}
 
 	/// How much longer than `now` the frame of the vsync at `vsync` waits for
-	/// that vsync's moves; `None` when they are read or none come. Unless the
-	/// frame is `asked` for already, the moves are what will ask for it: it
-	/// has the whole refresh. A finger that rests sends none, so nothing waits
-	/// again until the next move.
+	/// that vsync's moves; `None` when they are read, none come, or it waited
+	/// long enough. Unless the frame is `asked` for already, the moves are what
+	/// will ask for it: it has the whole refresh.
+	///
+	/// A resting finger sends no moves, so nothing waits for it. That goes by
+	/// the age of the last one: the next vsync tends to come before a wait for
+	/// the whole refresh runs out.
 	pub fn wait(&self, vsync: f64, period: f64, asked: bool, now: f64) -> Option<f64> {
-		self.read.get().filter(|&read| read < vsync)?;
-		let most = if asked { period.min(LATEST) } else { period };
+		self
+			.read
+			.get()
+			.filter(|&read| read < vsync && read >= vsync - REST * period)?;
+		let most = if asked {
+			LATEST.min(SHARE * period)
+		} else {
+			period
+		};
 		let left = vsync + most - now;
-		if left <= 0.0 {
-			self.read.set(None);
-			return None;
-		}
-		Some(left)
+		(left > 0.0).then_some(left)
 	}
 }
 
@@ -74,25 +86,53 @@ mod tests {
 	fn only_a_frame_something_else_asked_for_goes_without_a_late_move() {
 		let moves = Moves::default();
 		moves.moved(0.0005);
-		let late = PERIOD + LATEST + 0.001;
+		let late = PERIOD + LATEST + 0.0001;
 		assert!(moves.wait(PERIOD, PERIOD, false, late).is_some(), "nothing else to draw");
 		assert_eq!(moves.wait(PERIOD, PERIOD, true, late), None, "an animation goes on");
 	}
 
+	/// The looper asks again with each new vsync, which replaces the one held
+	/// before its wait ran out.
 	#[test]
-	fn a_resting_or_lifted_finger_holds_up_nothing() {
-		let moves = Moves::default();
-		moves.moved(0.0005);
-		assert_eq!(moves.wait(PERIOD, PERIOD, false, PERIOD * 2.0), None, "no move came");
-		assert_eq!(moves.wait(PERIOD * 2.0, PERIOD, false, PERIOD * 2.0), None);
-		moves.moved(PERIOD * 2.1);
-		assert!(
-			moves
-				.wait(PERIOD * 3.0, PERIOD, false, PERIOD * 3.0)
-				.is_some(),
-			"it moves again"
-		);
-		moves.ended();
-		assert_eq!(moves.wait(PERIOD * 3.0, PERIOD, false, PERIOD * 3.0), None);
+	fn a_resting_finger_holds_up_nothing_at_any_refresh_rate() {
+		for hz in [60.0, 90.0, 120.0, 165.0, 240.0] {
+			let period = 1.0 / hz;
+			for asked in [false, true] {
+				let moves = Moves::default();
+				moves.moved(0.0005);
+				let held = (1..=20)
+					.map(|n| f64::from(n) * period)
+					.filter(|&vsync| moves.wait(vsync, period, asked, vsync + 0.0002).is_some())
+					.count();
+				assert_eq!(held, 2, "vsyncs held at {hz} Hz, asked for: {asked}");
+				moves.moved(period * 20.5);
+				assert!(
+					moves
+						.wait(period * 21.0, period, asked, period * 21.0)
+						.is_some(),
+					"it moves again"
+				);
+				moves.ended();
+				assert_eq!(moves.wait(period * 21.0, period, asked, period * 21.0), None);
+			}
+		}
+	}
+
+	/// Whole milliseconds, rounded up, must still end before the next vsync:
+	/// it would replace the frame an animation asked for.
+	#[test]
+	fn a_frame_asked_for_draws_within_its_refresh() {
+		for hz in [60.0, 90.0, 120.0, 165.0, 240.0] {
+			let period = 1.0 / hz;
+			let moves = Moves::default();
+			moves.moved(0.0001);
+			for woken in [0.0, 0.0001, 0.0007, 0.0014] {
+				let left = moves
+					.wait(period, period, true, period + woken)
+					.expect("the move is due");
+				let drawn = woken + (left * 1000.0).ceil() / 1000.0;
+				assert!(drawn < period, "drawn {drawn} after a vsync at {hz} Hz");
+			}
+		}
 	}
 }
