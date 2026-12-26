@@ -37,6 +37,9 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Prompts queued by plugins could be sent to a different chat or run at the shell after the intended chat closed.
+#### omp & agent chats
+
+- An approval arriving in a chat that already had focus could stay hidden, and its Needs you card offered a reply instead of Allow / Deny
 
 ## 1.0.4
 
