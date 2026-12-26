@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Screen blocks could not share a display with HDR or automatic color management on
+
 ## 1.0.4
 
 ### Added
