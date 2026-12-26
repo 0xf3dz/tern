@@ -314,9 +314,12 @@ impl Popover {
 	fn present_attached(self, doc: &mut Document, root: NodeId) -> AttachedPopover {
 		let restore = self.opener(doc);
 		show_overlay(doc, root, None, self.tier, self.trap);
-		if let Some(scope) = self.key_scope {
-			doc.set_layer_key_scope(root, scope);
-		}
+		let default_scope = if self.trap == InputTrap::Modal {
+			KeyScope::Local
+		} else {
+			KeyScope::Window
+		};
+		doc.set_layer_key_scope(root, self.key_scope.unwrap_or(default_scope));
 		doc.set_layer_return_focus(root, restore);
 		if let Some(anchor) = self.anchor {
 			set_anchor(doc, root, self.prefer, anchor);
@@ -905,6 +908,10 @@ mod tests {
 		let root = doc.create(Tag::Div);
 		let body = doc.body();
 		doc.append(body, root);
+		Popover::new().key_scope(KeyScope::Back).attach(&mut doc, root);
+		Popover::new().attach(&mut doc, root);
+		assert!(!doc.layer_owns_back(), "reattaching without a scope restores the default");
+
 		let attached = Popover::new()
 			.key_scope(KeyScope::Local)
 			.attach(&mut doc, root);
