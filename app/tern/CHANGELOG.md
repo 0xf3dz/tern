@@ -32,6 +32,7 @@ versions (`src/changelog.rs`).
 - Password and secret fields could leak their text into surrounding accessibility labels and descriptions
 - Compare with disk: Take disk could join two lines, or do nothing, at the end of a file without a final newline
 - A damaged session snapshot could wipe text already restored
+- Using Replace in the code editor could skip the next match
 
 ## 1.0.4
 
