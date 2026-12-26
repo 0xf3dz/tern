@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening NumPy archives or PyTorch checkpoints could crash when archive entries had non-ASCII names
+
 ## 1.0.4
 
 ### Added
