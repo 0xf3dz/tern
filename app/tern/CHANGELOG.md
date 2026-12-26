@@ -20,6 +20,7 @@ versions (`src/changelog.rs`).
 - Searching a font picker could crash Tern when a listed font's name starts with `İ`
 - Opening NumPy archives or PyTorch checkpoints could crash when archive entries had non-ASCII names
 - Org files with accented or non-Latin letters in a `#+` line could not be shown formatted
+- Listing files with `eza -l` could crash Tern when one row had a much longer size or user name
 
 ## 1.0.4
 
