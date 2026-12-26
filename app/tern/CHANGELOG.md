@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Opening an Antigravity subagent that had looked at many oversized pictures could hold up the chat
+
 ## 1.0.4
 
 ### Added

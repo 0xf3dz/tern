@@ -299,29 +299,13 @@ fn an_approval_closes_once_its_call_settles_without_an_answer() {
 	const CALL: &str = "3b3f949c-742c-4ba1-92fc-0f589485e94a:call_RC";
 	let mut chat = Chat::agy();
 	chat.submit("Check the exit code", Delivery::Interrupt);
-	for (id, call, title) in [(1, CALL, "echo sub-ok; exit 3"), (2, "call_LS", "ls")] {
-		let request = serde_json::from_value(json!({"sessionId": "s1",
-			"toolCall": {"toolCallId": call, "title": title, "kind": "execute", "status": "pending"},
-			"options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-				{"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}))
-		.expect("a permission request");
-		chat
-			.app
-			.event(&mut chat.ui, Event::Permission { id: json!(id), request });
-	}
+	chat.asks(1, CALL, "echo sub-ok; exit 3");
+	chat.asks(2, "call_LS", "ls");
 	let mut asks_after = |session: &str, call: &str, status: &str| {
-		let update = serde_json::from_value(
+		chat.asks_after(
+			session,
 			json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": status}),
 		)
-		.expect("a call's update");
-		let note = acp::SessionNotification::new(acp::SessionId::new(session.to_owned()), update);
-		chat.app.event(&mut chat.ui, Event::Update(note));
-		chat.app.show_waiting();
-		chat
-			.app
-			.requests
-			.blocker()
-			.map(|(_, title)| title.to_owned())
 	};
 	let first = Some("echo sub-ok; exit 3".to_owned());
 	assert_eq!(asks_after("s1", CALL, "pending"), first);
@@ -330,10 +314,31 @@ fn an_approval_closes_once_its_call_settles_without_an_answer() {
 	// What agy 1.6.3 sends after 60 seconds without an answer.
 	assert_eq!(asks_after("s1", CALL, "in_progress"), first);
 	assert_eq!(asks_after("s1", CALL, "failed").as_deref(), Some("ls"), "the next approval");
-	assert_eq!(
-		chat.wire(2)[1],
-		json!({"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}})
-	);
+	assert_eq!(chat.wire(2)[1], cancelled(1));
+}
+
+#[test]
+fn a_queued_approval_ends_with_its_call_and_a_retry_asks_again() {
+	let mut chat = Chat::agy();
+	chat.submit("Check the exit code", Delivery::Interrupt);
+	chat.asks(1, "call_RC", "echo sub-ok; exit 3");
+	chat.asks(2, "call_LS", "ls");
+	let first = Some("echo sub-ok; exit 3".to_owned());
+	// The one behind it ends, reported as a whole call.
+	let done = |call: &str| json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": call, "status": "completed"});
+	assert_eq!(chat.asks_after("s1", done("call_LS")), first);
+	let update = |status: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_RC", "status": status});
+	assert_eq!(chat.asks_after("s1", update("failed")), None, "`ls` doesn't show up later");
+	// Tried again, the call asks again: that it failed before doesn't count.
+	chat.asks(3, "call_RC", "echo sub-ok; exit 3");
+	assert_eq!(chat.asks_after("s1", update("in_progress")), first);
+	assert_eq!(chat.asks_after("s1", done("call_RC")), None);
+	assert_eq!(chat.wire(4)[1..], [2, 1, 3].map(cancelled));
+}
+
+/// The answer to request `id` that no longer needs one.
+fn cancelled(id: u64) -> Value {
+	json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}})
 }
 
 #[test]
@@ -617,12 +622,13 @@ fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
 
 	let dir = tempfile::tempdir().expect("dir");
 	// The result of `step`, its picture padded to 1.5 MB: not all go at once.
+	// From step 8 on they are wider than Tern draws.
 	let result = |step: u64| {
 		let path = dir.path().join(format!("media_{step}.png"));
-		let mut png = stencil_encoding::base64::decode_forgiving(
-			b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-		)
-		.expect("base64");
+		let width = if step < 8 { 1 } else { 5_000 };
+		let mut png = Vec::new();
+		stencil_image::encode_png(width, 1, &vec![Default::default(); width as usize], &mut png)
+			.expect("a PNG");
 		png.resize(3 << 19, step as u8);
 		std::fs::write(&path, png).expect("write the picture");
 		json!({"type": "GENERIC", "status": "DONE", "step_index": step,
@@ -672,7 +678,7 @@ fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
 			log.tool(&format!("agy:{step}"))
 				.is_some_and(|tool| tool.image(0).is_some())
 		};
-		(0..9).filter(drawn).collect()
+		(0..11).filter(drawn).collect()
 	};
 
 	observe(&mut chat, look(2..5));
@@ -686,6 +692,11 @@ fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
 	assert!(!chat.app.screen.dirty);
 	observe(&mut chat, look(6..7));
 	assert_eq!(shown(&chat), [2, 3, 4, 6], "one it looks at while open");
+	observe(&mut chat, look(8..11));
+	assert!(chat.app.screen.dirty, "reading what it won't draw takes as long");
+	chat.app.render(&mut chat.ui);
+	assert!(!chat.app.screen.dirty);
+	assert_eq!(shown(&chat), [2, 3, 4, 6]);
 }
 
 /// The reply that opens a TSP session.
@@ -898,6 +909,31 @@ impl Chat {
 	/// Submits `text` from the composer as `delivery`.
 	fn submit(&mut self, text: &str, delivery: Delivery) {
 		self.app.submit(&mut self.ui, text, delivery);
+	}
+
+	/// The agent asks to approve `call`, titled `title`, as its request `id`.
+	fn asks(&mut self, id: u64, call: &str, title: &str) {
+		let request = serde_json::from_value(json!({"sessionId": "s1",
+			"toolCall": {"toolCallId": call, "title": title, "kind": "execute", "status": "pending"},
+			"options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}))
+		.expect("a permission request");
+		self
+			.app
+			.event(&mut self.ui, Event::Permission { id: json!(id), request });
+	}
+
+	/// The approval on screen once `session` sent `update`.
+	fn asks_after(&mut self, session: &str, update: Value) -> Option<String> {
+		let update = serde_json::from_value(update).expect("a call's update");
+		let note = acp::SessionNotification::new(acp::SessionId::new(session.to_owned()), update);
+		self.app.event(&mut self.ui, Event::Update(note));
+		self.app.show_waiting();
+		self
+			.app
+			.requests
+			.blocker()
+			.map(|(_, title)| title.to_owned())
 	}
 
 	/// The agent answers the one request in flight `picks` chooses with

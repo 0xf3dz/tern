@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::*;
 use crate::agy;
 
-/// About how many bytes of pictures [`Transcript::show_pictures`] uploads at a
+/// About how many bytes of pictures [`Transcript::show_pictures`] reads at a
 /// time. Most subagents looked at less in all, some at over 30 MB.
 const PICTURES_AT_ONCE: usize = 2 << 20;
 
@@ -581,15 +581,18 @@ impl Transcript {
 		let Some(Log::Local(log)) = self.observed_mut(call) else {
 			return false;
 		};
-		let mut sent = 0;
-		while sent < PICTURES_AT_ONCE
+		let mut read = 0;
+		while read < PICTURES_AT_ONCE
 			&& let Some((tool, path)) = log.pictures.pop()
 		{
-			let Some((bytes, mime)) = drawn_image(&path) else {
+			let Some((bytes, mime)) = local_image(&path) else {
 				continue;
 			};
-			sent += bytes.len();
-			if let Some(id) = blob(bytes, mime) {
+			// One that Tern doesn't draw took as long to read.
+			read += bytes.len();
+			if drawable(&bytes, mime)
+				&& let Some(id) = blob(bytes, mime)
+			{
 				// In place of the text saying that agy looked at it.
 				log.with_tool(&tool, |tool| tool.images.insert(0, (0, id)));
 			}
