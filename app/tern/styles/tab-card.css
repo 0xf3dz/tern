@@ -74,6 +74,19 @@
 		flex: none;
 		font-size: 16px;
 	}
+	/* the mode the block's agent is in: its icon and name, quieter than the label */
+	.tbc-mode {
+		display: flex;
+		align-items: center;
+		flex: none;
+		gap: 4px;
+		height: 16px;
+		color: var(--t2);
+		.ico {
+			width: 12px;
+			height: 12px;
+		}
+	}
 	.tbc-keys {
 		flex: none;
 		gap: 2px;

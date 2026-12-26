@@ -1326,6 +1326,55 @@ fn a_streamed_surface_frame_changes_the_pane_screen_not_the_session() {
 }
 
 #[test]
+fn a_chats_mode_changes_the_session_but_its_live_detail_only_the_screen() {
+	let mut s = session();
+	let id = s.focus_id().expect("a pane");
+	let inbox = stencil_term::Inbox::new();
+	let screen = stencil_term::Screen::with_config(
+		80,
+		24,
+		profile::config(
+			stencil_term::Theme::default(),
+			profile::SCROLLBACK_LINES,
+			Arc::new(tern_lens::Registry::default()),
+		),
+	);
+	s.pane_mut(id).expect("the pane").term = Some(Terminal::remote(screen, Played, &inbox));
+	let play = |s: &mut Session, output: &str| {
+		inbox.push(output.as_bytes());
+		s.poll()
+	};
+	let mode = |s: &Session| {
+		let mode = s.pane(id).expect("the pane").mode()?;
+		Some((mode.name.to_owned(), mode.icon?.to_owned()))
+	};
+	let tsp = |verb: &str, body: serde_json::Value| format!("\x1b_tsp;{verb};{body}\x1b\\");
+	let frame = |seq: u64, ops: serde_json::Value| {
+		tsp("f", serde_json::json!({"sf": "s:1", "s": seq, "ops": ops}))
+	};
+	let fact = |text: &str, icon: &str| serde_json::json!({"role": "omp.composer.fact", "spans": [{"t": text}], "icon": icon});
+	let set = |text: &str, icon: &str| serde_json::json!([["set", "x/mode", fact(text, icon)]]);
+	let open = serde_json::json!({"id": "s:1", "mode": "inline", "title": "omp", "chat": true});
+	play(&mut s, &format!("\x1b]133;C;cmdline=omp\x07{}", tsp("o", open)));
+	let dock = serde_json::json!([["add", "dock", "s:1", null, {"id": "dock", "k": "col", "c": [
+		{"id": "x", "k": "status", "p": {"role": "omp.composer.extras"}}]}]]);
+	play(&mut s, &frame(1, dock));
+	assert_eq!(mode(&s), None);
+
+	let named = |name: &str, icon: &str| Some((name.to_owned(), icon.to_owned()));
+	let enter = serde_json::json!([["add", "x/mode", "x", null,
+		{"id": "x/mode", "k": "seg", "p": fact("Goal 1K/5M", "goal")}]]);
+	assert_eq!(play(&mut s, &frame(2, enter)), Polled::State, "entering a mode");
+	assert_eq!(mode(&s), named("Goal", "goal"));
+	assert_eq!(play(&mut s, &frame(3, set("Goal 2K/5M", "goal"))), Polled::Screens, "spending");
+	assert_eq!(play(&mut s, &frame(4, set("Goal 2K/5M", "pause"))), Polled::State, "pausing");
+	assert_eq!(mode(&s), named("Goal", "pause"));
+	let leave = serde_json::json!([["del", "x/mode"]]);
+	assert_eq!(play(&mut s, &frame(5, leave)), Polled::State, "leaving it");
+	assert_eq!(mode(&s), None);
+}
+
+#[test]
 fn tab_navigation_stays_inside_the_current_space() {
 	let mut s = session();
 	s.new_tab();

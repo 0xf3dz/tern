@@ -1,0 +1,16 @@
+# A session in a mode (omp's goal, with its budget): the composer names it in primary ink and its tab shows the mode's icon after the title, open or not, in every tab layout; the tab beside it, in no mode, shows none.
+ready
+surface-play "goldens/fixtures/omp-composer-bar-custom.jsonl" until 1
+wait 700
+shot agent-mode
+tab new
+surface-play "goldens/fixtures/omp-composer-idle.jsonl" until 1
+wait 700
+shot agent-mode-behind
+tabs vertical
+wait 700
+shot agent-mode-vertical
+tabs horizontal
+layout rail
+wait 700
+shot agent-mode-rail

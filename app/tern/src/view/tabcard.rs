@@ -28,6 +28,7 @@
 
 use std::time::Duration;
 
+use stencil_icons::AnyIcon;
 use stencil_kit::{Kbds, shortcut_keys};
 use stencil_math::Vec2;
 use stencil_ui::{
@@ -370,7 +371,7 @@ fn draw(app: &mut Tern) {
 		.filter_map(|id| s.pane(id))
 		.map(|pane| {
 			let card = Card::of(s, pane);
-			(card, card.beside(pane.label()))
+			(card, card.beside(pane.label()), deck::Mode::of(pane))
 		});
 	let measuring = !app.tabcard.measures.is_empty();
 	let load = app.tabcard.load;
@@ -386,10 +387,13 @@ fn draw(app: &mut Tern) {
 					}
 				</div>
 			}
-			for (i, (card, label)) in panes.enumerate(), key = card.pane {
+			for (i, (card, label, mode)) in panes.enumerate(), key = card.pane {
 				<div class="tbc-pane">
 					<span class="tbc-ic">{deck::Face(&card)}</span>
 					<span class="tbc-label">{label.as_str()}</span>
+					if let Some(mode) = &mode {
+						<span class="tbc-mode"><AnyIcon props={mode.icon}/>{mode.name.as_str()}</span>
+					}
 					if i == 0 && name.is_none() && !keys.is_empty() {
 						<Kbds class="tbc-keys" props={Kbds::default().keys(&shortcut_keys(&keys))}/>
 					}

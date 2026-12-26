@@ -40,6 +40,7 @@
 //! eases in; newly mounted icons show theirs at rest.
 
 use stencil_i18n::tr;
+use stencil_icons::AnyIcon;
 use stencil_term::status::{Records, State};
 use stencil_ui::{
 	AttrValue, Document, ExitTransition, NodeId, PatchChild, Sheet, Tag,
@@ -212,6 +213,28 @@ impl Card {
 	}
 }
 
+/// The mode a pane's agent is in ([`Pane::mode`]): what a tab and its card
+/// show of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mode {
+	/// Its name, in its program's words.
+	pub name: String,
+	/// The icon its program names, else a plain one.
+	pub icon: AnyIcon,
+}
+
+impl Mode {
+	/// The mode pane `p`'s agent is in.
+	pub fn of(p: &Pane) -> Option<Self> {
+		let mode = p.mode()?;
+		let icon = mode
+			.icon
+			.and_then(tern_surface::icons::resolve)
+			.unwrap_or_else(|| Icon::Sliders.any());
+		Some(Self { name: mode.name.to_owned(), icon })
+	}
+}
+
 /// A tab's cards, the focused pane first, and how its panes are split.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Deck {
@@ -221,6 +244,9 @@ pub struct Deck {
 	pub axis:  Option<Axis>,
 	/// How many pictures in picture float over it (a corner mark).
 	pub pips:  usize,
+	/// The mode the first of its panes in one is in, which the tab lists
+	/// show after the title ([`super::tabrow`]).
+	pub mode:  Option<Mode>,
 }
 
 impl Deck {
@@ -228,17 +254,19 @@ impl Deck {
 	/// other leaves in reading order (its `PiPs` are the corner mark).
 	pub fn of(s: &Session, tab: &Tab) -> Self {
 		let lead = tab.focused_leaf();
-		let rest = tab.root.leaves().into_iter().filter(|&id| id != lead);
-		let cards = std::iter::once(lead)
-			.chain(rest)
-			.filter_map(|id| s.pane(id))
-			.map(|p| Card::of(s, p))
-			.collect();
+		let mut rest = tab.root.leaves();
+		rest.retain(|&id| id != lead);
+		let panes = || {
+			std::iter::once(lead)
+				.chain(rest.iter().copied())
+				.filter_map(|id| s.pane(id))
+		};
+		let cards = panes().map(|p| Card::of(s, p)).collect();
 		let axis = match &tab.root {
 			Node::Split(split) => Some(split.axis),
 			Node::Leaf(_) => None,
 		};
-		Self { cards, axis, pips: tab.pips.len() }
+		Self { cards, axis, pips: tab.pips.len(), mode: panes().find_map(Mode::of) }
 	}
 
 	/// The most pressing mark among its cards ([`Mark::of`]), when any.
@@ -249,7 +277,7 @@ impl Deck {
 	/// Pane `p` of session `s` alone: one centered tile (the palette's pane
 	/// rows).
 	pub fn pane(s: &Session, p: &Pane) -> Self {
-		Self { cards: vec![Card::of(s, p)], axis: None, pips: 0 }
+		Self { cards: vec![Card::of(s, p)], axis: None, pips: 0, mode: Mode::of(p) }
 	}
 
 	/// Where pane `pane`'s card sits (0: in front), when it shows.

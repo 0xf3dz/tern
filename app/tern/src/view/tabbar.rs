@@ -518,12 +518,14 @@ pub fn hint(index: usize) -> String {
 /// What its card shows, in words for assistive technology (the card keeps
 /// its tooltip silent, [`super::tabcard`]): its `name`, when it has one,
 /// heading its blocks' `labels` ([`TabRow::labels`]), one per line, its
-/// shortcut `keys` ending the first line.
+/// shortcut `keys` ending the first line, then its `state` and the `mode` its
+/// agent is in.
 pub fn tooltip(
 	name: Option<&str>,
 	keys: &str,
 	labels: &[String],
 	state: Option<deck::Mark>,
+	mode: Option<&deck::Mode>,
 ) -> String {
 	let mut lines = name.into_iter().chain(labels.iter().map(String::as_str));
 	let mut out = String::from(lines.next().unwrap_or_default());
@@ -538,6 +540,10 @@ pub fn tooltip(
 	if let Some(mark) = state {
 		out.push('\n');
 		out.push_str(&mark.sentence());
+	}
+	if let Some(mode) = mode {
+		out.push('\n');
+		out.push_str(&mode.name);
 	}
 	out
 }

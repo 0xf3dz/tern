@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- **See when omp is in a mode**: a tab shows an icon while its session is in Goal, Plan or another mode, and the composer names it in stronger ink
+
 ## 1.0.4
 
 ### Added

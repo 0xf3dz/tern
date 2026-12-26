@@ -179,7 +179,7 @@ const ALIASES: &[(&str, Icon)] = &[
 	("disabled", Icon::Minus),
 	("model", Icon::Sparkle),
 	("plan", Icon::List),
-	("goal", Icon::Pin),
+	("goal", Icon::Target),
 	("precise", Icon::Crosshair),
 	("loop", Icon::Redo),
 	("git", Icon::Branch),

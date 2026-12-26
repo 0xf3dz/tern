@@ -995,6 +995,15 @@
 	.sf-status[data-role='omp.composer.extras'] .sf-seg-ic {
 		color: var(--t4);
 	}
+	/* the session's mode (Goal, Plan) in primary ink: it changes what a message does */
+	.sf-status[data-role='omp.composer.extras'] .sf-seg[data-composer-part='mode'] {
+		> .sf-seg-ic {
+			color: var(--t1);
+		}
+		> .sf-seg-t > span {
+			color: var(--t1) !important;
+		}
+	}
 	.sf-status[data-role='omp.composer.extras'] .sf-seg.sf-act:hover {
 		background: var(--fill-2);
 		color: var(--t1);

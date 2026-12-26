@@ -2972,6 +2972,38 @@ fn a_part_prop_decides_alone_and_omps_roles_stand_in_without_one() {
 }
 
 #[test]
+fn a_docks_mode_part_names_the_mode_without_its_live_detail() {
+	use crate::surface::part;
+
+	let mode = |id: &str, p: Value| {
+		let mut s = screen(80, 24, 100, 1 << 20);
+		s.feed(&msg("o", &json!({"id": "s1"})));
+		s.feed(&msg(
+			"f",
+			&json!({"sf": "s1", "s": 1, "ops": [["add", "dock", "s1", null,
+				{"id": "dock", "k": "col", "c": [
+					{"id": "bar", "k": "row", "c": [{"id": id, "k": "seg", "p": p}]}]}]]}),
+		));
+		part::mode(doc_of(&s)).map(|m| (m.name.to_owned(), m.icon.map(str::to_owned)))
+	};
+	let named = |name: &str, icon: &str| Some((name.to_owned(), Some(icon.to_owned())));
+	let fact =
+		|spans: Value, icon: &str| json!({"role": "omp.composer.fact", "spans": spans, "icon": icon});
+
+	let goal = fact(json!([{"t": "Goal 1.2M/5M"}]), "goal");
+	assert_eq!(mode("b/extras/mode", goal.clone()), named("Goal", "goal"));
+	assert_eq!(mode("b/extras/git", goal), None, "another of omp's facts");
+	let waiting = fact(json!([{"t": " "}, {"t": "Loop: next prompt repeats"}]), "loop");
+	assert_eq!(mode("b/extras/mode", waiting), named("Loop", "loop"));
+	let status = json!({"role": "omp.status.mode", "text": "Plan", "icon": "plan"});
+	assert_eq!(mode("s", status), named("Plan", "plan"));
+	let own = json!({"composerPart": "mode", "text": "Review"});
+	assert_eq!(mode("m", own), Some(("Review".to_owned(), None)));
+	let blank = json!({"composerPart": "mode", "text": " "});
+	assert_eq!(mode("m", blank), None, "a part without a name");
+}
+
+#[test]
 fn a_document_read_anew_at_the_same_sequence_is_a_revision_no_reader_has_seen() {
 	let open = |text: &str| {
 		let mut s = screen(20, 8, 100, crate::SURFACE_BUDGET);

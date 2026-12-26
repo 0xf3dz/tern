@@ -41,10 +41,11 @@ pub(super) fn blocking_overlay_role(role: &str) -> bool {
 ///
 /// The parts are `composer` (the container), `bar`, `fold-row`,
 /// `attachments`, `exit`, `crumb`, `actions`, `model`, `rate`, `effort`,
-/// `usage` and `extras`. A string `composerPart` is returned as it is, known
-/// or not. omp's editor family (`omp.editor…`) is the container and its
+/// `usage`, `extras` and `mode`. A string `composerPart` is returned as it is,
+/// known or not. omp's editor family (`omp.editor…`) is the container and its
 /// `omp.composer.*` roles the pieces; its actions row has no role of its own
-/// here ([`ask_actions`]).
+/// here ([`ask_actions`]). Its facts share one role: the session's mode is the
+/// one keyed `mode`, the last segment of its id.
 #[must_use]
 pub fn composer(node: &Node) -> Option<&str> {
 	text(node, "composerPart").or_else(|| {
@@ -63,6 +64,7 @@ pub fn composer(node: &Node) -> Option<&str> {
 			"omp.composer.effort" => "effort",
 			"omp.composer.usage" => "usage",
 			"omp.composer.extras" => "extras",
+			"omp.composer.fact" if node.id().ends_with("/mode") => "mode",
 			_ => return None,
 		})
 	})
@@ -136,6 +138,48 @@ pub fn in_prompt_composer(doc: &Document, field: &Node) -> bool {
 #[must_use]
 pub fn model(node: &Node) -> bool {
 	composer(node) == Some("model") || node.role() == Some("omp.status.model")
+}
+
+/// The mode a chat session is in (Goal, Plan), as its dock says it ([`mode`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode<'d> {
+	/// Its name.
+	pub name: &'d str,
+	/// Its icon's name.
+	pub icon: Option<&'d str>,
+}
+
+/// The mode `doc`'s chat session is in, `None` while it is in none.
+///
+/// Read from its dock's `mode` part, or omp's status bar segment
+/// (`omp.status.mode`). The part's text starts with the mode's name, one
+/// word; the live detail after it (`Goal 1.2M/5M`, `Loop: next prompt
+/// repeats`) is left out.
+#[must_use]
+pub fn mode(doc: &Document) -> Option<Mode<'_>> {
+	fn find<'d>(doc: &'d Document, node: &'d Node) -> Option<&'d Node> {
+		if composer(node) == Some("mode") || node.role() == Some("omp.status.mode") {
+			return Some(node);
+		}
+		doc.children(node).find_map(|child| find(doc, child))
+	}
+	let node = find(doc, doc.get("dock")?)?;
+	let name = match text(node, "text") {
+		Some(label) => first_word(label),
+		None => node
+			.prop("spans")?
+			.as_array()?
+			.iter()
+			.find_map(|span| first_word(span.get("t")?.as_str()?)),
+	}?;
+	Some(Mode { name, icon: text(node, "icon") })
+}
+
+/// `label`'s first word, without the `:` that may end it.
+fn first_word(label: &str) -> Option<&str> {
+	label
+		.split(|c: char| c.is_whitespace() || c == ':')
+		.find(|word| !word.is_empty())
 }
 
 /// A node's part in a chat transcript (`chatPart`).

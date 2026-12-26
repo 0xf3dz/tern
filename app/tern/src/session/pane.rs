@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use parking_lot::RwLock;
+use stencil_term::surface::part;
 
 use super::*;
 
@@ -775,7 +776,7 @@ impl Pane {
 	/// A dialog can be the prerequisite for the editor becoming sendable.
 	/// Its keystrokes and pastes must go to it, never into a pending prompt.
 	fn prerequisite(surface: &stencil_term::Surface) -> bool {
-		use stencil_term::surface::{Kind, part};
+		use stencil_term::surface::Kind;
 		let doc = surface.doc();
 		if doc
 			.focus()
@@ -804,7 +805,7 @@ impl Pane {
 	/// without a mounted view.
 	pub(super) fn replay_wake_input(&mut self) -> bool {
 		use serde_json::{Value, json};
-		use stencil_term::surface::{Kind, part};
+		use stencil_term::surface::Kind;
 		if self.restarting || self.waking || !self.handing_over() {
 			return false;
 		}
@@ -1051,8 +1052,9 @@ pub struct PaneSignals {
 
 /// What views other than a pane's surface views read of its program's
 /// surfaces: the live surface, its title (the pane's label), the program's
-/// name, whether it listens and whether it speaks omp. A surface frame
-/// changing none of them changes only the pane's screen ([`Session::poll`]).
+/// name, whether it listens, whether it speaks omp and the mode its chat is
+/// in ([`Pane::mode`]). A surface frame changing none of them changes only the
+/// pane's screen ([`Session::poll`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SurfaceFacts {
 	/// Surface handles belong to this terminal, even across a pane reconnect.
@@ -1067,6 +1069,8 @@ pub(super) struct SurfaceFacts {
 	pub(super) listening: bool,
 	/// The live surface speaks omp.
 	pub(super) omp:       bool,
+	/// The name and icon of the mode its chat is in.
+	pub(super) mode:      Option<(String, Option<String>)>,
 }
 
 impl SurfaceFacts {
@@ -1083,6 +1087,9 @@ impl SurfaceFacts {
 			app:       surfaces.app().map(str::to_owned),
 			listening: surfaces.listening(),
 			omp:       live.is_some_and(stencil_term::Surface::speaks_omp),
+			mode:      live
+				.and_then(chat_mode)
+				.map(|m| (m.name.to_owned(), m.icon.map(str::to_owned))),
 		}
 	}
 
@@ -1096,7 +1103,17 @@ impl SurfaceFacts {
 			&& self.app.as_deref() == surfaces.app()
 			&& self.listening == surfaces.listening()
 			&& self.omp == live.is_some_and(stencil_term::Surface::speaks_omp)
+			&& self
+				.mode
+				.as_ref()
+				.map(|(name, icon)| part::Mode { name, icon: icon.as_deref() })
+				== live.and_then(chat_mode)
 	}
+}
+
+/// The mode the chat `surface` shows is in; `None` for any other surface.
+fn chat_mode(surface: &stencil_term::Surface) -> Option<part::Mode<'_>> {
+	surface.chat().then(|| part::mode(surface.doc())).flatten()
 }
 
 /// A chat agent's `hello` name. Protocol names are usually lowercase:
@@ -1509,6 +1526,15 @@ impl Pane {
 	/// `🧪 FLAKY: Fix flaky park tests`), whose icon its Deck tile wears.
 	pub fn mark(&self) -> Option<mark::Mark<'_>> {
 		self.title().and_then(mark::Mark::of)
+	}
+
+	/// The mode its chat is in (an omp session's Goal or Plan); `None` in
+	/// none, or once the chat closed.
+	pub fn mode(&self) -> Option<part::Mode<'_>> {
+		if !self.chat_surface() {
+			return None;
+		}
+		chat_mode(self.term.as_ref()?.screen().surfaces().live()?)
 	}
 
 	/// The glyph lists of blocks show for it: its body's, or a plugin

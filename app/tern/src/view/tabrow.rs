@@ -4,6 +4,7 @@
 
 use std::{borrow::Borrow, rc::Rc};
 
+use stencil_icons::AnyIcon;
 use stencil_kit::Kbd;
 use stencil_ui::{Document, Event, EventKind, Key, Modifiers, NodeId, PointerButton, Tag, ui};
 use tern_icons::Icon;
@@ -236,7 +237,9 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 
 	let keys = keys(doc, root);
 	let limited = tabbar::limits_text(row.limits);
-	let title = tabbar::tooltip(row.named.then_some(row.title), &keys, row.labels, row.deck.mark());
+	let mode = row.deck.mode.as_ref();
+	let title =
+		tabbar::tooltip(row.named.then_some(row.title), &keys, row.labels, row.deck.mark(), mode);
 	let cards = if faces.is_empty() {
 		&row.deck.cards[..]
 	} else {
@@ -244,6 +247,9 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	};
 	let mut spoken =
 		format!("{}{}{}", row.title, deck::spoken(cards), tabbar::spoken_limits(limited.as_deref()));
+	if let Some(mode) = mode {
+		spoken.push_str(&stencil_i18n::tr!("stage.deck.mark_suffix", mark = mode.name.as_str()));
+	}
 	// The label replaces the row's text for a screen reader, so it carries the
 	// activity line.
 	if speaks {
@@ -279,6 +285,9 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 						<span class="act">{sub}</span>
 					}
 				</span>
+			}
+			if let Some(mode) = mode {
+				<span class="tn-mode" aria-hidden="true"><AnyIcon props={mode.icon}/></span>
 			}
 			if bar || limited.is_some() {
 				<span class="tn-lim" aria-hidden="true" hidden={limited.is_none().then_some(true)}
@@ -414,6 +423,16 @@ mod tests {
 		faces[0].mark = None;
 		paint(&mut doc, &deck, &faces);
 		assert!(doc.attr(face, "data-st").is_none());
+		assert!(doc.matches(root, r#"[aria-label="build"]"#));
+
+		// The mode shows and is spoken while the agent is in it.
+		deck.mode = Some(deck::Mode { name: "Goal".to_owned(), icon: Icon::Target.any() });
+		assert!(paint(&mut doc, &deck, &faces));
+		assert_eq!(doc.query_all_in(root, ".tn-mode").unwrap().len(), 1);
+		assert!(doc.matches(root, r#"[aria-label="build · Goal"]"#));
+		deck.mode = None;
+		assert!(paint(&mut doc, &deck, &faces));
+		assert!(doc.query_all_in(root, ".tn-mode").unwrap().is_empty());
 		assert!(doc.matches(root, r#"[aria-label="build"]"#));
 	}
 }

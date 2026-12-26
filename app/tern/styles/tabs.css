@@ -547,6 +547,23 @@
 		background-image: none;
 	}
 
+	/* the mode a tab's agent is in (Goal, Plan; tabrow.rs): its icon after the
+   title, in the title's ink so it reads across the strip */
+	.tn-mode {
+		display: grid;
+		place-items: center;
+		flex: none;
+		.ico {
+			width: 13px;
+			height: 13px;
+		}
+		/* the vertical list's current row strokes its icons with the accent
+	   gradient; the mode stays plain */
+		.nav-row.on & .ico {
+			stroke: currentColor;
+		}
+	}
+
 	/* a tab with resource limits: a quiet gauge after its title (tabbar.rs,
    vtabs.rs), titled with them */
 	.tn-lim {

@@ -47,6 +47,12 @@ node placed directly inside the `"model"` part is the model chip's own effort
 glyph. A caret completion overlay uses the existing
 `anchor: {"caret": editorId}` property.
 
+While the session is in a mode other than its default (a goal, a plan), mark
+the node in `dock` that says so `composerPart: "mode"`. Tern shows its `icon` on
+the pane's tab and names the mode by the first word of its `text` or `spans`, so
+start with the mode's name and put live detail after it (`Goal 1.2M/5M`). Remove
+the node when the mode ends.
+
 Tern adds chips of its own to the bar: the working directory (`"place"`),
 the checkout (`"git"`) and its pull request (`"pull"`). The bar's
 `hostChips`, an array of those names, keeps only the ones it lists, so
