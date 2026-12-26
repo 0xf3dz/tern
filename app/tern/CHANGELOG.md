@@ -49,6 +49,10 @@ versions (`src/changelog.rs`).
 
 - Pages that animate with view transitions could close Tern when browser blocks used WebKitGTK (2.52.6 and other versions that can turn them off)
 
+#### iOS & Android
+
+- Closing a running tab from the drawer asked in a dialog mostly off screen, and nothing else took a tap
+
 ## 1.0.4
 
 ### Added
