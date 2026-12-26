@@ -27,6 +27,8 @@ versions (`src/changelog.rs`).
 - A program that asked to move by a huge number of tab stops could freeze its pane
 - Resizing a terminal pane while in a full-screen program could push shell output into scrollback and leave a blank screen on exit
 - Scrolling back down in a terminal app could replace its fixed header with a line from scrollback
+- Panes could be missing after a session daemon restart when an earlier update had failed to switch the daemon to the new build
+- An update could end your programs when the session daemon was slow to save its sessions (Linux)
 
 ## 1.0.4
 
