@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A tree picker from a terminal app or plugin could freeze or crash Tern if a row requested an unusually large indent
+
 ## 1.0.4
 
 ### Added
