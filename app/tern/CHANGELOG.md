@@ -22,6 +22,7 @@ versions (`src/changelog.rs`).
 - Org files with accented or non-Latin letters in a `#+` line could not be shown formatted
 - Listing files with `eza -l` could crash Tern when one row had a much longer size or user name
 - Spreadsheets with certain custom number formats (for example a CJK date format) could fail to open
+- Notebook HTML outputs with some non-English text or emoji could crash the notebook
 
 ## 1.0.4
 
