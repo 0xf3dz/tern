@@ -39,6 +39,7 @@ versions (`src/changelog.rs`).
 - Mermaid diagrams could become unreadable in floating panels
 - Pressing Escape while a statusbar widget card was open sent Escape to the focused terminal instead of closing the card
 - Panes a Tailscale user started through the `tern web serve` scripting API named you instead of them in `tern whoami`
+- A program's or plugin's stylesheet with extremely deep `@layer` nesting could crash Tern
 
 #### omp & agent chats
 
