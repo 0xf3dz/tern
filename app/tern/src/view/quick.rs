@@ -186,7 +186,7 @@ pub fn options() -> WindowOptions {
 /// Makes window `app` the quick terminal: its state, Summon's foot and
 /// earlier pill, and a Files pane of its own, hidden.
 pub fn mount(app: &mut Tern) {
-	app.session.set_files_open(false);
+	app.session.land_files_open(false);
 	let ui = &mut app.ui;
 	let root = ui.root();
 	ui.attach_component_sheets(root, "tn-quick", &[QUICK]);

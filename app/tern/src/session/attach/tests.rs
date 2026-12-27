@@ -842,15 +842,16 @@ fn a_window_reopens_with_its_own_files_pane() {
 			plugins:  None,
 			window:   Some(String::new()),
 		});
-		s.files_open()
+		(s.files_open(), s.take_files_landing())
 	};
 	for open in [true, false] {
 		let mut s = window(!open);
 		s.set_files_open(open);
 		let mut saved = s.structure(LOCAL);
-		assert_eq!(relaunched(&saved, !open), open);
+		assert_eq!(relaunched(&saved, !open), (open, true), "without a slide");
+		assert_eq!(relaunched(&saved, open), (open, false), "nothing to change");
 		saved.files_open = None;
-		assert_eq!(relaunched(&saved, !open), !open, "an older build's");
+		assert_eq!(relaunched(&saved, !open), (!open, false), "an older build's");
 	}
 }
 

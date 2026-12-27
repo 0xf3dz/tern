@@ -1697,7 +1697,7 @@ impl Session {
 					structure.window_zoomed,
 				);
 				if let Some(open) = structure.files_open {
-					self.set_files_open(open);
+					self.land_files_open(open);
 				}
 			}
 			self.adopt(host, structure, mode);

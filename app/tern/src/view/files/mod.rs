@@ -1105,6 +1105,11 @@ fn sync_width(app: &mut Tern, open: bool) {
 	app.ui
 		.style(root)
 		.var("--ft-w", Length::Px(f32::from(width)));
+	if app.session.take_files_landing() {
+		// As if the window had opened this way: no old place to slide from.
+		app.tree.width = None;
+		app.tree.open = open;
+	}
 	if app.tree.width == Some(want) && app.tree.open == open {
 		return;
 	}
@@ -1994,6 +1999,41 @@ mod tests {
 					"Files should slide: {start:?} → {mid:?} → {end:?}"
 				);
 			}
+		}
+	}
+
+	/// A launch draws the window before its saved structure comes: what that
+	/// says of the pane shows in one frame, and only toggles slide.
+	#[test]
+	fn a_saved_pane_that_comes_after_the_first_frame_lands_at_once() {
+		for open in [true, false] {
+			let mut settings = Settings::default();
+			settings.file_tree.open = !open;
+			let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+			app.ui.update(0.0);
+			app.ui.update(1000.0);
+			let place = |app: &mut Tern| {
+				let pane = app.tree.root;
+				let shown = mounted(app) && app.ui.rendered(pane);
+				let stage = app.ui.rect(app.stage.root()).raw();
+				(shown.then(|| app.ui.rect(pane).raw().x), stage.x, stage.w)
+			};
+			let before = place(&mut app);
+
+			app.session.land_files_open(open);
+			app.render();
+			app.ui.update(1000.0);
+			let landed = place(&mut app);
+			assert_ne!(landed, before);
+			assert_eq!(landed.0.is_some(), open);
+			for now in [1100.0, 2000.0] {
+				app.ui.update(now);
+				assert_eq!(place(&mut app), landed, "open: {open}, at {now} ms");
+			}
+
+			toggle(&mut app);
+			app.ui.update(2000.0);
+			assert!(app.tree.slide.is_some(), "a toggle still slides");
 		}
 	}
 }
