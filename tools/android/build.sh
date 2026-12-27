@@ -168,27 +168,7 @@ if [[ $verifier_version != 0.2.0 ]]; then
 	echo "build.sh: update the pinned Android verifier artifacts for Cargo's version $verifier_version" >&2
 	exit 1
 fi
-deps=$out/deps
-mkdir -p "$deps"
-fetch() {
-	local url=$1 name=$2 expected=$3 file actual
-	file=$deps/$name
-	if [[ ! -f $file ]]; then
-		curl -fsSL --retry 3 -o "$work/$name" "$url"
-		actual=$(shasum -a 256 "$work/$name")
-		if [[ ${actual%% *} != "$expected" ]]; then
-			echo "build.sh: $name has SHA-256 ${actual%% *}, not $expected" >&2
-			exit 1
-		fi
-		mv "$work/$name" "$file"
-	else
-		actual=$(shasum -a 256 "$file")
-		if [[ ${actual%% *} != "$expected" ]]; then
-			echo "build.sh: cached $file has SHA-256 ${actual%% *}, not $expected" >&2
-			exit 1
-		fi
-	fi
-}
+source tools/android/deps.sh
 verifier=rustls-platform-verifier-$verifier_version.aar
 fetch "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/maven-archive/android-release-support/maven/org/rustls/rustls-platform-verifier/$verifier_version/$verifier" \
 	"$verifier" aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b
@@ -230,7 +210,6 @@ fetch "https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.10.21/$r8"
 # else, with no newer D8 than the one pinned above. Bump these together, from
 # the new POMs, and merge the AARs' manifests into AndroidManifest.xml's PUSH
 # blocks again.
-google=https://dl.google.com/dl/android/maven2
 central=https://repo.maven.apache.org/maven2
 # Repository, group, artifact, release, packaging, SHA-256.
 push_artifacts=(
@@ -321,11 +300,11 @@ mkdir -p "$work/gen"
 link=(--java "$work/gen" --custom-package so.stencil.platform)
 tools/android/file-media.sh "$work/gen"
 java_roots=(lib/platform/src/android/java "$work/gen")
-classpath=()
+classpath=$work/webkit.jar
 if [[ -n $push_strings ]]; then
 	link+=("${push_packages[@]}")
 	java_roots+=(lib/platform/src/android/java-push)
-	classpath=(-classpath "$(IFS=:; echo "${push_jars[*]}")")
+	classpath+=":$(IFS=:; echo "${push_jars[*]}")"
 fi
 "$tools/aapt2" link -o "$work/unsigned.apk" -I "$platform/android.jar" \
 	--manifest "$work/AndroidManifest.xml" -A "$work/assets" ${debuggable[@]+"${debuggable[@]}"} \
@@ -342,13 +321,13 @@ fi
 # reads in the locale's charset (US-ASCII without one).
 mkdir -p "$work/java"
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$platform/android.jar:$tools/core-lambda-stubs.jar" \
-	${classpath[@]+"${classpath[@]}"} -d "$work/java" \
+	-classpath "$classpath" -d "$work/java" \
 	$(find "${java_roots[@]}" -name '*.java')
 jar cf "$work/stencil-platform.jar" -C "$work/java" .
 
 mkdir -p "$work/apk/lib/$abi"
 java -cp "$deps/$r8" com.android.tools.r8.D8 --release --min-api "$ANDROID_API" --lib "$platform/android.jar" \
-	--output "$work/apk" "$work/stencil-platform.jar" "$work/verifier/classes.jar" "$deps/$kotlin" \
+	--output "$work/apk" "$work/stencil-platform.jar" "$work/webkit.jar" "$work/verifier/classes.jar" "$deps/$kotlin" \
 	${push_jars[@]+"${push_jars[@]}"}
 "$ANDROID_NDK_TOOLCHAIN/bin/llvm-strip" "$strip" \
 	-o "$work/apk/lib/$abi/libtern.so" "${CARGO_TARGET_DIR:-target}/$target/$profile/libtern.so"
