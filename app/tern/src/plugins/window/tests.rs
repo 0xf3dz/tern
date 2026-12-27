@@ -1302,7 +1302,7 @@ fn a_carly_watch_focus_wakes_delivery_without_window_plugins() {
 	let first = app.session.focus_id().expect("the first pane");
 	app.session.split(crate::layout::Axis::Row);
 	let second = app.session.focus_id().expect("the second pane");
-	let _ = poll(&mut app);
+	app.poll();
 	let check = format!(
 		r#"return function(ev, cx)
 			if ev.ev == "focus" and ev.pane == {} then
@@ -1343,9 +1343,8 @@ fn a_carly_watch_focus_wakes_delivery_without_window_plugins() {
 			.count()
 	};
 	app.session.focus(first);
-	if let Some(due) = poll(&mut app) {
-		app.wake_for_plugins(due);
-	}
+	let due = poll(&mut app).expect("a follow-up poll for the watch's focus");
+	app.wake_for_plugins(due);
 	assert!(
 		app.session.plugin.events.iter().any(|event| {
 			matches!(event, crate::plugins::Event::Focus { pane, .. } if *pane == second)
@@ -1376,7 +1375,7 @@ fn a_queued_event_drains_and_returns_to_idle_without_listeners() {
 		app.plugins.registry.live = live;
 		let first = app.session.focus_id().expect("the first pane");
 		app.session.split(crate::layout::Axis::Row);
-		let _ = poll(&mut app);
+		app.poll();
 		app.session.focus(first);
 		assert!(!app.session.plugin.events.is_empty(), "the focus is queued");
 		schedule_poll(&mut app);
