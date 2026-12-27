@@ -277,6 +277,17 @@ struct Waiting {
 	at:      Instant,
 }
 
+impl Waiting {
+	/// A surface's expiry wakes the sender for fallback without moving the
+	/// turn a later replacement inherits.
+	fn due(&self) -> Instant {
+		match self.message.what {
+			What::Notify { .. } => self.at,
+			What::Surface { .. } => self.at.min(self.message.expires),
+		}
+	}
+}
+
 /// The messages waiting, oldest first.
 #[derive(Default)]
 struct Queue(Vec<Waiting>);
@@ -295,7 +306,7 @@ impl Queue {
 		{
 			let older = self.0.remove(at);
 			waiting.attempt = waiting.attempt.max(older.attempt);
-			waiting.at = waiting.at.max(older.at).min(waiting.message.expires);
+			waiting.at = waiting.at.max(older.at);
 		}
 		self.0.push(waiting);
 	}
@@ -305,17 +316,20 @@ impl Queue {
 		self.0.retain(|w| w.message.grant != grant);
 	}
 
-	/// When the next try is due; `None` while nothing waits.
+	/// When the next try or surface expiry is due; `None` while nothing waits.
 	fn next(&self) -> Option<Instant> {
-		self.0.iter().map(|w| w.at).min()
+		self.0.iter().map(Waiting::due).min()
 	}
 
-	/// Takes the message whose try has been due at `now` for the longest.
+	/// Takes the message due at `now` for the longest.
 	fn take_due(&mut self, now: Instant) -> Option<Waiting> {
-		let at = (0..self.0.len())
-			.filter(|&at| self.0[at].at <= now)
-			.min_by_key(|&at| self.0[at].at)?;
-		Some(self.0.remove(at))
+		let (at, due) = self
+			.0
+			.iter()
+			.map(Waiting::due)
+			.enumerate()
+			.min_by_key(|&(_, due)| due)?;
+		(due <= now).then(|| self.0.remove(at))
 	}
 }
 
@@ -475,7 +489,7 @@ fn run(jobs: &Receiver<Job>, report: &(dyn Fn(Outcome) + Send + Sync)) {
 		if surface {
 			let due = pace.due(&waiting.message.grant, now);
 			if due > now && now < waiting.message.expires {
-				waiting.at = due.min(waiting.message.expires);
+				waiting.at = due;
 				queue.put(waiting);
 				continue;
 			}
@@ -731,6 +745,24 @@ mod tests {
 		let expires = message.expires;
 		queue.put(Waiting { message, attempt: 0, at: now });
 		assert_eq!(queue.next(), Some(expires));
+		assert_eq!(queue.take_due(expires).map(carried).as_deref(), Some("new"));
+	}
+
+	#[test]
+	fn a_turn_between_two_waits_does_not_shorten_the_gateways_retry_after() {
+		let now = Instant::now();
+		let retry = now + Duration::from_mins(20);
+		let mut queue = Queue::default();
+		let wait = |text| message("g", "g.pane-1", text);
+		queue.put(Waiting { message: wait("first"), attempt: 1, at: retry });
+		let mut turn = wait("");
+		turn.what = What::Notify { kind: Kind::Finished, sealed: String::from("finished") };
+		turn.expires = now + Kind::Finished.ttl();
+		let expires = turn.expires;
+		queue.put(Waiting { message: turn, attempt: 0, at: now });
+		queue.put(Waiting { message: wait("second"), attempt: 0, at: now });
+		assert_eq!(queue.take_due(expires).map(carried), None);
+		assert_eq!(queue.take_due(retry).map(carried).as_deref(), Some("second"));
 	}
 
 	#[test]
