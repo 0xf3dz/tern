@@ -1445,7 +1445,10 @@ fn a_remote_pages_localhost_loads_from_the_host_only_through_its_gate() {
 
 	use super::super::{origin::Origins, pages::Tunnels};
 
-	/// Reads `stream` through its response head's blank line.
+	const SWITCHING: &str =
+		"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+
+	/// Reads `stream` through a request or response head's blank line.
 	async fn head(stream: &mut TcpStream) -> String {
 		let mut read = Vec::new();
 		while !read.ends_with(b"\r\n\r\n") {
@@ -1463,7 +1466,7 @@ fn a_remote_pages_localhost_loads_from_the_host_only_through_its_gate() {
 		.build()
 		.expect("runtime");
 	runtime.block_on(async {
-		// The host's server: echoes what reaches it.
+		// The host's server confirms the upgrade, then echoes what reached it.
 		let echo = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
 			.await
 			.expect("bind");
@@ -1471,6 +1474,9 @@ fn a_remote_pages_localhost_loads_from_the_host_only_through_its_gate() {
 		tokio::spawn(async move {
 			while let Ok((mut socket, _)) = echo.accept().await {
 				tokio::spawn(async move {
+					let request = head(&mut socket).await;
+					socket.write_all(SWITCHING.as_bytes()).await.expect("upgrade");
+					socket.write_all(request.as_bytes()).await.expect("echo request");
 					let (mut from, mut to) = socket.split();
 					let _ = tokio::io::copy(&mut from, &mut to).await;
 				});
@@ -1574,11 +1580,12 @@ fn a_remote_pages_localhost_loads_from_the_host_only_through_its_gate() {
 			let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, local))
 				.await
 				.expect("connects");
-			let upgrade =
-				ask(local, "/socket", &format!("Upgrade: websocket\r\nCookie: {cookie}\r\n"));
+			let headers = "Connection: Upgrade\r\nUpgrade: websocket\r\n";
+			let upgrade = ask(local, "/socket", &format!("{headers}Cookie: {cookie}\r\n"));
 			socket.write_all(upgrade.as_bytes()).await.expect("asks");
+			assert_eq!(head(&mut socket).await, SWITCHING);
 			// The host's server hears the request without Tern's cookie.
-			let sent = ask(local, "/socket", "Upgrade: websocket\r\n");
+			let sent = ask(local, "/socket", headers);
 			let mut echoed = vec![0u8; sent.len()];
 			socket
 				.read_exact(&mut echoed)

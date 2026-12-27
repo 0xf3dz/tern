@@ -218,6 +218,7 @@ fn forwarded_requests_drop_the_gate_cookie_and_force_close() {
 	// bytes survive untouched.
 	let chunked = b"POST /upload HTTP/1.1\r\nHost: 127.0.0.1:9\r\nX-Opaque: \
 	                \xff\xfe\r\nTransfer-Encoding: gzip, chunked\r\nCookie: tern-7=s3cret\r\n\r\n";
+	assert!(carries(chunked, "tern-7", "s3cret"));
 	let parsed = forward_head(chunked, "tern-7").expect("valid");
 	assert_eq!(parsed.body, ForwardBody::Chunked);
 	assert_eq!(
@@ -297,8 +298,7 @@ fn response_heads_replace_keep_alive_with_close_except_informational_and_upgrade
 }
 
 /// A `localhost` address loads through the gate on the files server, never
-/// on its forwarded port, where a web view sends a page's next load on a
-/// connection already let through to the host; the gate sets the cookie
+/// on its forwarded port, which sends requests on to the host. The gate sets the cookie
 /// and sends the page on to its port (never to another site), and what the
 /// web view reports at either maps back to the host's address. A gate
 /// address with another secret, or of a port not forwarded, opens nothing.
@@ -468,6 +468,48 @@ async fn spawn_forwarded(
 	let (recv, send) = tokio::io::split(proxy_end);
 	let handle = tokio::spawn(forward_connection(proxy_tcp, send, recv, req, rest));
 	(client, host_end, handle)
+}
+
+/// A separator arriving in the same read as the excess byte does not
+/// change the limit on a response head or a chunk line.
+#[test]
+fn forwarded_head_limits_include_the_separator() {
+	runtime().block_on(async {
+		let mut buf = vec![b'x'; MAX_HEAD - 3];
+		let err = read_head_from(&mut &b"\r\n\r\n"[..], &mut buf)
+			.await
+			.expect_err("oversized response head");
+		assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+		let mut buf = vec![b'0'; MAX_HEAD - 1];
+		let err = read_crlf_line(&mut &b"\r\n"[..], &mut buf)
+			.await
+			.expect_err("oversized chunk line");
+		assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+	});
+}
+
+/// The host can reject an upload before it starts. The client ends its
+/// write half on seeing the rejection, but still reads the explanation.
+#[test]
+fn a_refused_upload_still_delivers_the_response_body() {
+	runtime().block_on(async {
+		let req = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nExpect: \
+		            100-continue\r\nCookie: tern-7=s3cret\r\n\r\n";
+		let (mut client, mut host, proxy) = spawn_forwarded(req.to_vec(), "tern-7").await;
+		let _ = read_head_timed(&mut host).await;
+		host
+			.write_all(b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 3\r\n\r\n")
+			.await
+			.expect("refused");
+		let (head, _) = timed("refusal", pages::read_head(&mut client)).await.expect("head");
+		assert!(head.starts_with(b"HTTP/1.1 413 "));
+		client.shutdown().await.expect("no upload");
+		let mut byte = [0];
+		assert_eq!(timed("end of upload", host.read(&mut byte)).await.expect("read"), 0);
+		host.write_all(b"big").await.expect("explanation");
+		assert_eq!(answer_timed(&mut client).await, "big");
+		timed("proxy", proxy).await.expect("proxy task").expect("ok");
+	});
 }
 
 #[test]

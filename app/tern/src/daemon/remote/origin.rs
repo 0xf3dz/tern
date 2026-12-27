@@ -18,16 +18,16 @@
 //!   `http://127.0.0.1:Q/x`, a listener of its own for each host port, whose
 //!   connections go over the link to the host's `localhost:N`
 //!   ([`super::tunnel`], as the host's access policy forwards and Settings ›
-//!   Hosts sends `localhost` there: `Settings::remote_localhost`), byte for
-//!   byte, so WebSocket traffic and streamed responses work. Only connections
+//!   Hosts sends `localhost` there: `Settings::remote_localhost`). Each
+//!   connection carries one request and its streamed response, or traffic
+//!   both ways after a confirmed upgrade (WebSocket). Only connections
 //!   from a page the app loaded get through: the address the web view loads
 //!   first passes the link's secret ([`GATE`]) to the files server, answered
 //!   with a cookie holding it and a redirect to the page on its port; a
 //!   connection there whose first request carries no cookie is refused, so
 //!   another program or user on this machine cannot reach the host's
-//!   `localhost` through it. The gate is never the port's own address: a web
-//!   view sends a page's next load on a connection the port let through before,
-//!   which goes to the host as it is.
+//!   `localhost` through it. Neither the gate address nor its cookie is
+//!   sent to the page's server.
 //!
 //! As the app comes back to the front, every one of these servers listens on
 //! its port again ([`Origin::relisten`]): iOS reclaims a suspended app's
@@ -717,17 +717,13 @@ fn content_type(path: &str) -> &'static str {
 /// `secret` in cookie `cookie`: only then does its connection go on to the
 /// host.
 fn carries(head: &[u8], cookie: &str, secret: &str) -> bool {
-	let Ok(head) = std::str::from_utf8(head) else {
-		return false;
-	};
-	head
-		.split("\r\n")
+	split_crlf_lines(head)
 		.skip(1)
 		.take_while(|line| !line.is_empty())
-		.filter_map(|line| line.split_once(':'))
-		.filter(|(name, _)| name.trim().eq_ignore_ascii_case("cookie"))
-		.flat_map(|(_, value)| value.split(';'))
-		.filter_map(|pair| pair.trim().split_once('='))
+		.filter_map(split_request_header)
+		.filter(|&(_, name, _)| name.eq_ignore_ascii_case(b"cookie"))
+		.flat_map(|(_, _, value)| value.split(|&b| b == b';'))
+		.filter_map(|pair| std::str::from_utf8(trim_ows(pair)).ok()?.split_once('='))
 		.any(|(name, value)| name == cookie && token_matches(value, secret))
 }
 
@@ -1384,19 +1380,27 @@ where
 	R: AsyncRead + Unpin,
 {
 	let (mut from_tcp, mut to_tcp) = client.into_split();
-	let (upgrade_tx, upgrade_rx) = oneshot::channel::<bool>();
+	let (upgrade_tx, mut upgrade_rx) = oneshot::channel::<bool>();
 	let mut upgrade_tx = Some(upgrade_tx);
 	let up = async {
 		let mut req_buf = rest;
 		send.write_all(&req.head).await?;
-		match req.body {
-			ForwardBody::Empty => {},
+		let upload = match req.body {
+			ForwardBody::Empty => Ok(()),
 			ForwardBody::Fixed(len) => {
-				forward_fixed(&mut from_tcp, &mut req_buf, &mut send, len).await?;
+				forward_fixed(&mut from_tcp, &mut req_buf, &mut send, len).await
 			},
-			ForwardBody::Chunked => {
-				forward_chunked(&mut from_tcp, &mut req_buf, &mut send).await?;
-			},
+			ForwardBody::Chunked => forward_chunked(&mut from_tcp, &mut req_buf, &mut send).await,
+		};
+		if let Err(error) = upload {
+			// The client may stop sending after an early final response (e.g.
+			// a 413 instead of 100 Continue). Still deliver the response body.
+			if error.kind() == io::ErrorKind::UnexpectedEof
+				&& matches!(upgrade_rx.try_recv(), Ok(false))
+			{
+				return send.shutdown().await;
+			}
+			return Err(error);
 		}
 		// Flush without closing the write half prematurely: Node.js servers with
 		// `allowHalfOpen: false` abort responses on early FIN, and pipelined
@@ -1502,14 +1506,15 @@ async fn read_head_from<R: AsyncRead + Unpin>(
 	let mut chunk = [0u8; 4 << 10];
 	loop {
 		let from = checked.saturating_sub(3);
-		if let Some(at) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+		let limit = buf.len().min(MAX_HEAD);
+		if let Some(at) = buf[from..limit].windows(4).position(|w| w == b"\r\n\r\n") {
 			let end = from + at + 4;
 			let rest = buf.split_off(end);
 			let head = std::mem::replace(buf, rest);
 			return Ok(Some(head));
 		}
 		checked = buf.len();
-		if buf.len() > MAX_HEAD {
+		if buf.len() >= MAX_HEAD {
 			return Err(io::Error::new(io::ErrorKind::InvalidData, "response head too large"));
 		}
 		let read = reader.read(&mut chunk).await?;
@@ -1573,14 +1578,15 @@ async fn read_crlf_line<R: AsyncRead + Unpin>(
 	let mut chunk = [0u8; 4 << 10];
 	loop {
 		let from = checked.saturating_sub(1);
-		if let Some(at) = buf[from..].windows(2).position(|w| w == b"\r\n") {
+		let limit = buf.len().min(MAX_HEAD);
+		if let Some(at) = buf[from..limit].windows(2).position(|w| w == b"\r\n") {
 			let end = from + at + 2;
 			let rest = buf.split_off(end);
 			let line = std::mem::replace(buf, rest);
 			return Ok(Some(line));
 		}
 		checked = buf.len();
-		if buf.len() > MAX_HEAD {
+		if buf.len() >= MAX_HEAD {
 			return Err(io::Error::new(io::ErrorKind::InvalidData, "chunk header too large"));
 		}
 		let read = recv.read(&mut chunk).await?;
