@@ -68,7 +68,7 @@ default) or this machine's. With Settings › Sessions › At launch › Reconne
 to remote hosts on, each window that reopens when Tern starts reconnects the
 hosts it had; one you disconnected in it stays saved. The first start after an
 update from a Tern that didn't keep each window's hosts reconnects every saved
-host in every window once.
+host once in each restored desktop window.
 
 ## Starting an unattended Mac at boot
 

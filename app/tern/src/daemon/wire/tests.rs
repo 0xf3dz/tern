@@ -83,6 +83,7 @@ fn every_message_round_trips_through_a_frame() {
 		window: window.to_owned(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let requests = vec![
 		hello(None, ClientKind::Window, ""),
@@ -94,6 +95,7 @@ fn every_message_round_trips_through_a_frame() {
 			window:   String::new(),
 			fresh:    true,
 			every:    false,
+			native:   true,
 		},
 		Request::Hello {
 			version:  VERSION,
@@ -102,6 +104,7 @@ fn every_message_round_trips_through_a_frame() {
 			window:   String::new(),
 			fresh:    false,
 			every:    true,
+			native:   false,
 		},
 		hello(Some(chain.clone()), ClientKind::Cli, ""),
 		hello(Some(chain.clone()), ClientKind::Cli, "3"),
@@ -190,6 +193,12 @@ fn every_message_round_trips_through_a_frame() {
 		Request::Viewed,
 		Request::Hosts(vec![String::from("me@desk"), String::from("root@[::1]:9000")]),
 		Request::Hosts(Vec::new()),
+		Request::SessionEnv(BTreeMap::from([
+			(String::from("DISPLAY"), String::from(":0")),
+			(String::from("WAYLAND_DISPLAY"), String::from("wayland-0")),
+			(String::from("XDG_SESSION_TYPE"), String::from("wayland")),
+		])),
+		Request::SessionEnv(BTreeMap::new()),
 		Request::Stop,
 		Request::Upgrade {
 			id:       4,
@@ -378,6 +387,7 @@ fn every_message_round_trips_through_a_frame() {
 			},
 		},
 		Request::PushRevoke { grant: String::from("EBESExQVFhcYGRobHB0eHw") },
+		Request::ActFor { identity: super::super::identity::Identity::local() },
 		Request::Presence { active: true },
 		Request::Presence { active: false },
 		Request::SharedHosts,
@@ -972,6 +982,7 @@ fn a_hello_written_by_hand_as_raw_protobuf_decodes() {
 			window:   String::new(),
 			fresh:    false,
 			every:    false,
+			native:   false,
 		})
 	);
 }
@@ -1273,6 +1284,7 @@ fn unknown_kinds_and_values_are_a_newer_peers_and_garbage_is_malformed() {
 			window:   String::new(),
 			fresh:    false,
 			every:    false,
+			native:   false,
 		})),
 	};
 	assert_eq!(Request::decode(newer.encode_to_vec().into()), Err(DecodeError::Unknown));

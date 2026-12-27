@@ -789,12 +789,34 @@ pub struct Offered {
 	pub name:    String,
 }
 
+/// Why a window asks to reconnect saved remote hosts once its local daemon
+/// settles.
+#[cfg(native)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RestoreIntent {
+	/// A launch's primary window (`attach_daemon` without predecessor keys).
+	#[default]
+	Launch,
+	/// An explicitly restored window (restart replacement or `Open::Restore`).
+	Restore,
+	/// An explicitly fresh desktop window (`Open::New`, Linux `Open::Launch`).
+	Fresh,
+	/// Quick Terminal (`Open::Quick`): local-only unless it had a saved remote
+	/// foreground session.
+	Quick,
+}
+
 /// Remote hosts to reconnect to at the next wake (a relaunch).
 #[cfg(native)]
 #[derive(Clone, Debug, Default)]
 pub(super) struct Restore {
+	/// Why this window asks to restore remote hosts.
+	pub intent: RestoreIntent,
 	/// The remote session the window showed last, to show again.
-	pub shown: Option<Shown>,
+	pub shown:  Option<Shown>,
+	/// Narrow restoration to one saved host address (e.g. a Quick Terminal
+	/// resuming its saved remote foreground).
+	pub only:   Option<String>,
 }
 
 /// How long a remote client waits before reconnect attempt `attempt`
@@ -1212,6 +1234,14 @@ impl Session {
 	/// screen block's display is shared by the daemon of its pane's host.
 	pub fn screen_client(&self, host: HostId) -> Option<&Client> {
 		self.host(host).and_then(|h| h.link.client())
+	}
+
+	/// Whether `host` answers now: it is this process, or connected and live.
+	pub fn reaches(&self, host: HostId) -> bool {
+		on_this_machine(host)
+			|| self
+				.host(host)
+				.is_some_and(|h| h.link.state == HostState::Connected)
 	}
 
 	/// Makes this machine's next fresh ids start at `next`, as a daemon
@@ -2457,6 +2487,18 @@ impl Session {
 		Some(host)
 	}
 
+	/// Whether `address` is in this launch's set of hosts to reconnect.
+	pub(super) fn restores_host(&self, restore: &Restore, address: &str) -> bool {
+		if let Some(only) = &restore.only {
+			return only == address;
+		}
+		self
+			.attached
+			.recalled
+			.as_ref()
+			.is_none_or(|hosts| hosts.iter().any(|host| host == address))
+	}
+
 	/// Reconnects to the saved hosts the window had (a relaunch;
 	/// [`Session::recall_hosts`]), every saved one where no daemon of this
 	/// machine keeps them: they attach in the background; the one the window
@@ -2465,10 +2507,7 @@ impl Session {
 		if self.ephemeral {
 			return;
 		}
-		let mut saved = remote::hosts();
-		if let Some(recalled) = &self.attached.recalled {
-			saved.retain(|h| recalled.contains(&h.spec.to_string()));
-		}
+		let saved = remote::hosts();
 		// iOS keeps no local structure naming the session shown: the host
 		// shown last shows its own saved one (else the first, when that host
 		// was forgotten since).
@@ -2484,7 +2523,9 @@ impl Session {
 		};
 		for (i, remote::SavedHost { spec, name }) in saved.into_iter().enumerate() {
 			let address = spec.to_string();
-			if self.hosts.iter().any(|h| h.address() == address) {
+			if !self.restores_host(&restore, &address)
+				|| self.hosts.iter().any(|h| h.address() == address)
+			{
 				continue;
 			}
 			let show = restore
@@ -2505,8 +2546,11 @@ impl Session {
 			};
 			self.connect_host(id, ConnectReason::Restore);
 		}
-		// Those no longer saved were forgotten since.
-		self.attached.recalled = Some(Vec::new());
+		if let Some(recalled) = &mut self.attached.recalled {
+			// Quick Terminal reconnects only its foreground host. Retain the
+			// others without dialing them; a full restore consumes the set.
+			recalled.retain(|address| restore.only.as_ref().is_some_and(|only| only != address));
+		}
 	}
 
 	/// Applies finished connection attempts; true when any finished.

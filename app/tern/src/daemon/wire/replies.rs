@@ -40,8 +40,8 @@ pub enum Reply {
 		/// there; `None` from a daemon before level 35.
 		room:     Option<Room>,
 		/// The remote hosts the last window of the window's key had
-		/// ([`Request::Hosts`]), told to the daemon's own user's windows
-		/// alone; `None` when none said, and from a daemon before
+		/// ([`Request::Hosts`]), given to native local windows only;
+		/// `None` when none said, and from a daemon before
 		/// [`WINDOW_HOSTS_LEVEL`].
 		hosts:    Option<Vec<String>>,
 	},

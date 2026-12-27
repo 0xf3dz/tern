@@ -1033,14 +1033,32 @@ impl Session {
 	/// programs wait for the welcome, not its first frame.
 	#[cfg(native)]
 	pub fn attach_daemon(&mut self) {
-		self.daemon.restore.get_or_insert_default();
+		let intent = if self.attached.restore {
+			hosts::RestoreIntent::Restore
+		} else {
+			hosts::RestoreIntent::Launch
+		};
+		self
+			.daemon
+			.restore
+			.get_or_insert(hosts::Restore { intent, shown: None, only: None });
 		self.connect_daemon(DialMode::Launch);
 	}
 
 	/// A secondary window opens only once its worker has joined the daemon.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	pub(crate) fn join_daemon(&mut self, client: Client, welcome: Welcome) {
-		self.daemon.restore.get_or_insert_default();
+	pub(crate) fn join_daemon(
+		&mut self,
+		client: Client,
+		welcome: Welcome,
+		intent: hosts::RestoreIntent,
+	) {
+		if intent != hosts::RestoreIntent::Fresh {
+			self
+				.daemon
+				.restore
+				.get_or_insert(hosts::Restore { intent, shown: None, only: None });
+		}
 		self.attach(client, welcome);
 	}
 
@@ -1525,14 +1543,16 @@ impl Session {
 		} else {
 			welcome.window.clone()
 		};
+		#[cfg(native)]
+		let asked_key = if host == LOCAL {
+			self.window_key.clone()
+		} else {
+			String::new()
+		};
 		if host == LOCAL
 			&& let Some(key) = welcome.window
 		{
 			self.window_key = key;
-		}
-		#[cfg(native)]
-		if host == LOCAL {
-			self.recall_hosts(welcome.hosts);
 		}
 		let reattach = rejoin || self.host(host).is_some_and(|h| h.link.attached());
 		let Some(h) = self.host_mut(host) else {
@@ -1608,6 +1628,10 @@ impl Session {
 		// Only a native window reconnects the remote hosts it showed,
 		// one whose sessions were all on a remote host (it kept none
 		// here) included.
+		#[cfg(desktop)]
+		let has_workspace = saved
+			.as_ref()
+			.is_some_and(|s| !s.spaces.is_empty() || s.shown.is_some());
 		#[cfg(native)]
 		let shown_remote = if host == LOCAL
 			&& !rejoin
@@ -1621,6 +1645,37 @@ impl Session {
 		} else {
 			None
 		};
+		// Fresh desktop windows, first-use/local-only Quick Terminals, and
+		// primary launches given a freshly minted numbered key start
+		// local-only instead of reconnecting every saved remote host.
+		#[cfg(desktop)]
+		if host == LOCAL && !rejoin {
+			let keep = match self.daemon.restore.as_mut() {
+				None => false,
+				Some(restore) => match restore.intent {
+					hosts::RestoreIntent::Fresh => false,
+					hosts::RestoreIntent::Restore => true,
+					hosts::RestoreIntent::Launch => {
+						has_workspace || !asked_key.is_empty() || self.window_key.is_empty()
+					},
+					hosts::RestoreIntent::Quick => {
+						if let Some(shown) = &restore.shown {
+							restore.only = Some(shown.host.clone());
+							true
+						} else {
+							false
+						}
+					},
+				},
+			};
+			if !keep {
+				self.daemon.restore = None;
+			}
+		}
+		#[cfg(native)]
+		if host == LOCAL {
+			self.recall_hosts(welcome.hosts);
+		}
 		let saved = saved.filter(|s| !s.spaces.is_empty());
 		let rebased = edits.is_some() && saved.is_some();
 		let saved = match (saved, edits) {
@@ -1675,12 +1730,19 @@ impl Session {
 			// here while that host reconnects.
 			#[cfg(native)]
 			let waits = host == LOCAL && {
-				let reconnects = !self.ephemeral && self.settings.reconnect_hosts;
-				self.wait_for_remote(shown_remote, |address| {
-					reconnects
-						&& crate::daemon::remote::hosts()
-							.iter()
-							.any(|saved| saved.spec.to_string() == address)
+				let wait = shown_remote.filter(|address| {
+					!self.ephemeral
+						&& self.settings.reconnect_hosts
+						&& self
+							.daemon
+							.restore
+							.as_ref()
+							.is_some_and(|restore| self.restores_host(restore, address))
+				});
+				self.wait_for_remote(wait, |address| {
+					crate::daemon::remote::hosts()
+						.iter()
+						.any(|saved| saved.spec.to_string() == address)
 				})
 			};
 			#[cfg(not(native))]
@@ -1694,10 +1756,9 @@ impl Session {
 
 	/// Takes `kept`, the remote hosts this machine's daemon kept for the
 	/// window's key, as the ones to reconnect ([`Session::restore_hosts`]),
-	/// by the keys they go by now. A key no window said its hosts for (a
-	/// window from before Tern kept them, or a new one) has every saved
-	/// host, once: from then on it keeps its own. A daemon that came back
-	/// changes nothing of what the window has.
+	/// by the keys they go by now. A restored window without a record starts
+	/// with every saved host. A fresh window starts with none; an unrecorded
+	/// Quick Terminal starts with at most its last foreground host.
 	#[cfg(native)]
 	fn recall_hosts(&mut self, kept: Option<Vec<String>>) {
 		if self.ephemeral {
@@ -1706,6 +1767,12 @@ impl Session {
 		if self.attached.recalled.is_none() {
 			let recalled = kept.clone().map_or_else(
 				|| {
+					let Some(restore) = &self.daemon.restore else {
+						return Vec::new();
+					};
+					if let Some(only) = &restore.only {
+						return vec![only.clone()];
+					}
 					crate::daemon::remote::hosts()
 						.iter()
 						.map(|h| h.spec.to_string())
@@ -2903,7 +2970,7 @@ impl Session {
 						|| p.restarting
 						|| p.hibernated
 						|| p.waking
-						|| (p.term.is_none() && p.body.is_program() && p.exited.is_none()))
+						|| (p.term.is_none() && p.body.is_program()))
 					&& daemon.screen_ready(native(p.id))
 			})
 			.map(|(i, p)| (place(p.id), i))
@@ -3065,8 +3132,11 @@ impl Session {
 						h.ids.sync.answered(id, swapped, revision);
 					}
 				},
-				Update::Failed { pane, error, terminal: _, restart_id } => {
+				Update::Failed { pane, error, terminal, restart_id } => {
 					tracing::warn!(host, id = pane, error = %error, "daemon could not start pane");
+					if terminal && let Some(run) = daemon.run() {
+						self.exits.forget(run, pane);
+					}
 					let mut what = "shell";
 					if let Some(p) = self.pane_mut(tag(pane)) {
 						// A plugin is keyed by pane id; launching its replacement
@@ -4486,7 +4556,7 @@ impl stencil_term::Link for Asleep {
 /// request id matches.
 fn install_taken_terminal(
 	pane: &mut Pane,
-	taken: crate::daemon::client::TakenTerminal,
+	mut taken: crate::daemon::client::TakenTerminal,
 	daemon: &Client,
 	histories: Option<&mut VecDeque<(u64, u64, Bytes)>>,
 ) {
@@ -4498,6 +4568,11 @@ fn install_taken_terminal(
 		pane.wake_error = None;
 	}
 	pane.instance = taken.instance;
+	if taken.term.exit_status().is_none() {
+		// Restarted elsewhere: it runs.
+		pane.exited = None;
+		pane.ended = None;
+	}
 	if let Some(histories) = histories {
 		histories.retain(|(id, inst, _)| *id != pane.id || *inst == taken.instance);
 	}
@@ -4684,4 +4759,4 @@ fn redial_with(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
