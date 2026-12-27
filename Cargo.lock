@@ -8264,6 +8264,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "flume",
+ "gix",
  "jiff",
  "parking_lot",
  "regex",
@@ -9930,6 +9931,7 @@ dependencies = [
  "tern-ask",
  "tern-carly",
  "tern-clawdi",
+ "tern-demo",
  "tern-docs",
  "tern-icons",
  "tern-lens",
@@ -10070,6 +10072,37 @@ dependencies = [
  "stencil-i18n",
  "stencil-os",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tern-demo"
+version = "0.1.0"
+dependencies = [
+ "flume",
+ "hashbrown 0.17.1",
+ "indexmap 2.14.2",
+ "jiff",
+ "num-bigint 0.5.1",
+ "num-traits",
+ "parking_lot",
+ "png",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "stencil-diff",
+ "stencil-encoding",
+ "stencil-filetype",
+ "stencil-git",
+ "stencil-hash",
+ "stencil-os",
+ "stencil-term",
+ "stencil-textbuf",
+ "stencil-thread",
+ "stencil-time",
+ "tempfile",
+ "tern-sdk",
+ "tracing",
+ "xutf",
 ]
 
 [[package]]

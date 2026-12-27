@@ -25,6 +25,9 @@ license = "MIT"
 # side that lacks features the other side enables. Drop one once its crate
 # leaves that other side, or it compiles a copy nothing else needs.
 [workspace.dependencies]
+# tern-demo: its Python's integers (versions already in Cargo.lock through parquet).
+num-bigint = "0.5.1"
+num-traits = "0.2.19"
 # Workspace crates.
 stencil-acp = { path = "lib/acp" }
 stencil-archive = { path = "lib/archive" }
@@ -122,6 +125,7 @@ tern-ask = { path = "app/tern-ask" }
 tern-carly = { path = "app/tern-carly" }
 tern-clawdi = { path = "app/tern-clawdi" }
 tern-docs = { path = "app/tern-docs" }
+tern-demo = { path = "app/tern-demo" }
 tern-lens = { path = "app/tern-lens" }
 tern-plugins = { path = "app/tern-plugins" }
 tern-prompt = { path = "app/tern-prompt" }

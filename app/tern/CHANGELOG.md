@@ -24,6 +24,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- **Try a demo**: open a demo computer inside the app, without a computer or network, and take a guided tour of its terminals, scripted agent, Git, files and more
 - Pull a hidden picture-in-picture block inward from either screen edge and release to bring it back, or tap its edge tab as before
 
 #### Plugins
