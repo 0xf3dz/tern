@@ -149,6 +149,9 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Local and remote Git operations no longer interpret branch names or revisions as command options, and Git Undo rejects malformed ref records
+### Fixed
+
+- Edit Cell reports an error for deeply nested XML instead of crashing Tern
 
 ## 1.0.4
 
