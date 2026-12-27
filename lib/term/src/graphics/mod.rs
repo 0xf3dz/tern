@@ -1532,7 +1532,10 @@ impl Graphics {
 		let cmd = if continuation {
 			let mut start = self.loading.start_command.clone();
 			start.more = cmd.more;
-			start.quiet = cmd.quiet;
+			// Even an error for a removed image inherits the upload's suppression level.
+			if cmd.quiet != 0 {
+				start.quiet = cmd.quiet;
+			}
 			command = start;
 			&command
 		} else {
@@ -1584,20 +1587,10 @@ impl Graphics {
 			frame_number = extra_frames + 2;
 		}
 		let is_new_frame = frame_number == extra_frames + 2;
-		// A continuation answers with the suppression level of the command that
-		// started the upload, unless the chunk asks for its own.
-		let quiet = if continuation && cmd.quiet == 0 {
-			self.loading.start_command.quiet
-		} else {
-			cmd.quiet
-		};
 		let header = ReplyHeader {
-			id: cmd.id,
-			image_number: cmd.image_number,
-			placement_id: cmd.placement_id,
 			num_lines: frame_number,
 			action: Some(Action::Frame),
-			quiet,
+			..ReplyHeader::from_command(cmd)
 		};
 		let format = if cmd.format == 0 {
 			FORMAT_RGBA
@@ -3884,6 +3877,19 @@ mod tests {
 		game.clear(true);
 		assert!(game.visible_placements().is_empty());
 		assert_eq!(game.image_count(), 0);
+	}
+
+	#[test]
+	fn cleared_frame_chunks_inherit_quiet_unless_overridden() {
+		let mut game = Graphics::new();
+		let ctx = ctx();
+		send(&mut game, &ctx, "a=t,i=2,s=1,v=1", &rgba(1, 1));
+		send(&mut game, &ctx, "a=f,i=2,s=1,v=1,m=1,q=2", &[]);
+		game.clear(false);
+
+		assert!(send(&mut game, &ctx, "m=1", &[1, 2]).reply.is_none());
+		let last = send(&mut game, &ctx, "m=0,q=1", &[3, 4]);
+		assert!(reply(&last).starts_with("\u{1b}_Gi=2,r=2;ENOENT:"));
 	}
 
 	#[test]
