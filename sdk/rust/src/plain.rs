@@ -387,7 +387,9 @@ fn strip(text: &str) -> String {
 				},
 				Some(']' | '_' | 'P' | 'X' | '^') => {
 					while let Some(c) = chars.next() {
-						if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+						if matches!(c, '\x07' | '\u{9c}')
+							|| (c == '\x1b' && chars.next_if_eq(&'\\').is_some())
+						{
 							break;
 						}
 					}
@@ -1625,6 +1627,7 @@ mod tests {
 		// A title (OSC), DCS, SOS, PM and APC.
 		let text = "a\x1b]0;title\x07b\x1bPdcs\x1b\\c\x1bXsos\x1b\\d\x1b^pm\x1b\\e\x1b_apc\x1b\\f";
 		assert_eq!(plain(ui::ansi(text), 40), "abcdef\n");
+		assert_eq!(plain(ui::ansi("a\x1bXhidden\u{9c}界"), 40), "a界\n");
 	}
 
 	#[test]
