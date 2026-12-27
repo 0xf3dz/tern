@@ -297,7 +297,7 @@ impl Files {
 				return Ok(Settle::Until { done: live_known, then: SETTLED_MS });
 			},
 			Self::Width(px) => {
-				files::change_layout(app, |layout| layout.width = *px);
+				app.change_chrome(|c| c.files.width = *px);
 			},
 			Self::Reveal(rel) => {
 				files::set_open(app, true);

@@ -452,7 +452,7 @@ fn general(app: &Tern) -> Vec<MenuItem> {
 	let view = vec![
 		MenuItem::submenu(
 			stencil_i18n::tr!("files_carly.files_menu.sort_by"),
-			sort_rows(app.session.files_layout()),
+			sort_rows(app.session.window_chrome().files),
 		)
 		.lead(Icon::ListOrdered),
 		row(
@@ -522,10 +522,10 @@ fn general(app: &Tern) -> Vec<MenuItem> {
 fn sort_rows(shown: FilesLayout) -> Vec<MenuItem> {
 	let key = |label: std::borrow::Cow<'static, str>, icon: Icon, sort: FilesSort| {
 		row(&label, icon, "", move |app| {
-			super::change_layout(app, |layout| {
-				if layout.sort != sort {
-					layout.sort = sort;
-					layout.descending = matches!(sort, FilesSort::Modified | FilesSort::Created);
+			app.change_chrome(|c| {
+				if c.files.sort != sort {
+					c.files.sort = sort;
+					c.files.descending = matches!(sort, FilesSort::Modified | FilesSort::Created);
 				}
 			});
 			app.render();
@@ -535,7 +535,7 @@ fn sort_rows(shown: FilesLayout) -> Vec<MenuItem> {
 	let manual = shown.sort == FilesSort::Manual;
 	let direction = |label: std::borrow::Cow<'static, str>, icon: Icon, descending: bool| {
 		row(&label, icon, "", move |app| {
-			super::change_layout(app, |layout| layout.descending = descending);
+			app.change_chrome(|c| c.files.descending = descending);
 			app.render();
 		})
 		.checked(!manual && shown.descending == descending)

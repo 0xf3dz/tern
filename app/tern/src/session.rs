@@ -74,9 +74,8 @@ use crate::{
 	plugins::TurnEnd,
 	profile, program,
 	settings::{
-		AgentPlacement, BlockKind, CrossSessionClick, DEFAULT_FONT, FilesLayout, Headings, Layout,
-		MarkdownColors, PaneHeaders, Permission, Settings, SplitDir, TabDir, TabOrientation,
-		ThemePref,
+		AgentPlacement, BlockKind, CrossSessionClick, DEFAULT_FONT, Headings, Layout, MarkdownColors,
+		PaneHeaders, Permission, Settings, SplitDir, TabDir, TabOrientation, ThemePref, WindowChrome,
 	},
 	view::services::{Capability, CapabilityBus},
 };
@@ -160,9 +159,9 @@ pub struct Session {
 	/// Last measured tab area in logical pixels, for automatic placement;
 	/// square until the view first lays out.
 	pub(crate) stage_size: stencil_math::Size,
-	/// How the window lays out its Files pane ([`Self::files_layout`]).
-	files_layout:          FilesLayout,
-	/// That came with the window's opening, for the view to show at once
+	/// Chrome kept by this window, independently of new-window defaults.
+	window_chrome:         WindowChrome,
+	/// The restored Files layout should appear without a slide
 	/// ([`Self::take_files_landing`]).
 	files_landing:         bool,
 	/// Preferences.
@@ -713,7 +712,7 @@ impl Session {
 			},
 			panes: Vec::new(),
 			stage_size: stencil_math::Size::new(1.0, 1.0),
-			files_layout: settings.file_tree.layout(),
+			window_chrome: settings.window_chrome(),
 			files_landing: false,
 			settings,
 			themes,
@@ -4402,43 +4401,51 @@ impl Session {
 		self.save_settings();
 	}
 
-	/// How the window lays out its Files pane: its own choice, which its saved
-	/// structure keeps. A window without one starts as
-	/// [`FileTreeSettings::layout`](crate::settings::FileTreeSettings::layout)
-	/// says.
-	pub const fn files_layout(&self) -> FilesLayout {
-		self.files_layout
+	/// Returns this window's chrome, which its saved structure keeps.
+	pub const fn window_chrome(&self) -> &WindowChrome {
+		&self.window_chrome
 	}
 
-	/// Lays out this window's Files pane, leaving the other windows' alone.
-	pub fn set_files_layout(&mut self, layout: FilesLayout) {
-		if self.files_layout != layout {
-			self.files_layout = layout;
+	/// Changes this window's chrome, leaving the other windows' alone.
+	pub fn set_window_chrome(&mut self, mut chrome: WindowChrome) {
+		chrome.clamp();
+		if self.window_chrome != chrome {
+			self.window_chrome = chrome;
 			self.files_landing = false;
 			self.touch();
 		}
 	}
 
-	/// [`Self::set_files_layout`] as part of the window's opening (its saved
-	/// structure came, maybe after the first frame): nobody toggled the pane,
-	/// so it doesn't slide.
-	pub fn land_files_layout(&mut self, layout: FilesLayout) {
-		if self.files_layout != layout {
-			self.set_files_layout(layout);
-			self.files_landing = true;
+	/// Restores this window's chrome without sliding the Files pane.
+	pub fn land_window_chrome(&mut self, mut chrome: WindowChrome) {
+		chrome.clamp();
+		if self.window_chrome != chrome {
+			if self.window_chrome.files != chrome.files {
+				self.files_landing = true;
+			}
+			if let Some(tab) = chrome.files_tab {
+				self.files.tab = tab;
+			}
+			self.window_chrome = chrome;
+			self.touch();
 		}
 	}
 
-	/// Whether [`Self::land_files_layout`] changed the pane since the view
-	/// last asked.
+	/// Whether [`Self::land_window_chrome`] changed the Files layout since the
+	/// view last asked.
 	pub const fn take_files_landing(&mut self) -> bool {
 		std::mem::replace(&mut self.files_landing, false)
 	}
 
-	/// Puts the widget bar away, or shows it again, and saves it.
-	pub fn set_widgets_hidden(&mut self, hidden: bool) {
-		self.settings.widgets_hidden = hidden;
-		self.save_settings();
+	/// Applies only explicitly changed chrome preferences to this window.
+	pub fn apply_settings_chrome(&mut self, old: &WindowChrome, new: &WindowChrome) {
+		if old == new {
+			return;
+		}
+		let mut chrome = self.window_chrome.clone();
+		if chrome.apply_diff(old, new) {
+			self.set_window_chrome(chrome);
+		}
 	}
 
 	/// Puts `widgets` in the widget bar, in order, and saves it.
@@ -4527,7 +4534,10 @@ impl Session {
 	/// pipeline.
 	pub fn apply_settings(&mut self, mut settings: Settings) {
 		settings.clamp();
+		let old_chrome = self.settings.window_chrome();
+		let new_chrome = settings.window_chrome();
 		self.settings = settings;
+		self.apply_settings_chrome(&old_chrome, &new_chrome);
 		self.save_settings();
 		let stencil_term::SurfaceEnv { dark, reduce_motion, .. } = self.looks.surfaces;
 		self.set_surface_view(dark, reduce_motion);

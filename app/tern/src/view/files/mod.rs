@@ -93,7 +93,7 @@ use super::{
 use crate::{
 	filetree::{self, Effect, FilesTab, RootKey},
 	session::{file::FileRef, hosts},
-	settings::{DEFAULT_TREE_WIDTH, FilesLayout, MAX_TREE_WIDTH, MIN_TREE_WIDTH},
+	settings::{DEFAULT_TREE_WIDTH, MAX_TREE_WIDTH, MIN_TREE_WIDTH},
 };
 
 pub(in crate::view) const FILES: Sheet = sheet!("../../../styles/files.css", effects);
@@ -576,7 +576,7 @@ pub fn has_focus(app: &Tern) -> bool {
 /// Whether the pane is on in this window (what the toggles show); it shows
 /// unless [`unreadable`].
 pub const fn is_open(app: &Tern) -> bool {
-	app.session.files_layout().open
+	app.session.window_chrome().files.open
 }
 
 /// Whether the Files tab follows a folder it can't show
@@ -715,6 +715,11 @@ fn on_tree_action(app: &mut Tern, action: &TreeAction) -> bool {
 
 /// Mounts the pane beside the stage (first show only).
 fn mount(app: &mut Tern) {
+	if let Some(tab) = app.session.window_chrome().files_tab {
+		app.session.files.tab = tab;
+	} else {
+		filetree::restore_tab(&mut app.session);
+	}
 	let stage = app.stage.root();
 	let stride = rows::stride(app);
 	let props = pane_props(app, in_repo(app));
@@ -742,7 +747,6 @@ fn mount(app: &mut Tern) {
 	switch::attach(app);
 	input::attach(app);
 	drag::attach(app);
-	filetree::restore_tab(&mut app.session);
 	// The git tabs' bodies, filled at once (the git views synced before
 	// the pane mounted in this render).
 	super::git::changes::mount(app);
@@ -802,25 +806,9 @@ pub fn toggle(app: &mut Tern) {
 	app.render();
 }
 
-/// Shows or hides this window's pane ([`change_layout`]).
+/// Shows or hides this window's pane.
 pub fn set_open(app: &mut Tern, open: bool) {
-	change_layout(app, |layout| layout.open = open);
-}
-
-/// Changes how this window lays out its pane; the next new window starts the
-/// same (the quick terminal's choice stays its own).
-pub fn change_layout(app: &mut Tern, change: impl FnOnce(&mut FilesLayout)) {
-	let was = app.session.files_layout();
-	let mut layout = was;
-	change(&mut layout);
-	if layout == was {
-		return;
-	}
-	app.session.set_files_layout(layout);
-	if !app.is_quick() {
-		app.session.settings.file_tree.set_layout(layout);
-		app.session.save_settings();
-	}
+	app.change_chrome(|c| c.files.open = open);
 }
 
 /// ⇧⌘E: hidden → show and focus; shown, unfocused → focus; focused →
@@ -1340,13 +1328,13 @@ fn clamp_width(app: &Tern, width: u16) -> u16 {
 pub fn width(app: &Tern) -> u16 {
 	app.tree
 		.grip
-		.map_or(app.session.files_layout().width, |grip| grip.width)
+		.map_or(app.session.window_chrome().files.width, |grip| grip.width)
 }
 
 /// Keeps a new width.
 fn set_width(app: &mut Tern, width: u16) {
 	let width = clamp_width(app, width);
-	change_layout(app, |layout| layout.width = width);
+	app.change_chrome(|c| c.files.width = width);
 	app.render();
 }
 
@@ -1364,7 +1352,7 @@ struct Grip {
 /// Starts dragging the pane's edge.
 fn grip_down(app: &mut Tern, current: NodeId, x: f32) {
 	app.ui.add_class(current, "dragging");
-	let from = app.session.files_layout().width;
+	let from = app.session.window_chrome().files.width;
 	app.tree.grip = Some(Grip { x, from, width: from });
 }
 
@@ -1397,7 +1385,7 @@ fn grip_up(app: &mut Tern, current: NodeId) {
 		toggle(app);
 		return;
 	}
-	change_layout(app, |layout| layout.width = grip.width);
+	app.change_chrome(|c| c.files.width = grip.width);
 	app.render();
 }
 
@@ -1977,7 +1965,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		session::Session,
-		settings::{FilesSort, Settings},
+		settings::{FilesLayout, FilesSort, Settings},
 	};
 
 	#[test]
@@ -1992,9 +1980,14 @@ mod tests {
 		};
 		let (mut a, mut b) = (window(Settings::default()), window(Settings::default()));
 
+		filetree::set_tab(&mut a.session, FilesTab::Refs);
 		toggled(&mut a, &mut b);
 		assert_eq!((is_open(&a), is_open(&b)), (true, false));
-		assert!(is_open(&window(a.session.settings.clone())), "a new window starts the same");
+		assert_eq!(a.session.window_chrome().files_tab, Some(FilesTab::Refs));
+		assert_eq!(b.session.window_chrome().files_tab, None);
+		let fresh = window(a.session.settings.clone());
+		assert!(is_open(&fresh), "a new window starts open");
+		assert_eq!(fresh.session.window_chrome().files_tab, None);
 
 		toggled(&mut b, &mut a);
 		toggled(&mut a, &mut b);
@@ -2021,30 +2014,38 @@ mod tests {
 		};
 		let pane_width = |app: &mut Tern| app.ui.rect(app.tree.root).raw().w;
 		let (mut a, mut b) = (window(), window());
-		let (kept, sorted) = (b.session.files_layout(), filetree::view_of(&b.session));
+		let (kept, sorted) = (b.session.window_chrome().files, filetree::view_of(&b.session));
 		let shown = pane_width(&mut b);
 
 		drag(&mut a, 60.0);
-		change_layout(&mut a, |layout| {
-			(layout.sort, layout.descending) = (FilesSort::Modified, true);
+		a.change_chrome(|c| {
+			(c.files.sort, c.files.descending) = (FilesSort::Modified, true);
 		});
 		crate::settings::publish(&a.session.settings);
 		assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
 		b.render();
 		b.ui.update(0.0);
-		assert_eq!(a.session.files_layout(), FilesLayout {
+		assert_eq!(a.session.window_chrome().files, FilesLayout {
 			width: kept.width + 60,
 			sort: FilesSort::Modified,
 			descending: true,
 			..kept
 		});
 		assert_eq!((pane_width(&mut a), pane_width(&mut b)), (shown + 60.0, shown));
-		assert_eq!((b.session.files_layout(), filetree::view_of(&b.session)), (kept, sorted));
+		assert_eq!((b.session.window_chrome().files, filetree::view_of(&b.session)), (kept, sorted));
+
+		toggle(&mut b);
+		let fresh = Tern::new(Session::new(b.session.settings.clone(), std::env::temp_dir(), true));
+		assert!(!is_open(&fresh));
+		assert_eq!(fresh.session.window_chrome().files, FilesLayout {
+			open: false,
+			..a.session.window_chrome().files
+		});
 
 		// Dragged shut, it comes back as wide as it was.
 		drag(&mut a, -500.0);
 		assert!(!is_open(&a));
-		assert_eq!(a.session.files_layout().width, kept.width + 60);
+		assert_eq!(a.session.window_chrome().files.width, kept.width + 60);
 	}
 
 	#[test]
@@ -2095,10 +2096,13 @@ mod tests {
 			};
 			let before = place(&mut app);
 
-			app.session
-				.land_files_layout(FilesLayout { open, ..app.session.files_layout() });
+			let mut chrome = app.session.window_chrome().clone();
+			chrome.files.open = open;
+			chrome.files_tab = Some(FilesTab::Refs);
+			app.session.land_window_chrome(chrome);
 			app.render();
 			app.ui.update(1000.0);
+			assert_eq!(app.session.files.tab, FilesTab::Refs);
 			let landed = place(&mut app);
 			assert_ne!(landed, before);
 			assert_eq!(landed.0.is_some(), open);

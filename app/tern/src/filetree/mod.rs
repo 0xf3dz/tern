@@ -489,7 +489,7 @@ impl Files {
 		Opts {
 			hidden:         settings.hidden,
 			search_ignored: settings.search_ignored,
-			metadata:       session.files_layout().sort.by().needs_meta(),
+			metadata:       session.window_chrome().files.sort.by().needs_meta(),
 		}
 	}
 }
@@ -498,7 +498,7 @@ impl Files {
 /// layout says.
 pub const fn view_of(session: &Session) -> View {
 	let settings = &session.settings.file_tree;
-	let layout = session.files_layout();
+	let layout = &session.window_chrome().files;
 	View {
 		hidden:     settings.hidden,
 		ignored:    settings.ignored,
@@ -838,6 +838,9 @@ pub fn restore_tab(session: &mut Session) {
 pub fn set_tab(session: &mut Session, tab: FilesTab) {
 	session.files.tab = tab;
 	session.files.store.set_tab(tab);
+	let mut chrome = session.window_chrome().clone();
+	chrome.files_tab = Some(tab);
+	session.set_window_chrome(chrome);
 }
 
 /// Pins (or unpins with `None`) the active tab's root. Without a tab there is
