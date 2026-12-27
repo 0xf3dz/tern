@@ -71,6 +71,7 @@ versions (`src/changelog.rs`).
 - Opening an oversized Speedscope profile could use gigabytes of memory before Tern turned it down
 - Emails with a stray slash inside a link or image tag never finished opening
 - A program in the terminal offering a drag with a malformed preview picture could crash Tern by running it out of memory
+- In the web client, screen readers could still find a sheet page's buttons after you went back from it
 
 #### Browser blocks
 
