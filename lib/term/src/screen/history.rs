@@ -14,6 +14,8 @@
 //! reach them.
 
 use stencil_color::Rgb8;
+#[cfg(native)]
+use stencil_thread::Wake;
 
 use super::{
 	Screen,
@@ -105,9 +107,19 @@ impl Screen {
 	}
 
 	/// Collects any finished background scrollback pack jobs without blocking,
-	/// freeing uncollected `Done` buffers once streaming pauses.
-	pub(crate) fn poll_history(&mut self) {
-		self.scroll.history.poll_ready();
+	/// freeing uncollected `Done` buffers once streaming pauses. Jobs still
+	/// running wake `wake` when they are over, to be collected by another call.
+	pub(crate) fn poll_history(&mut self, #[cfg(native)] wake: &Wake) {
+		self.scroll.history.poll_ready(
+			#[cfg(native)]
+			wake,
+		);
+	}
+
+	/// Whether the scrollback has nothing left for [`Screen::poll_history`].
+	#[cfg(all(test, unix))]
+	pub(crate) fn history_collected(&self) -> bool {
+		self.scroll.history.is_collected()
 	}
 
 	/// Waits on the scrollback packers, including evicted pages, and collects

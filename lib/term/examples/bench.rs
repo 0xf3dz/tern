@@ -16,7 +16,7 @@
 
 use std::{
 	fs::File,
-	io::{self, Read},
+	io::{self, Read, Write as _},
 	process::ExitCode,
 	str::FromStr,
 };
@@ -32,7 +32,8 @@ fn main() -> ExitCode {
 	match run() {
 		Ok(()) => ExitCode::SUCCESS,
 		Err(message) => {
-			eprintln!("bench: {message}");
+			// With stderr gone too, the exit code alone reports the failure.
+			let _ = writeln!(io::stderr().lock(), "bench: {message}");
 			ExitCode::from(2)
 		},
 	}
@@ -73,7 +74,7 @@ fn run() -> Result<(), String> {
 			stream.settle();
 			if stats {
 				let m = stream.mem_stats();
-				eprintln!("STATS {m:?}");
+				writeln!(io::stderr().lock(), "STATS {m:?}").map_err(|err| format!("stderr: {err}"))?;
 			}
 			read
 		},

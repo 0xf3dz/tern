@@ -21,12 +21,15 @@
 //! [`Line::into_buffer`] with their dirty span recorded so
 //! [`Line::from_buffer`] can blank them lazily via [`Line::stale`] instead of
 //! zeroing every cell eagerly across cores before the screen overwrites them.
+//! A terminal about to go quiet asks to be woken when its last job is over
+//! ([`Packed::wake_when_done`]): no further seal would collect that answer.
 
 use std::{cell::OnceCell, sync::Arc};
 #[cfg(native)]
 use std::{
 	cell::RefCell,
 	collections::VecDeque,
+	fmt,
 	panic::{self, AssertUnwindSafe},
 	sync::{
 		LazyLock,
@@ -38,7 +41,7 @@ use bytes::{Bytes, BytesMut};
 #[cfg(native)]
 use parking_lot::{Condvar, Mutex};
 #[cfg(native)]
-use stencil_thread::{Builder, Qos};
+use stencil_thread::{Builder, Qos, Wake};
 
 use super::pack::{self, Codec, Corrupt, Writer};
 use crate::cell::{Cell, Line};
@@ -63,7 +66,9 @@ const PACKERS: usize = 1;
 /// Each [`super::scrollback::Scrollback`] owns its own [`PageSlab`] so pages
 /// from different panes never pin each other's memory, FIFO eviction frees
 /// whole slabs cleanly (and recycles up to 2 full slabs in place), and dense
-/// pages avoid macOS xzone bucket rounding (`33–50 KiB → 64 KiB`).
+/// pages avoid macOS xzone bucket rounding (`33–50 KiB → 64 KiB`). A page over
+/// the upper bound gets an allocation of its own, freed with it, so no pane
+/// holds more than the bound per slab for ordinary output.
 const SLAB_MIN_BYTES: usize = 16 * 1024;
 const SLAB_MAX_BYTES: usize = 256 * 1024;
 
@@ -90,6 +95,9 @@ impl Clone for PageSlab {
 impl PageSlab {
 	/// Allocates a [`Bytes`] slice holding `data` inside this scrollback's slab.
 	pub(super) fn alloc(&mut self, data: &[u8]) -> Bytes {
+		if data.len() > SLAB_MAX_BYTES {
+			return Bytes::copy_from_slice(data);
+		}
 		if self.buf.capacity() < data.len() {
 			// Target ~32 pages per slab (power of two in 16 KiB..=256 KiB).
 			let target_cap = (data.len().saturating_mul(32))
@@ -121,6 +129,7 @@ impl PageSlab {
 	/// Reclaims an evicted page's backing slab when it was the last slice
 	/// referencing it (`Bytes::try_into_mut`), keeping up to 2 full-sized
 	/// spare slabs ready for the next wrap without hitting the system allocator.
+	/// The allocation of a page too large for a slab is freed instead.
 	pub(super) fn recycle(&mut self, bytes: Bytes) {
 		if self.spares.len() >= 2 {
 			return;
@@ -128,7 +137,7 @@ impl PageSlab {
 		let min_recycle = self.cap_size.max(SLAB_MIN_BYTES);
 		if let Ok(mut bm) = bytes.try_into_mut() {
 			bm.clear();
-			if bm.try_reclaim(min_recycle) {
+			if bm.try_reclaim(min_recycle) && bm.capacity() <= SLAB_MAX_BYTES {
 				self.spares.push(bm);
 			}
 		}
@@ -198,7 +207,7 @@ struct Pending {
 /// Shared hand-off state between a [`Packed`] page and the packer thread:
 /// avoids allocating a separate channel and mutex per page, and lets
 /// [`Packed::poll`] check completion with a single atomic load.
-#[derive(Debug)]
+#[cfg_attr(wasm, derive(Debug))]
 #[cfg_attr(wasm, allow(dead_code, reason = "wasm32 packs every page in place"))]
 struct Slot {
 	/// Fast-path flag set once `state` holds `Done` or `Disconnected`.
@@ -208,6 +217,19 @@ struct Slot {
 	state: Mutex<SlotState>,
 	#[cfg(native)]
 	wake:  Condvar,
+	/// Woken once the job is over ([`Packed::wake_when_done`]).
+	#[cfg(native)]
+	owner: Mutex<Wake>,
+}
+
+#[cfg(native)]
+impl fmt::Debug for Slot {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("Slot")
+			.field("done", &self.done)
+			.field("state", &self.state)
+			.finish_non_exhaustive()
+	}
 }
 
 #[cfg(native)]
@@ -232,6 +254,7 @@ impl Slot {
 			done:  AtomicBool::new(false),
 			state: Mutex::new(SlotState::Queued(lines)),
 			wake:  Condvar::new(),
+			owner: Mutex::new(Wake::Noop),
 		})
 	}
 
@@ -253,6 +276,25 @@ impl Slot {
 		*state = SlotState::Done(bytes, codec, spares);
 		self.done.store(true, Ordering::Release);
 		self.wake.notify_all();
+	}
+
+	/// Registers `wake` for the end of the job; false when it is over.
+	fn wake_when_done(&self, wake: &Wake) -> bool {
+		// Under the state's lock: the job changes the state before it looks
+		// for whom to wake, so it cannot miss a wake registered here.
+		let state = self.state.lock();
+		if !matches!(*state, SlotState::Queued(_) | SlotState::Running) {
+			return false;
+		}
+		*self.owner.lock() = wake.clone();
+		true
+	}
+
+	/// Wakes whoever asked for it ([`Slot::wake_when_done`]).
+	fn wake_owner(&self) {
+		// The wake runs the host's code, so no lock may be held by then.
+		let owner = std::mem::take(&mut *self.owner.lock());
+		owner.wake();
 	}
 
 	/// Marks the slot disconnected when a job unwinds without publishing.
@@ -292,7 +334,7 @@ impl Slot {
 			let prev = std::mem::replace(&mut *state, SlotState::Taken);
 			drop(state);
 			if let SlotState::Queued(lines) = prev {
-				let (bytes, codec) = pack_live_in(&lines, slab);
+				let (bytes, codec) = pack_live_in(&lines, Effort::Quick, slab);
 				let mut spares = Vec::with_capacity(lines.len());
 				for line in lines {
 					spares.push(line.into_buffer());
@@ -332,7 +374,7 @@ impl Slot {
 			let prev = std::mem::replace(&mut *state, SlotState::Taken);
 			drop(state);
 			if let SlotState::Queued(lines) = prev {
-				return pack_live_standalone(&lines);
+				return pack_live_standalone(&lines, Effort::Quick);
 			}
 			unreachable!();
 		}
@@ -463,7 +505,7 @@ impl Packed {
 	/// `lines`, packed on this thread into `slab`; [`Packed::poll`] hands their
 	/// cell buffers back.
 	pub(super) fn here_in(lines: Vec<Line>, slab: &mut PageSlab) -> Self {
-		let data = pack_live_in(&lines, slab);
+		let data = pack_live_in(&lines, Effort::Quick, slab);
 		let mut spares = Vec::with_capacity(lines.len());
 		for line in lines {
 			spares.push(line.into_buffer());
@@ -477,7 +519,7 @@ impl Packed {
 	/// `lines`, packed on this thread into a standalone [`Bytes`] buffer (used
 	/// by `elide.rs` and detached paths without a [`PageSlab`]).
 	pub(super) fn here(lines: Vec<Line>) -> Self {
-		let data = pack_live_standalone(&lines);
+		let data = pack_live_standalone(&lines, Effort::Full);
 		Self { data: OnceCell::from(data), pending: None }
 	}
 
@@ -604,6 +646,18 @@ impl Packed {
 		Some(spares)
 	}
 
+	/// Wakes `wake` once the packer is through with the page, for a
+	/// [`Packed::poll`] that found it packing; false when the page's answer is
+	/// there to poll already.
+	#[cfg(native)]
+	pub(super) fn wake_when_done(&self, wake: &Wake) -> bool {
+		self
+			.pending
+			.as_deref()
+			.and_then(|pending| pending.slot.as_ref())
+			.is_some_and(|slot| slot.wake_when_done(wake))
+	}
+
 	/// Blocks until this page is packed into `slab` and returns its cell
 	/// buffers.
 	#[cfg(feature = "bench")]
@@ -627,11 +681,22 @@ impl Clone for Packed {
 	}
 }
 
+/// How much time packing a page may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Effort {
+	/// LZ4 at most: the terminal waits for this page, or more pages do.
+	/// Entropy coding here would slow down a flood of output by a third.
+	Quick,
+	/// Entropy coding too, for text LZ4 does not shrink.
+	Full,
+}
+
 /// Encodes `lines` on the current thread and hands the winning compressed slice
 /// and codec to `emit`, keeping fast LZ4 when it beats `7/8` of raw and falling
-/// back to canonical 11-bit Huffman / UTF-8 codepoint bitpack on high-entropy
-/// pages so incompressible text still shrinks 15–35% without taxing fast logs.
-fn pack_live_with<R>(lines: &[Line], emit: impl FnOnce(&[u8], Codec) -> R) -> R {
+/// back, with [`Effort::Full`], to canonical 11-bit Huffman / UTF-8 codepoint
+/// bitpack on high-entropy pages so incompressible text still shrinks 15–35%
+/// without taxing fast logs.
+fn pack_live_with<R>(lines: &[Line], effort: Effort, emit: impl FnOnce(&[u8], Codec) -> R) -> R {
 	let _span = tracing::trace_span!("scrollback_pack", lines = lines.len()).entered();
 	#[cfg(native)]
 	{
@@ -656,7 +721,9 @@ fn pack_live_with<R>(lines: &[Line], emit: impl FnOnce(&[u8], Codec) -> R) -> R 
 				}
 			}
 			let budget = lz4_len.unwrap_or(raw.len());
-			if let Some(kind) = pack::compress_entropy_into(raw, budget, &mut s.entropy_out) {
+			if effort == Effort::Full
+				&& let Some(kind) = pack::compress_entropy_into(raw, budget, &mut s.entropy_out)
+			{
 				return emit(&s.entropy_out, base.as_entropy(kind));
 			}
 			if let Some(n) = lz4_len {
@@ -676,7 +743,9 @@ fn pack_live_with<R>(lines: &[Line], emit: impl FnOnce(&[u8], Codec) -> R) -> R 
 		}
 		let budget = lz4.len().min(w.0.len());
 		let mut ent = Vec::new();
-		if let Some(kind) = pack::compress_entropy_into(&w.0, budget, &mut ent) {
+		if effort == Effort::Full
+			&& let Some(kind) = pack::compress_entropy_into(&w.0, budget, &mut ent)
+		{
 			return emit(&ent, base.as_entropy(kind));
 		}
 		if lz4.len() < w.0.len() {
@@ -686,17 +755,17 @@ fn pack_live_with<R>(lines: &[Line], emit: impl FnOnce(&[u8], Codec) -> R) -> R 
 	}
 }
 
-fn pack_live_in(lines: &[Line], slab: &mut PageSlab) -> (Bytes, Codec) {
-	pack_live_with(lines, |slice, codec| (slab.alloc(slice), codec))
+fn pack_live_in(lines: &[Line], effort: Effort, slab: &mut PageSlab) -> (Bytes, Codec) {
+	pack_live_with(lines, effort, |slice, codec| (slab.alloc(slice), codec))
 }
 
-fn pack_live_standalone(lines: &[Line]) -> (Bytes, Codec) {
-	pack_live_with(lines, |slice, codec| (Bytes::copy_from_slice(slice), codec))
+fn pack_live_standalone(lines: &[Line], effort: Effort) -> (Bytes, Codec) {
+	pack_live_with(lines, effort, |slice, codec| (Bytes::copy_from_slice(slice), codec))
 }
 
 #[cfg(native)]
-fn pack_live_staged(lines: &[Line]) -> (Vec<u8>, Codec) {
-	pack_live_with(lines, |slice, codec| {
+fn pack_live_staged(lines: &[Line], effort: Effort) -> (Vec<u8>, Codec) {
+	pack_live_with(lines, effort, |slice, codec| {
 		let mut stage = take_stage_buf();
 		stage.extend_from_slice(slice);
 		(stage, codec)
@@ -829,6 +898,8 @@ impl Job {
 		let Self { completion, slot } = self;
 		PACKER.waiting.fetch_sub(1, Ordering::Relaxed);
 		let Some(lines) = slot.take_queued() else {
+			// The pages queued before this one are packed all the same.
+			slot.wake_owner();
 			drop(completion);
 			return;
 		};
@@ -841,7 +912,14 @@ impl Job {
 			}
 		}
 		let mut guard = Guard(&slot, false);
-		let (bytes, codec) = pack_live_staged(&lines);
+		// Pages waiting behind this one mean output outruns the packer; the
+		// next that find the queue full pack on the terminal's own thread.
+		let effort = if PACKER.waiting.load(Ordering::Relaxed) == 0 {
+			Effort::Full
+		} else {
+			Effort::Quick
+		};
+		let (bytes, codec) = pack_live_staged(&lines, effort);
 		let mut spares = Vec::with_capacity(lines.len());
 		for line in lines {
 			spares.push(line.into_buffer());
@@ -849,6 +927,7 @@ impl Job {
 		slot.finish(bytes, codec, spares);
 		guard.1 = true;
 		drop(guard);
+		slot.wake_owner();
 		drop(slot);
 		drop(completion);
 	}
@@ -1103,12 +1182,27 @@ mod tests {
 			done:  AtomicBool::new(false),
 			state: Mutex::new(SlotState::Running),
 			wake:  Condvar::new(),
+			owner: Mutex::new(Wake::Noop),
 		});
 		let packed = Packed {
 			data:    OnceCell::new(),
 			pending: Some(Box::new(Pending { slot: Some(Arc::clone(&slot)), spares: Vec::new() })),
 		};
 		(slot, packed)
+	}
+
+	#[test]
+	fn a_page_too_large_for_a_slab_is_not_kept_after_it_leaves() {
+		let mut slab = PageSlab::default();
+		let small = slab.alloc(&[1; 100]);
+		let retained = slab.retained_bytes();
+		let large = vec![7; 4 * SLAB_MAX_BYTES];
+		let page = slab.alloc(&large);
+		assert_eq!(page, large);
+		assert_eq!(slab.retained_bytes(), retained, "the current slab stays in use");
+		slab.recycle(page);
+		assert_eq!(slab.retained_bytes(), retained, "the page's allocation is no spare");
+		assert_eq!(small, [1u8; 100].as_slice());
 	}
 
 	#[test]

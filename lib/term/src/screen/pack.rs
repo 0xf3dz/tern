@@ -278,9 +278,14 @@ impl Writer {
 			// consecutive narrow + standard wide+spacer + inline-extra cells of
 			// the same `(style, link, mark)` into one `SEG_MIXED_TEXT` segment,
 			// eliminating 3-byte segment switches on interleaved UTF-8/CJK/emoji.
-			let mixed =
-				live && !use_plain_fast && mixed_text_step(rest, 0, new_style, link, mark).is_some();
-			let wide = !use_plain_fast && !mixed && !plain && live && is_wide_pair(rest);
+			// Text that goes on wide keeps the faster wide segment.
+			let wide_run =
+				live && !plain && is_wide_pair(rest) && rest.get(2..).is_some_and(is_wide_pair);
+			let mixed = live
+				&& !use_plain_fast
+				&& !wide_run
+				&& mixed_text_step(rest, 0, new_style, link, mark).is_some();
+			let wide = wide_run || (!mixed && !plain && live && is_wide_pair(rest));
 			let mut flags = if mixed {
 				used_live = true;
 				SEG_MIXED_TEXT
@@ -1072,8 +1077,9 @@ impl<'a> BitReader<'a> {
 }
 
 /// Computes length-limited (≤ [`HUFF_MAX_BITS`]) canonical Huffman code
-/// lengths.
-fn huff_build_lengths(counts: &[u32; 256]) -> Option<[u8; 256]> {
+/// lengths. A lone symbol takes one bit: the decoder reads a length of 0 as
+/// a symbol the block does not have.
+fn huff_build_lengths(counts: &[u32; 256]) -> [u8; 256] {
 	let mut syms: [(u32, u8); 256] = [(0, 0); 256];
 	let mut n = 0usize;
 	for (sym, &c) in counts.iter().enumerate() {
@@ -1082,8 +1088,12 @@ fn huff_build_lengths(counts: &[u32; 256]) -> Option<[u8; 256]> {
 			n += 1;
 		}
 	}
+	let mut lengths = [0u8; 256];
 	if n < 2 {
-		return None;
+		if n == 1 {
+			lengths[usize::from(syms[0].1)] = 1;
+		}
+		return lengths;
 	}
 	syms[..n].sort_unstable();
 
@@ -1163,11 +1173,10 @@ fn huff_build_lengths(counts: &[u32; 256]) -> Option<[u8; 256]> {
 		}
 	}
 
-	let mut lengths = [0u8; 256];
 	for i in 0..n {
 		lengths[usize::from(syms[i].1)] = len_by_rank[i];
 	}
-	Some(lengths)
+	lengths
 }
 
 /// Assigns canonical MSB-first codes from `lengths`.
@@ -1203,8 +1212,8 @@ struct HuffPlan {
 }
 
 impl HuffPlan {
-	fn build(counts: &[u32; 256]) -> Option<Self> {
-		let lengths = huff_build_lengths(counts)?;
+	fn build(counts: &[u32; 256]) -> Self {
+		let lengths = huff_build_lengths(counts);
 		let min_sym = lengths.iter().position(|&l| l > 0).unwrap_or(0);
 		let max_sym = lengths.iter().rposition(|&l| l > 0).unwrap_or(0);
 		let span = max_sym - min_sym + 1;
@@ -1215,7 +1224,7 @@ impl HuffPlan {
 			.map(|(&c, &l)| (c as usize) * usize::from(l))
 			.sum();
 		let total_bytes = header_bytes + total_bits.div_ceil(8);
-		Some(Self { lengths, min_sym, max_sym, total_bytes })
+		Self { lengths, min_sym, max_sym, total_bytes }
 	}
 
 	fn encode(&self, src: &[u8], out: &mut Vec<u8>) {
@@ -1435,7 +1444,7 @@ pub(crate) fn compress_entropy_into(
 		counts[usize::from(b)] += 1;
 	}
 	let payload_budget = budget - 4;
-	let huff_plan = HuffPlan::build(&counts).filter(|p| p.total_bytes < payload_budget);
+	let huff_plan = Some(HuffPlan::build(&counts)).filter(|p| p.total_bytes < payload_budget);
 	let best_without_utf8bp = huff_plan.as_ref().map_or(payload_budget, |p| p.total_bytes);
 
 	if utf8bp_min_bytes(raw.len(), &counts) < best_without_utf8bp {
@@ -1499,9 +1508,7 @@ impl Codec {
 				}
 				let mut out = Vec::new();
 				out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-				if let Some(plan) = HuffPlan::build(&counts) {
-					plan.encode(raw, &mut out);
-				}
+				HuffPlan::build(&counts).encode(raw, &mut out);
 				out.into_boxed_slice()
 			},
 			Self::WireUtf8Bp | Self::LiveUtf8Bp => {
@@ -2543,8 +2550,16 @@ pub(crate) fn status_pairs(statuses: &[pb::BarStatus]) -> impl Iterator<Item = (
 
 #[cfg(test)]
 mod tests {
+	use std::{fmt::Write as _, num::NonZeroU8};
+
 	use super::*;
-	use crate::Screen;
+	use crate::{
+		Config, Screen,
+		screen::{
+			packer::{Packed, PageSlab},
+			scrollback::{PAGE, Scrollback},
+		},
+	};
 
 	#[test]
 	fn lines_round_trip_with_styles_links_and_wide_text() {
@@ -2943,5 +2958,408 @@ mod tests {
 		assert!(remapped.has_links);
 		let decoded_remapped = decode_live(&remapped.bytes.expect("changed")).expect("decodes");
 		assert!(decoded_remapped[0].cells().iter().any(|c| c.link() == 8));
+	}
+
+	#[test]
+	fn every_codec_reads_back_bytes_with_fewer_than_two_symbols() {
+		for raw in [&[0u8; 0][..], &[0], &[7; 200]] {
+			for codec in [
+				Codec::Wire,
+				Codec::WireLz4,
+				Codec::WireHuff,
+				Codec::WireUtf8Bp,
+				Codec::Live,
+				Codec::LiveLz4,
+				Codec::LiveHuff,
+				Codec::LiveUtf8Bp,
+				Codec::Deflate,
+			] {
+				let packed = codec.compress(raw);
+				assert_eq!(codec.decompress(&packed).as_deref(), Ok(raw), "{codec:?}");
+			}
+		}
+	}
+
+	/// The random numbers of one fuzz case (xorshift).
+	struct Rng(u64);
+
+	impl Rng {
+		fn new(seed: u64) -> Self {
+			// An odd multiplier: only 0, which xorshift never leaves, maps to 0.
+			Self((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+		}
+
+		/// A number in `0..n`.
+		fn below(&mut self, n: usize) -> usize {
+			self.0 ^= self.0 << 13;
+			self.0 ^= self.0 >> 7;
+			self.0 ^= self.0 << 17;
+			(self.0 >> 16) as usize % n
+		}
+
+		fn one_in(&mut self, n: usize) -> bool {
+			self.below(n) == 0
+		}
+
+		fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+			from[self.below(from.len())]
+		}
+
+		/// `count` characters among the `span` code points from `first` on.
+		fn text(&mut self, first: u32, span: usize, count: usize) -> String {
+			(0..count)
+				.filter_map(|_| char::from_u32(first + self.below(span) as u32))
+				.collect()
+		}
+	}
+
+	/// Appends what a program may print next on a screen of `cols` columns:
+	/// text of some kind, or a sequence changing how or where it prints.
+	fn print_something(rng: &mut Rng, cols: usize, out: &mut String) {
+		let count = rng.below(cols) + 1;
+		match rng.below(20) {
+			0..=2 => out.push_str(&rng.text(0x20, 95, count)),
+			3 => {
+				let ch = rng.pick(&['=', ' ', '─', 'é', '漢']);
+				out.extend(std::iter::repeat_n(ch, 2 * count));
+			},
+			4 => {
+				// A row filled to its last column.
+				out.push('\r');
+				out.push_str(&rng.text(0x21, 94, cols));
+			},
+			5 => out.push_str(&rng.text(0x4e00, 0x5000, count)),
+			6 => {
+				let (first, span) =
+					rng.pick(&[(0xac00, 11_172), (0x3041, 86), (0xc0, 0x100), (0x10300, 0x20)]);
+				out.push_str(&rng.text(first, span, count));
+			},
+			7 => {
+				out.push(rng.pick(&['e', '漢', '🦀', ' ']));
+				let marks = rng.below(12) + 1;
+				out.push_str(&rng.text(0x300, 0x70, marks));
+			},
+			8 => out.push_str(rng.pick(&[
+				"👨\u{200d}👩\u{200d}👧\u{200d}👦",
+				"🏳\u{fe0f}\u{200d}🌈",
+				"👍🏽",
+				"🇫🇷",
+				"क्\u{200d}षि",
+				"\u{1112}\u{1161}\u{11ab}",
+			])),
+			9 => out.push_str(rng.pick(&[
+				"☺\u{fe0f}",
+				"❤\u{fe0f}",
+				"#\u{fe0f}\u{20e3}",
+				"😀\u{fe0e}",
+				"⌚\u{fe0e}",
+				"☺\u{fe0e}",
+			])),
+			10 => {
+				let (scale, width) = (rng.below(3) + 1, rng.below(4));
+				let (n, d) = (rng.below(3), rng.below(4));
+				let text = rng.pick(&["Hi", "漢", "e\u{301}", "some more text"]);
+				let _ = write!(out, "\x1b]66;s={scale}:w={width}:n={n}:d={d};{text}\x07");
+			},
+			11 | 12 => {
+				if rng.one_in(3) {
+					out.push_str("\x1b]8;;\x1b\\");
+				} else {
+					let (id, url) = (rng.below(3), rng.below(200));
+					let _ = write!(out, "\x1b]8;id={id};https://x.test/{url}\x1b\\");
+				}
+			},
+			13 | 14 => {
+				let (r, g, b) = (rng.below(256), rng.below(256), rng.below(256));
+				let _ = match rng.below(7) {
+					0 => write!(out, "\x1b[m"),
+					1 => write!(out, "\x1b[3{}m", r % 8),
+					2 => write!(out, "\x1b[48;5;{g}m"),
+					3 => write!(out, "\x1b[38;2;{r};{g};{b}m"),
+					4 => write!(out, "\x1b[4:{};58;2;{r};{g};{b}m", b % 6),
+					5 => write!(out, "\x1b[{}m", rng.pick(&[1, 2, 3, 5, 7, 8, 9])),
+					_ => write!(out, "\x1b[{}m", rng.pick(&[22, 23, 24, 27, 29, 39, 49, 59])),
+				};
+			},
+			15 => {
+				let tabs = rng.below(3) + 1;
+				out.extend(std::iter::repeat_n('\t', tabs));
+			},
+			16 => {
+				let _ = match rng.below(7) {
+					0 => write!(out, "\x1b[{};{count}H", rng.below(24) + 1),
+					1 => write!(out, "\x1b[{count}X"),
+					2 => write!(out, "\x1b[{count}P"),
+					3 => write!(out, "\x1b[{count}@"),
+					4 => write!(out, "\x1b[K"),
+					5 => write!(out, "\x1b[1K"),
+					// Down without going back to the first column.
+					_ => writeln!(out),
+				};
+			},
+			_ => out.push_str("\r\n"),
+		}
+	}
+
+	/// The rows of a `cols`×`rows` screen a program printed `output` on, with
+	/// what shell integration, surfaces and markers add to some.
+	fn screen_rows(rng: &mut Rng, cols: usize, rows: usize, output: &str) -> Vec<Line> {
+		let config = Config {
+			output_tab_width: NonZeroU8::new(8).filter(|_| rng.one_in(2)),
+			..Config::default()
+		};
+		let mut screen = Screen::with_config(cols as u16, rows as u16, config);
+		screen.feed(output.as_bytes());
+		let mut lines: Vec<Line> = screen.grid.iter().cloned().collect();
+		for line in &mut lines {
+			if rng.one_in(2) {
+				// As the scrollback takes it.
+				line.truncate(line.content_len());
+			}
+			if rng.one_in(4) {
+				line.prompt = rng.pick(&[Prompt::Start, Prompt::Secondary, Prompt::Output]);
+			}
+			if rng.one_in(8) {
+				line.surface = SurfaceId::new(rng.below(100_000) as u32 + 1);
+			}
+			if rng.one_in(8) {
+				let bar = PromptBar::from_json(r#"{"v":1}"#).expect("a bar");
+				let state = rng.pick(&[BarState::Live, BarState::Past, BarState::Collapsed]);
+				line.bar = Some(RowBar::new(Arc::new(bar), state));
+			}
+			if rng.one_in(4) {
+				let mark = rng.below(4) as u8;
+				let cells = line.cells_mut();
+				let from = rng.below(cells.len() + 1);
+				let count = rng.below(cells.len() - from + 1);
+				for cell in &mut cells[from..from + count] {
+					cell.set_mark(mark);
+				}
+			}
+		}
+		lines
+	}
+
+	/// A row in the buffer of another whose cells are still in it, as rows
+	/// scrolling in are: what it reads as is known from its blank bounds only.
+	fn recycled_row(rng: &mut Rng, cols: usize) -> Line {
+		let (cells, dirty) = Line::blank(cols, Color::Indexed(3)).into_buffer();
+		let mut line = Line::from_buffer(cells, dirty);
+		if !rng.one_in(4) {
+			let from = rng.below(cols);
+			let count = rng.below(cols - from) + 1;
+			line.write_ascii(from, rng.text(0x21, 94, count).as_bytes(), Style::DEFAULT, 0);
+		}
+		line
+	}
+
+	/// The rows of case `seed`: a few of any width and content, or now and then
+	/// a full page of text that hardly compresses, or several pages.
+	fn fuzz_rows(rng: &mut Rng, seed: u64) -> Vec<Line> {
+		if seed.is_multiple_of(64) {
+			// Four-byte characters take the page past the 64 KiB up to which the
+			// packer's own LZ4 encoder goes.
+			let kinds = [(0x10300, 0x20), (0x21, 94), (0x4e00, 0x5000), (0x1f300, 0x200)];
+			let (first, span) = kinds[(seed / 64) as usize % kinds.len()];
+			let output = rng.text(first, span, 150 * PAGE);
+			return screen_rows(rng, 150, PAGE, &output);
+		}
+		let several_pages = seed % 64 == 1;
+		let (cols, rows) = if several_pages {
+			(rng.below(30) + 2, 3 * PAGE)
+		} else {
+			let widths = [1, 2, 3, 8, 20, 40, 80, 127, 128, 129, 200, 300];
+			(rng.pick(&widths), rng.below(10) + 1)
+		};
+		let mut output = String::new();
+		for _ in 0..4 * rows {
+			print_something(rng, cols, &mut output);
+		}
+		let mut lines = screen_rows(rng, cols, rows, &output);
+		for _ in 0..rng.below(3) {
+			lines.push(recycled_row(rng, cols));
+		}
+		if rng.one_in(4) {
+			lines.push(Line::from_cells(Vec::new()));
+		}
+		lines
+	}
+
+	/// Another id for link `old`, or 0 to drop it; `salt` picks the mapping.
+	/// New ids take up to three varint bytes.
+	const fn new_link(old: u32, salt: u32) -> u32 {
+		match (old + salt) % 4 {
+			0 => 0,
+			1 => old,
+			2 => old % 100 + 1,
+			_ => 40_000 + old % 1000,
+		}
+	}
+
+	/// `rows` with every link changed to what `new` gives for it, cell by cell.
+	fn relinked(rows: &[Line], new: impl Fn(u32) -> u32) -> Vec<Line> {
+		let mut rows = rows.to_vec();
+		for cell in rows
+			.iter_mut()
+			.flat_map(|row| row.cells_mut().iter_mut())
+			.filter(|cell| cell.link() != 0)
+		{
+			cell.set_link(new(cell.link()));
+		}
+		rows
+	}
+
+	fn any_link(rows: &[Line]) -> bool {
+		rows
+			.iter()
+			.flat_map(Line::cells)
+			.any(|cell| cell.link() != 0)
+	}
+
+	/// Checks that `got` are the rows `want`, naming the first that is not.
+	#[track_caller]
+	fn assert_rows(got: Result<Vec<Line>, Corrupt>, want: &[Line], what: &str) {
+		let Ok(got) = got else {
+			panic!("{what}: corrupt")
+		};
+		assert_eq!(got.len(), want.len(), "{what}: number of rows");
+		for (at, (got, want)) in got.iter().zip(want).enumerate() {
+			assert!(got == want, "{what}: row {at} is {got:?}, not {want:?}");
+			assert!(
+				got.has_links() || !any_link(std::slice::from_ref(want)),
+				"{what}: row {at} denies its links"
+			);
+		}
+	}
+
+	/// Stores `raw`, `rows` in the uncompressed format `base`, with every codec
+	/// for that format, whatever the packer would choose, and reads it back.
+	fn check_codecs(raw: &[u8], base: Codec, rows: &[Line]) {
+		let mut slab = PageSlab::default();
+		// Not empty: the packer reuses its buffers.
+		let mut out = vec![0xaa; 64];
+		for codec in [
+			base,
+			base.as_lz4(),
+			base.as_entropy(EntropyKind::Huff),
+			base.as_entropy(EntropyKind::Utf8Bp),
+		] {
+			let packed = codec.compress(raw);
+			assert_eq!(codec.decompress_into(&packed, &mut out), Ok(()), "{codec:?}");
+			assert!(out == raw, "{codec:?} changed the bytes");
+			assert_rows(decode_packed(codec, &packed), rows, &format!("{codec:?}"));
+
+			let (packed, stored) = Packed::repack_live_in(raw, codec, &mut slab).shared();
+			assert_eq!(stored.is_wire(), base.is_wire(), "{codec:?} repacked as {stored:?}");
+			assert_eq!(stored.decompress_into(&packed, &mut out), Ok(()), "{codec:?} repacked");
+			assert!(out == raw, "{codec:?} repacked as {stored:?} changed the bytes");
+		}
+		#[cfg(native)]
+		if let Some(packed) = compress_fast_lz4_into(raw, &mut out, &mut [0; 4096], &mut None) {
+			assert_rows(decode_packed(base.as_lz4(), packed), rows, "the packer's LZ4");
+		}
+		if let Some(kind) = compress_entropy_into(raw, usize::MAX, &mut out) {
+			assert_rows(
+				decode_packed(base.as_entropy(kind), &out),
+				rows,
+				"the packer's entropy coder",
+			);
+		}
+	}
+
+	/// Takes `raw`, `rows` in the uncompressed format `base`, through all that
+	/// is done to a packed page without unpacking it.
+	fn check_format(mut raw: Vec<u8>, base: Codec, rows: &[Line], salt: u32) {
+		check_codecs(&raw, base, rows);
+		let mut out = Vec::new();
+		assert_eq!(live_to_wire_ex(&raw, &mut out, true), Ok(()), "{base:?} stripped");
+		assert_rows(
+			decode_lines(&out),
+			&relinked(rows, |_| 0),
+			&format!("{base:?} stripped of its links"),
+		);
+		let mut rows = rows.to_vec();
+		// Twice, for the ids the first pass gave out.
+		for salt in [salt, salt + 1] {
+			let want = relinked(&rows, |old| new_link(old, salt));
+			let done = remap_live_links_into(&raw, &mut out, &mut |old| new_link(old, salt))
+				.expect("a valid page");
+			assert_eq!(done.changed, want != rows, "{base:?}: links changed");
+			assert_eq!(done.has_links, any_link(&want), "{base:?}: links left");
+			if done.changed {
+				std::mem::swap(&mut raw, &mut out);
+			}
+			rows = want;
+			assert_rows(decode_packed(base, &raw), &rows, &format!("{base:?} with new links"));
+			out.clear();
+			assert_eq!(live_to_wire_ex(&raw, &mut out, false), Ok(()), "{base:?} transcoded");
+			assert_rows(decode_lines(&out), &rows, &format!("{base:?} with new links, transcoded"));
+		}
+	}
+
+	/// Takes `rows` through every form a page has in memory and in snapshots.
+	fn check_rows(rows: &[Line], salt: u32) {
+		let (mut live, mut wire) = (Writer::default(), Writer::default());
+		// The live encoding first: anything else reading a recycled row blanks
+		// the cells another row left in it.
+		let used_live = encode_live(&mut live, rows);
+		encode_lines(&mut wire, rows);
+		if !used_live {
+			assert_rows(decode_lines(&live.0), rows, "live bytes said to be wire bytes");
+		}
+		let mut transcoded = Vec::new();
+		assert_eq!(live_to_wire_ex(&live.0, &mut transcoded, false), Ok(()));
+		assert_rows(decode_lines(&transcoded), rows, "transcoded");
+		transcoded.clear();
+		assert_eq!(live_to_wire_ex(&wire.0, &mut transcoded, false), Ok(()));
+		assert!(transcoded == wire.0, "transcoding changed wire bytes");
+
+		check_format(live.0, Codec::Live, rows, salt);
+		check_format(wire.0, Codec::Wire, rows, salt);
+
+		assert_rows(unpack_lines(&pack_lines(rows)), rows, "a snapshot page");
+		let page = Packed::here(rows.to_vec());
+		assert_rows(page.decode_lines(), rows, "the packer's page");
+		assert_rows(unpack_lines(&page.deflated(false)), rows, "the packer's page, saved");
+		assert_rows(
+			unpack_lines(&page.deflated(true)),
+			&relinked(rows, |_| 0),
+			"the packer's page, saved without links",
+		);
+	}
+
+	/// Takes `rows` through a scrollback: cut into pages, saved, restored and
+	/// given new links.
+	fn check_scrollback(rows: &[Line], salt: u32) {
+		let mut history = Scrollback::new();
+		for row in rows {
+			history.push_back(row.clone());
+		}
+		let restored = Scrollback::restore(history.save()).expect("a valid snapshot");
+		assert_rows(Ok(restored.into_lines().collect()), rows, "a restored scrollback");
+		history.remap_links(|old| new_link(old, salt));
+		assert_rows(
+			Ok(history.into_lines().collect()),
+			&relinked(rows, |old| new_link(old, salt)),
+			"a scrollback with new links",
+		);
+	}
+
+	/// Whatever a screen can hold comes back the same from every codec,
+	/// transcoder and link rewriter. A failing case names its seed.
+	#[test]
+	fn random_rows_come_back_from_every_format_and_codec() {
+		for seed in 0..256 {
+			let case = std::panic::catch_unwind(|| {
+				let mut rng = Rng::new(seed);
+				let rows = fuzz_rows(&mut rng, seed);
+				let salt = rng.below(4) as u32;
+				check_rows(&rows, salt);
+				if rows.len() > 2 * PAGE {
+					check_scrollback(&rows, salt);
+				}
+			});
+			assert!(case.is_ok(), "the rows of seed {seed} did not come back (see the panic above)");
+		}
 	}
 }

@@ -36,6 +36,8 @@ use std::{
 };
 
 use prost::{Message as _, encoding::encoded_len_varint};
+#[cfg(native)]
+use stencil_thread::Wake;
 
 use super::{
 	marks::SnapshotPage,
@@ -915,15 +917,29 @@ impl Scrollback {
 
 	/// Non-blocking collection of finished packer results when a pane goes
 	/// quiet between pty reads, preventing finished cell buffers from sitting
-	/// uncollected until the next page seals.
-	pub(crate) fn poll_ready(&mut self) {
-		if self.pending.is_empty() {
-			return;
-		}
+	/// uncollected until the next page seals. While pages still pack, `wake`
+	/// is woken after the last of them, for the owner to collect again.
+	pub(crate) fn poll_ready(&mut self, #[cfg(native)] wake: &Wake) {
 		self.poll_pending();
-		if self.pending.is_empty() {
-			self.spares.truncate(PAGE);
+		// The packer takes pages in the order they were sealed, so the newest
+		// one's end is the end of them all. One that ended since the poll is
+		// collected here instead.
+		#[cfg(native)]
+		while let Some(&name) = self.pending.back()
+			&& let Some(packed) =
+				page_mut(&mut self.pages, self.base, name).and_then(|p| p.packed.as_ref())
+			&& !packed.wake_when_done(wake)
+		{
+			self.poll_pending();
 		}
+		// Pages packed in place hand their buffers back without ever pending.
+		self.spares.truncate(PAGE);
+	}
+
+	/// Whether an idle scrollback has nothing left to collect or give back.
+	#[cfg(all(test, unix))]
+	pub(crate) fn is_collected(&self) -> bool {
+		self.pending.is_empty() && self.spares.len() <= PAGE
 	}
 
 	/// Collects all finished packer answers into `self.slab` and `self.spares`,
@@ -1914,6 +1930,28 @@ mod tests {
 		);
 		sb.push_back(line(1));
 		assert_eq!(lines(sb), vec![line(1)]);
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn an_idle_scrollback_is_woken_for_its_last_job_and_keeps_one_page_of_buffers() {
+		let (tx, woken) = flume::unbounded();
+		let wake = Wake::Channel(tx);
+		let mut sb = of((0..(HOT + 4 * PAGE)).map(line).collect());
+		sb.poll_ready(&wake);
+		while !sb.pending.is_empty() {
+			woken
+				.recv_timeout(std::time::Duration::from_secs(30))
+				.expect("the last job wakes the owner");
+			sb.poll_ready(&wake);
+		}
+		assert!(sb.spares.len() <= PAGE);
+
+		// Buffers of pages packed in place, with no job pending.
+		sb.spares
+			.extend((0..(2 * PAGE)).map(|n| line(n).into_buffer()));
+		sb.poll_ready(&wake);
+		assert_eq!(sb.spares.len(), PAGE);
 	}
 
 	#[test]

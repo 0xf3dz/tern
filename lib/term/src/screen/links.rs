@@ -80,7 +80,12 @@ impl Index {
 		for (idx, &entry) in entries.iter().enumerate().skip(1) {
 			let key = entry_key(entry, arena);
 			let mut slot = (self.hash_key(key) as usize) & mask;
-			while self.slots[slot] != 0 {
+			// A snapshot may hold a key under several ids. The last one takes
+			// over the key's slot: a slot for each would make one long probe
+			// run of them.
+			while self.slots[slot] != 0
+				&& entry_key(entries[usize::from(self.slots[slot])], arena) != key
+			{
 				slot = (slot + 1) & mask;
 			}
 			self.slots[slot] = idx as u16;
@@ -596,7 +601,7 @@ fn remap_line(line: &mut Line, remap: &mut [u16], surviving: &mut Vec<u16>) -> b
 
 #[cfg(test)]
 mod tests {
-	use super::Screen;
+	use super::{HyperlinkPool, Screen};
 	use crate::config::Config;
 
 	/// Sets the active hyperlink with an OSC 8 escape code (`id` may be
@@ -974,6 +979,29 @@ mod tests {
 			screen.vt.links.entries.len()
 		);
 		assert_eq!(screen.hyperlink(1), Some("https://historical.example/only"));
+	}
+
+	#[test]
+	fn a_restored_key_held_by_several_ids_is_found_at_the_last() {
+		let (repeated, other) = (b"a:https://twice.example", b"b:https://once.example");
+		let mut keys = vec![repeated.to_vec(); 1_000];
+		keys[1] = other.to_vec();
+		let mut pool = HyperlinkPool::from_keys(keys.clone());
+		assert_eq!(pool.get(repeated), Some(1_000));
+		assert_eq!(pool.get(other), Some(2));
+		assert!(pool.keys().eq(keys.iter().map(Vec::as_slice)), "every id keeps its key");
+		assert_eq!(pool.url(1), Some("https://twice.example"));
+		// Probing costs what the taken slots do: one per key, not per id.
+		assert_eq!(pool.index.slots.iter().filter(|&&id| id != 0).count(), 2);
+
+		// The index grows past its first size without changing the answer.
+		let size = pool.index.slots.len();
+		for n in 0..2_000 {
+			let url = format!("https://new.example/{n}");
+			assert_eq!(pool.id_for(b"", url.as_bytes()), Some(1_001 + n));
+		}
+		assert!(pool.index.slots.len() > size);
+		assert_eq!(pool.get(repeated), Some(1_000));
 	}
 
 	#[test]
