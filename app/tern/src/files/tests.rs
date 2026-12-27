@@ -491,26 +491,31 @@ fn a_rename_during_the_first_open_opens_the_renamed_file() {
 }
 
 /// A key pressed in a buffer that gives way, on its way as the hub decides:
-/// whichever comes first, that text goes on beside the renamed file.
+/// told first, the hub has that text go on beside the renamed file, else the
+/// window learns that only it has it. A buffer of the copy's name stays.
 #[test]
-fn a_key_pressed_as_a_buffer_gives_way_is_kept_beside_it() {
+fn a_key_pressed_as_a_buffer_gives_way_is_kept() {
 	let (_dir, old) = fixture("old.txt", "text\n");
 	let new = old.with_file_name("new.txt");
 	let hub = hub();
 	let mut w = Window::open(&hub, &old);
 	w.type_at(0, "unsaved ");
+	let taken = old.with_file_name("new copy.txt");
+	let mut copy = Window::open(&hub, &taken);
+	copy.type_at(0, "not saved");
+	copy.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
 	std::fs::rename(&old, &new).unwrap();
 	let mut early = Window::open(&hub, &new);
 	w.files.moved(&FileRef::local(&old), &FileRef::local(&new));
 	early.type_at(0, "typed ");
-	early.until(|w| is_named(w, "new copy.txt"));
-	early.loaded = false;
-	let start = Instant::now();
-	while Window::open(&hub, &old.with_file_name("new copy.txt")).text() != "typed text\n" {
-		early.drive();
-		assert!(start.elapsed() < PATIENCE, "the key was lost");
-	}
+	early.until(|w| {
+		is_named(w, "new copy 2.txt")
+			|| w.heard(|e| {
+				matches!(e, FileEvent::Changed { kind: DiskChange::Binary, clean: false, .. })
+			})
+	});
 	assert_eq!(early.text(), "typed text\n");
+	assert_eq!(Window::open(&hub, &taken).text(), "not saved");
 	assert_eq!(Window::open(&hub, &new).text(), "unsaved text\n");
 }
 
@@ -533,6 +538,62 @@ fn a_rename_told_late_leaves_the_file_at_the_old_name_alone() {
 	save(&mut w);
 	assert_eq!(std::fs::read_to_string(&new).unwrap(), "unsaved text\n");
 	assert_eq!(std::fs::read_to_string(&old).unwrap(), "text\n");
+}
+
+/// Told late, the hub having followed the file that came to the old name: a
+/// clean buffer goes back to its own file, a dirty one keeps its text, in
+/// conflict there, and neither is written to the other file.
+#[test]
+fn a_buffer_that_followed_a_replacement_goes_back_to_its_file() {
+	for typed in ["", "typed "] {
+		let (_dir, old) = fixture("old.txt", "text\n");
+		let new = old.with_file_name("new.txt");
+		let hub = hub();
+		let mut w = Window::open(&hub, &old);
+		let mut b = Window::open(&hub, &old);
+		w.files.disconnect(LOCAL);
+		rename(&mut w, &old, &new);
+		std::fs::write(&old, "a replacement\n").unwrap();
+		b.until(|b| b.text() == "a replacement\n");
+		if !typed.is_empty() {
+			b.type_at(0, typed);
+			b.until(|b| b.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+		}
+		w.files.in_process(LOCAL, &hub);
+		b.until(|b| is_named(b, "new.txt"));
+		if typed.is_empty() {
+			b.until(|b| b.text() == "text\n");
+			assert!(!b.files.dirty(b.doc));
+		} else {
+			b.until(|b| b.heard(in_conflict));
+			assert_eq!(b.text(), "typed a replacement\n");
+			assert!(b.files.dirty(b.doc));
+		}
+		assert_eq!(std::fs::read_to_string(&new).unwrap(), "text\n");
+		assert_eq!(std::fs::read_to_string(&old).unwrap(), "a replacement\n");
+	}
+}
+
+/// The same crossing save, the renamed file changed since: it stays where it
+/// is, and the window that renamed the file is told.
+#[test]
+fn a_crossing_save_of_a_closed_file_that_cannot_land_is_told() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut w = Window::open(&hub, &old);
+	let mut other = Window::open(&hub, Path::new("note:0a1b2c"));
+	w.type_at(0, "saved ");
+	std::fs::rename(&old, &new).unwrap();
+	std::fs::write(&new, "someone else's\n").unwrap();
+	save(&mut w);
+	w.files.close(w.doc);
+	other
+		.files
+		.moved(&FileRef::local(&old), &FileRef::local(&new));
+	other.until(|w| w.heard(|e| matches!(e, FileEvent::Uncarried { .. })));
+	assert_eq!(std::fs::read_to_string(&old).unwrap(), "saved text\n");
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "someone else's\n");
 }
 
 /// Saved and closed before anyone said the file was renamed: the save still

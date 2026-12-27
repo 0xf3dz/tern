@@ -452,7 +452,8 @@ pub enum Request {
 	},
 	/// A file or folder was renamed or moved from `from` to `to`: the buffers
 	/// of the files there follow, in every window, then [`Reply::Moved`] with
-	/// `id`, or [`Reply::Failed`] where no hub runs. Sent again after a
+	/// `id`, or [`Reply::Failed`] when they did but a save of a file closed
+	/// since could not be brought to the new path. Sent again after a
 	/// dropped link until answered; a hub takes each `key` once, and one
 	/// undone since moves nothing. Sent to hubs from [`MOVED_LEVEL`] on.
 	///

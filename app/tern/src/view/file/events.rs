@@ -132,6 +132,15 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			true
 		},
 		FileEvent::Moved { doc, to } => doc_moved(app, doc, &to),
+		FileEvent::Uncarried { error } => {
+			app.session.out.toast(crate::session::Toast {
+				level: stencil_kit::ToastLevel::Error,
+				text:  stencil_i18n::tr!("files_carly.file_phone.couldn_t_save").into_owned(),
+				sub:   error.to_string(),
+				pane:  None,
+			});
+			true
+		},
 		FileEvent::Draft { host, text } => {
 			app.files.drafts.push((host, text));
 			false
@@ -512,12 +521,21 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			cancel_close(app, doc);
 			true
 		},
-		FileEvent::Changed { doc, kind: wire::DiskChange::Binary, .. } => {
+		FileEvent::Changed { doc, kind: wire::DiskChange::Binary, clean, .. } => {
 			// The hub let go of the text: the blocks start over on the file
 			// as a binary opens (an image decodes, the rest shows as hex).
-			let Some(file) = app.files.doc_mut(doc).map(|d| d.file.clone()) else {
+			let Some((file, text)) = app
+				.files
+				.doc_mut(doc)
+				.map(|d| (d.file.clone(), d.text.clone()))
+			else {
 				return false;
 			};
+			if !clean && let Some(text) = text {
+				// A change was on its way: no buffer has it, a note keeps it.
+				let text = text.borrow().text.snapshot();
+				app.files.drafts.push((file.host, text));
+			}
 			tracing::debug!(id = doc, path = %file.path.display(), "file turned binary");
 			app.session.reset_file(&file);
 			app.files.reopen(doc);

@@ -1091,19 +1091,21 @@ struct Rename {
 /// A buffer a rename concerns, as a worker looks at its file ([`land`]).
 struct Moving {
 	/// The buffer.
-	handle: u64,
+	handle:   u64,
 	/// Its path.
-	from:   PathBuf,
+	from:     PathBuf,
 	/// Where the rename puts it.
-	to:     PathBuf,
+	to:       PathBuf,
 	/// Another buffer has that path.
-	shared: bool,
+	shared:   bool,
 	/// The disk the buffer last matched.
-	disk:   Option<Disk>,
+	disk:     Option<Disk>,
 	/// The ones its own saves replaced.
-	past:   Vec<Disk>,
+	past:     Vec<Disk>,
+	/// [`Entry::followed`].
+	followed: Vec<Disk>,
 	/// [`Rename::fresh`].
-	fresh:  bool,
+	fresh:    bool,
 }
 
 /// What [`land`] found.
@@ -1129,6 +1131,9 @@ enum Going {
 	/// The file there does not hold the text the buffer had saved, and why:
 	/// what the buffer last matched of it, if it ever did.
 	Apart(Option<Disk>, SaveFailure),
+	/// Back to its own file, having followed another at the old path: what
+	/// it last matched of its own, when its text still grew from that.
+	Back(Option<Disk>),
 }
 
 /// A change of a buffer's file on disk its windows were told of and that
@@ -1265,83 +1270,88 @@ impl SaveRequest {
 /// One open file.
 struct Entry {
 	/// Its canonical path.
-	path:       PathBuf,
+	path:        PathBuf,
 	/// It is a note: its id (windows know it as `note:<id>`).
-	note:       Option<String>,
+	note:        Option<String>,
 	/// When a note's own save is due.
-	save_at:    Option<Instant>,
+	save_at:     Option<Instant>,
 	/// A note's texts windows gave back.
-	settled:    Vec<Settled>,
+	settled:     Vec<Settled>,
 	/// Its last window closed it: it goes once its save is written.
-	closing:    bool,
+	closing:     bool,
 	/// A note deleted while loading or saving: it goes (with its file)
 	/// once that is done.
-	delete:     bool,
+	delete:      bool,
 	/// Still loading (the windows waiting, besides the one it streams to).
-	loading:    Option<Vec<Waiter>>,
+	loading:     Option<Vec<Waiter>>,
 	/// The text.
-	rope:       Rope,
+	rope:        Rope,
 	/// Sequences changes.
-	server:     Server,
+	server:      Server,
 	/// The recent changes.
-	log:        VecDeque<Logged>,
+	log:         VecDeque<Logged>,
 	/// How the file decodes.
-	text:       TextMeta,
+	text:        TextMeta,
 	/// It decoded with replacements.
-	lossy:      bool,
+	lossy:       bool,
 	/// The disk the buffer last matched (`None`: a new file).
-	disk:       Option<Disk>,
+	disk:        Option<Disk>,
 	/// The version that matched it (`None`: dirty since opened).
-	clean:      Option<u64>,
+	clean:       Option<u64>,
 	/// Its text came from a journal.
-	restored:   bool,
+	restored:    bool,
 	/// This user may not write the file.
-	read_only:  bool,
+	read_only:   bool,
 	/// The disk change last reported and not resolved.
-	seen:       Option<Outside>,
+	seen:        Option<Outside>,
 	/// The windows' copies.
-	replicas:   Vec<Replica>,
+	replicas:    Vec<Replica>,
 	/// A save runs.
-	saving:     bool,
+	saving:      bool,
 	/// Saves to run after it, one per destination.
-	save_next:  VecDeque<SaveRequest>,
+	save_next:   VecDeque<SaveRequest>,
 	/// It was saved while a rename was under way: its windows are told once
 	/// the text is where the file is.
-	unsaid:     bool,
+	unsaid:      bool,
 	/// Windows its text is on the way to ([`State::attach`]).
-	attaching:  usize,
+	attaching:   usize,
 	/// A comparison with the disk runs.
-	checking:   bool,
+	checking:    bool,
 	/// The disk changed again meanwhile.
-	recheck:    bool,
+	recheck:     bool,
 	/// The watcher saw the file change and the buffer is not compared with
 	/// it yet: when the first such batch came, and the last.
-	settling:   Option<(Instant, Instant)>,
+	settling:    Option<(Instant, Instant)>,
 	/// When the journal is due.
-	journal_at: Option<Instant>,
+	journal_at:  Option<Instant>,
 	/// A journal is being written.
-	journaling: bool,
+	journaling:  bool,
 	/// The version the journal on disk holds.
-	journaled:  Option<u64>,
+	journaled:   Option<u64>,
 	/// Journals it wrote under paths it had before, to go once the one of its
 	/// path is written or it needs none.
-	left:       Vec<PathBuf>,
+	left:        Vec<PathBuf>,
 	/// The disk states its own saves replaced, oldest first.
-	past:       VecDeque<Disk>,
+	past:        VecDeque<Disk>,
+	/// The ones it followed the disk from, oldest first: with a rename not
+	/// told yet, the file now at its path is another.
+	followed:    VecDeque<Disk>,
+	/// It was saved since it last followed the disk.
+	saved_since: bool,
 	/// Since when nobody shows it.
-	idle_since: Option<Instant>,
+	idle_since:  Option<Instant>,
 	/// Its stored versions as last read (`None`: in no repository, or not
 	/// read yet).
-	git:        Option<GitBases>,
+	git:         Option<GitBases>,
 	/// They were read once (windows are told the first read, whatever it
 	/// found, so they know when it is done).
-	git_known:  bool,
+	git_known:   bool,
 	/// The repository files watched for it ([`super::git::Read::files`]).
-	probes:     Vec<PathBuf>,
+	probes:      Vec<PathBuf>,
 	/// A read of its stored versions runs.
-	git_busy:   bool,
+	git_busy:    bool,
 	/// Another read is due when it lands.
-	git_again:  bool,
+	git_again:   bool,
 }
 
 impl Entry {
@@ -1379,6 +1389,8 @@ impl Entry {
 			journaled: None,
 			left: Vec::new(),
 			past: VecDeque::new(),
+			followed: VecDeque::new(),
+			saved_since: false,
 			idle_since: None,
 			git: None,
 			git_known: false,
@@ -1422,6 +1434,19 @@ impl Entry {
 		match &self.note {
 			Some(id) => format!("{NOTE_PREFIX}{id}"),
 			None => self.path.to_string_lossy().into_owned(),
+		}
+	}
+
+	/// It matches `disk` from now on, which another program left there.
+	fn follows(&mut self, disk: Disk) {
+		if let Some(before) = self.disk.replace(disk)
+			&& (before.mtime, before.size, before.inode) != (disk.mtime, disk.size, disk.inode)
+		{
+			self.followed.push_back(before);
+			if self.followed.len() > PAST {
+				self.followed.pop_front();
+			}
+			self.saved_since = false;
 		}
 	}
 
@@ -3303,6 +3328,7 @@ impl State {
 				if to.is_some() {
 					entry.past.clear();
 				} else if let Some(before) = entry.disk {
+					entry.saved_since = true;
 					entry.past.push_back(before);
 					if entry.past.len() > PAST {
 						entry.past.pop_front();
@@ -3510,6 +3536,7 @@ impl State {
 					shared: false,
 					disk: Some(closed.disk),
 					past: closed.past.clone(),
+					followed: Vec::new(),
 					fresh,
 				})
 			})
@@ -3534,6 +3561,7 @@ impl State {
 				shared: other.is_some(),
 				disk: entry.disk,
 				past: entry.past.iter().copied().collect(),
+				followed: entry.followed.iter().copied().collect(),
 				fresh,
 			});
 		}
@@ -3592,12 +3620,25 @@ impl State {
 				self.renamed.pop_front();
 			}
 		}
+		let mut lost = None;
 		for Landed { handle, to, aside, going } in buffers {
-			if let Some(going) = going {
-				self.go(handle, to, aside, going);
+			match going {
+				Some(Going::Apart(_, failure)) if handle == 0 => {
+					// Its window is gone: the one that renamed it hears of it.
+					let why = match failure {
+						SaveFailure::Changed(_) => String::new(),
+						SaveFailure::Error(error) => format!(": {error}"),
+					};
+					lost = Some(Error::Io(format!("{}{why}", to.display())));
+				},
+				Some(going) => self.go(handle, to, aside, going),
+				None => {},
 			}
 		}
-		self.send(conn, Reply::Moved { id });
+		self.send(conn, match lost {
+			Some(error) => Reply::Failed { id, error },
+			None => Reply::Moved { id },
+		});
 		self.next_rename();
 		self.end_flushes();
 	}
@@ -3646,6 +3687,15 @@ impl State {
 				entry.clean = None;
 				entry.unsaid = false;
 				failed = Some(failure);
+			},
+			Going::Back(disk) => {
+				// Without what it grew from, unsaved text is in conflict there;
+				// a clean buffer reads its file again.
+				if disk.is_none() && entry.saved_since {
+					entry.clean = None;
+				}
+				entry.disk = disk;
+				entry.followed.clear();
 			},
 		}
 		self.rekey(handle, to, gives_way);
@@ -3762,7 +3812,7 @@ impl State {
 			Check::Unchanged => {},
 			Check::Touched(disk) => {
 				if entry.disk.is_some_and(|d| d.hash == disk.hash) {
-					entry.disk = Some(disk);
+					entry.follows(disk);
 				}
 			},
 			Check::Holds(disk) => {
@@ -3863,7 +3913,7 @@ impl State {
 		entry.text = text;
 		entry.lossy = lossy;
 		entry.apply(&self.lsp, version, DISK, 0, changes.clone());
-		entry.disk = Some(disk);
+		entry.follows(disk);
 		entry.clean = Some(version);
 		entry.restored = false;
 		entry.seen = None;
@@ -4181,8 +4231,18 @@ fn land(moving: &Moving) -> Option<Going> {
 	let there = disk::stat(&moving.to).ok();
 	let here = disk::stat(&moving.from).ok();
 	let moved = there.is_some_and(|there| moving.disk.is_some_and(|disk| there.same(&disk)));
+	if !moved
+		&& let Some(there) = there
+		&& let Some(own) = moving.followed.iter().rev().find(|disk| there.same(disk))
+	{
+		// The buffer followed whatever came to the old path instead.
+		let same = moving.disk.is_some_and(|disk| disk.hash == own.hash);
+		return Some(Going::Back(same.then_some(*own)));
+	}
 	if !moving.fresh {
-		let known = there.is_some_and(|there| there.inode != 0);
+		// The very file, or by now another one than what is at the old path.
+		let known = there.is_some_and(|there| there.inode != 0)
+			|| here.is_some_and(|here| moving.disk.is_some_and(|disk| !here.same(&disk)));
 		let one = known || here.is_none() || one_file(&moving.from, &moving.to);
 		return (moved && one).then_some(Going::Along(there));
 	}

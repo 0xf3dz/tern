@@ -1830,6 +1830,32 @@ fn a_note_in_conflict_keeps_both_texts_and_saves_only_when_asked() {
 	});
 }
 
+/// The hub let go of a buffer with a change on its way: only this window has
+/// that text, and a note of its own keeps it.
+#[test]
+fn text_only_the_window_has_goes_on_as_a_note() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, block) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "a.txt", "text\n");
+	let h = open_document(&mut app, block, &file, false);
+	until(&mut app, "the load", |app| loaded(app, h));
+	let doc = app.files.doc_of_handle(h).expect("open").id;
+	replace_document(&mut app, h, "typed\n");
+	let gone = FileEvent::Changed { doc, disk: None, kind: wire::DiskChange::Binary, clean: false };
+	super::events::apply(&mut app, gone, 0.0);
+	until(&mut app, "a note with the text", |app| {
+		app.session.panes.iter().any(|p| {
+			p.file().is_some_and(|b| b.is_note())
+				&& app
+					.files
+					.doc_of_block(p.id)
+					.filter(|d| d.load == Load::Ready)
+					.and_then(|d| d.text.as_ref())
+					.is_some_and(|t| t.borrow().text.to_string() == "typed\n")
+		})
+	});
+}
+
 /// Closing a session's note keeps its file: no Undo runs out on it, and
 /// the note comes back with its saved text.
 #[test]

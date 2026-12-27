@@ -3237,9 +3237,13 @@ impl Daemon {
 			hub.request(from, request);
 			return;
 		}
+		if let files::wire::Request::Moved { id, .. } = request {
+			// No buffer to follow.
+			self.send(from, &Reply::File(files::wire::Reply::Moved { id }));
+			return;
+		}
 		let (files::wire::Request::Open { id, .. }
 		| files::wire::Request::Resume { id, .. }
-		| files::wire::Request::Moved { id, .. }
 		| files::wire::Request::Bytes { id, .. }
 		| files::wire::Request::Thumbnail { id, .. }
 		| files::wire::Request::Stat { id, .. }
