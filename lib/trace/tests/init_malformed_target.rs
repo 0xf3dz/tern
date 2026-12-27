@@ -16,4 +16,15 @@ fn init_accepts_a_literal_target_twice() {
 		.without_stderr();
 	init(config);
 	init(config);
+
+	tracing::info!(target: "app=debug::net", "owned");
+	tracing::info!(target: "other", "dependency");
+
+	let records = stencil_trace::ring::recent(0);
+	assert!(
+		records
+			.iter()
+			.any(|record| record.target == "app=debug::net")
+	);
+	assert!(!records.iter().any(|record| record.target == "other"));
 }

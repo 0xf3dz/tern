@@ -336,7 +336,8 @@ fn ours(config: &Config<'_>) -> Vec<String> {
 }
 
 /// `warn` for dependencies and `level` for every target in `ours`, then
-/// `extra` (the log's default with `info`, a profile's with `trace`).
+/// trimmed `extra` if nonblank. For default profile directives, `level` is
+/// `trace`.
 #[cfg(any(native, test))]
 fn directives(ours: &[String], level: &str, extra: Option<&str>) -> String {
 	let mut directives = String::from("warn");
@@ -418,14 +419,24 @@ mod tests {
 
 	#[test]
 	fn defaults_name_every_own_target() {
+		let check = |s: String, expected: &[(&str, LevelFilter)]| {
+			let filter = s.parse::<Targets>().expect("directives");
+			assert_eq!(filter.default_level(), Some(LevelFilter::WARN));
+			let mut targets = filter.iter().collect::<Vec<_>>();
+			targets.sort_unstable();
+			assert_eq!(targets, expected);
+		};
 		let framework = ours(&Config::new("App", "app"));
-		assert_eq!(directives(&framework, "info", None), "warn,stencil=info");
-		assert_eq!(
-			directives(&framework, "trace", Some("hyper=info")),
-			"warn,stencil=trace,hyper=info"
-		);
+		check(directives(&framework, "trace", None), &[("stencil", LevelFilter::TRACE)]);
+		check(directives(&framework, "trace", Some("hyper=info")), &[
+			("hyper", LevelFilter::INFO),
+			("stencil", LevelFilter::TRACE),
+		]);
 		let app = ours(&Config::new("App", "app").with_targets(&["myapp"]));
-		assert_eq!(directives(&app, "info", None), "warn,stencil=info,myapp=info");
+		check(directives(&app, "trace", None), &[
+			("myapp", LevelFilter::TRACE),
+			("stencil", LevelFilter::TRACE),
+		]);
 	}
 
 	#[test]
