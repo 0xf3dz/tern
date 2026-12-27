@@ -326,6 +326,10 @@ pub(in crate::view) struct Asleep {
 }
 
 pub(in crate::view) fn asleep() -> Asleep {
+	asleep_with_surface("s1")
+}
+
+fn asleep_with_surface(id: &str) -> Asleep {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 	app.session.set_wake(stencil_thread::Wake::Noop);
@@ -364,12 +368,13 @@ pub(in crate::view) fn asleep() -> Asleep {
 		.rev()
 		.find(|s| s.id() == "s1")
 		.expect("the chat surface");
-	let archive = stencil_term::FrozenSurfaceArchive::from_surface(
+	let mut archive = stencil_term::FrozenSurfaceArchive::from_surface(
 		surface,
 		&std::collections::HashMap::<String, f32>::new(),
 		6,
 	)
 	.expect("a main region");
+	id.clone_into(&mut archive.header.surface_id);
 	assert!(archive.header.chunks.len() > 1, "chunks stay out of the window");
 	let newest = archive.header.chunks.last().expect("chunks").index;
 	// As on the daemon, the saved terminal already contains the frozen
@@ -684,6 +689,22 @@ fn typing_in_a_hibernated_composer_updates_locally_and_respects_wake_on_type() {
 	assert!(composer::insert(&mut app, "x"), "the composer takes the text");
 	assert_eq!(draft(&app, pane), Some("x"), "the draft is edited here");
 	assert!(waking(&app, pane), "the first keystroke wakes it");
+}
+
+#[test]
+fn a_whitespace_return_keeps_the_acp_draft_editable_while_waking() {
+	use super::super::composer;
+
+	let Asleep { mut app, pane, .. } = asleep_with_surface("acp");
+	app.session.settings.hibernate.wake_on_type = false;
+	assert!(composer::insert(&mut app, " \u{2003}"));
+	assert!(composer::key(&mut app, &KeyPress::new(Key::Enter, Modifiers::default())));
+	assert!(waking(&app, pane));
+	assert!(composer::insert(&mut app, "next"));
+	assert_eq!(draft(&app, pane), Some(" \u{2003}next"));
+	let held = app.session.pane_mut(pane).unwrap().wake_queue().take();
+	assert!(matches!(&held[..], [crate::session::WakeInput::Draft { text, submit: false, .. }]
+		if text == " \u{2003}next"));
 }
 
 /// Flipping away from a sleeping pane and back keeps its transcript mounted,
