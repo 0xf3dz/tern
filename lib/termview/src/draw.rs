@@ -481,6 +481,11 @@ impl Grid {
 					_ => usize::from(r),
 				};
 				let runs = |row: usize| frame.rows.get(row)?.runs.as_deref();
+				// A sized glyph can reach outside the cursor. Replay its actual
+				// ink clipped to this cell, not a second, normal-sized character.
+				if look::run_at(runs(row)?, c).is_some_and(paint::sized_ink) {
+					return Some((String::new(), 1, Some(row)));
+				}
 				let (ch, cols) = cell_text(runs(row)?, c);
 				// One being composed that ends here lies in a row of its own.
 				let composed = frame.composed.filter(|_| ch.trim().is_empty());
@@ -788,13 +793,24 @@ impl Grid {
 	/// The viewport rectangle of the emphasized search hit while it is on
 	/// screen.
 	pub fn hit_rect(&self, ui: &Document) -> Option<gfx::Rect> {
-		let (slot, col, cols) = ui.painted::<Cells>(self.drawn.rows_el)?.frame.hit?;
+		let cells = ui.painted::<Cells>(self.drawn.rows_el)?;
+		let (slot, col, cols) = cells.frame.hit?;
+		// The find bar must clear the full plate, including any visible
+		// part of a block whose origin has already scrolled off the top.
+		let rows = cells.frame.rows.get(usize::from(slot))?
+			.runs
+			.iter()
+			.flatten()
+			.filter(|run| run.col < col + cols && col < run.col + run.cols)
+			.filter_map(|run| run.multicell.map(|b| b.cells_high()))
+			.max()
+			.unwrap_or(1);
 		let m = self.sizing.metrics?;
 		let rect = stencil_ui::PxRect::new(gfx::Rect::new(
 			f32::from(col) * m.w,
 			self.slot_top(ui, slot),
 			f32::from(cols) * m.w,
-			m.h,
+			f32::from(rows) * m.h,
 		));
 		Some(ui.map_box_rect(self.drawn.rows_el, rect).raw())
 	}

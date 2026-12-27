@@ -298,7 +298,7 @@ impl Shaped {
 	/// `starts`: scratch space).
 	fn new(
 		whole: Whole<'_>,
-		para: Paragraph,
+		mut para: Paragraph,
 		fonts: &mut text::FontSystem,
 		m: Metrics,
 		tolerance: f32,
@@ -310,7 +310,9 @@ impl Shaped {
 		let mut found = Vec::new();
 		let cell_w = char_cols(&run);
 		let sized = run.multicell.filter(|&b| is_sized_multicell(b, cell_w));
-		if let (Some(line), Some(block)) = (para.lines.first(), sized) {
+		if let (Some(line), Some(block)) = (para.lines.first_mut(), sized) {
+			// Regular paint, links and the covering cursor share this baseline.
+			line.baseline += multicell_y(block, m.h);
 			let box_w = f32::from(run.cols) * m.w;
 			let area_w = box_w * multicell_frac(block).unwrap_or(1.0);
 			let h_slack = box_w - area_w;
@@ -1032,8 +1034,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			};
 			let left = ox + f32::from(run.col) * m.w;
 			let from = shaped.left(ox, m);
-			let baseline =
-				snap(top + run.multicell.map_or(0.0, |b| multicell_y(b, m.h)) + line.baseline);
+			let baseline = snap(top + line.baseline);
 			let mut fg = inks.tone(look.fg);
 			// A past bar's block text: its full ink, clamped to read on the
 			// faded block (never faded toward the background itself).
@@ -1164,8 +1165,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 				};
 				let metrics = cx.fonts.metrics(&run_style(Attrs::EMPTY, run.multicell));
 				let t = snap(metrics.underline_thickness.max(1.0 / scale)).max(1.0 / scale);
-				let baseline =
-					snap(top + run.multicell.map_or(0.0, |b| multicell_y(b, m.h)) + line.baseline);
+				let baseline = snap(top + line.baseline);
 				let y = snap(baseline + metrics.underline_offset);
 				let (x0, x1) = (ox + f32::from(s) * m.w, ox + f32::from(e) * m.w);
 				gaps.clear();
@@ -1214,8 +1214,10 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			let rect = shape.of(cell, THIN);
 			cx.scene
 				.fill(rect, shape.radii(rect), &gfx::Paint::Solid(fill));
-			// In a word whose letters join, what lies under the cursor.
-			if shape.covers() && in_word(runs, col) {
+			// A joined word or sized block: recolor only the ink inside the cursor.
+			if shape.covers()
+				&& (under_cursor.is_some_and(|((run, _), _)| sized_ink(run)) || in_word(runs, col))
+			{
 				cx.scene.push_clip(rect, shape.radii(rect));
 				for shaped in shapes.iter().filter(|shaped| shaped.reaches(col)) {
 					cx.scene.glyphs(&shaped.glyphs, &gfx::Paint::Solid(ink));
@@ -1588,6 +1590,12 @@ fn multicell_frac(b: Multicell) -> Option<f32> {
 
 fn is_sized_multicell(b: Multicell, cell_w: Option<u16>) -> bool {
 	b.scale() > 1 || multicell_frac(b).is_some() || cell_w.is_none()
+}
+
+/// A covering cursor needs the shaped ink of this block, not a cell glyph.
+pub(super) fn sized_ink(run: &Run) -> bool {
+	run.multicell
+		.is_some_and(|b| is_sized_multicell(b, char_cols(run)))
 }
 
 fn multicell_scale(b: Multicell) -> f32 {

@@ -2107,6 +2107,14 @@ fn osc66_scaled_text_draws_into_lower_row_and_survives_top_scroll() {
 	assert!(!strip.shapes(0..0).contains(&Some(true)), "top-aligned 1/2 stays in row 0");
 	strip.feed("\x1bc\x1b[?25l\x1b]66;s=2:n=1:d=2:v=1;A\x07");
 	assert!(strip.shapes(0..0).contains(&Some(true)), "bottom-aligned 1/2 reaches row 1");
+	// A cursor over the origin cannot add a second A above the real one
+	// or repaint the real one in the cursor's ink below its box.
+	let top = strip.row_shapes(0.0, 0..0);
+	let bottom = strip.shapes(0..0);
+	strip.feed("\r\x1b[?25h");
+	assert!(!differ(&top, &strip.row_shapes(0.0, 0..1)));
+	strip.feed("\x1b[?25l\x1b[>1;2:1:1 q");
+	assert!(!differ(&bottom, &strip.shapes(0..0)));
 	// A prompt bar gap on row 2 of a 3-row screen pushes the tail down by one
 	// row (`top[0] = -m.h`), so row 0's origin scrolls above the viewport and
 	// `Grid::shows` clears it while row 1 becomes the first visible row.
@@ -2138,6 +2146,9 @@ fn osc66_scaled_text_draws_into_lower_row_and_survives_top_scroll() {
 			cells.frame.hit.is_some_and(|(slot, ..)| slot >= 3),
 			"{label}: hit maps to carried row"
 		);
+		drop(cells);
+		let rect = strip.grid.hit_rect(&strip.doc).expect("carried match");
+		assert_eq!(rect.h, 2.0 * Strip::CELL.h);
 	}
 }
 
