@@ -71,7 +71,7 @@ enum HistoryState {
 	/// `git stash show [-p]`.
 	StashShow { lines: Vec<String> },
 	/// `git blame <path>`.
-	Blame { rows: Vec<OwnedBlameLine>, valid: bool },
+	Blame { rows: Vec<OwnedBlameLine>, valid: bool, date_gaps: usize },
 	/// `git shortlog`.
 	Shortlog { lines: Vec<String> },
 }
@@ -129,9 +129,9 @@ impl Lens for History {
 					items.push(item);
 				}
 			},
-			HistoryState::Blame { rows, valid } => {
+			HistoryState::Blame { rows, valid, date_gaps } => {
 				if *valid {
-					match BlameLine::parse(&line.text) {
+					match BlameLine::parse(&line.text, *date_gaps) {
 						Some(row) => rows.push(row.into_owned()),
 						None => *valid = false,
 					}
@@ -240,12 +240,12 @@ impl Lens for History {
 				};
 				(!files.is_empty()).then(|| build::col(files))
 			},
-			HistoryState::Blame { rows, valid } => {
+			HistoryState::Blame { rows, valid, date_gaps } => {
 				if *valid {
 					let tail_rows: Option<Vec<OwnedBlameLine>> = self
 						.tail
 						.iter()
-						.map(|l| BlameLine::parse(&l.text).map(BlameLine::into_owned))
+						.map(|l| BlameLine::parse(&l.text, *date_gaps).map(BlameLine::into_owned))
 						.collect();
 					tail_rows.and_then(|tail_rows| blame_rows(rows, &tail_rows, now))
 				} else {
@@ -376,7 +376,11 @@ pub fn open(cmd: &Command<'_>) -> Option<Box<dyn Lens>> {
 			if cmd.flag(&porcelain) || rest.iter().any(|a| a == "-c") {
 				return None;
 			}
-			("git.blame", HistoryState::Blame { rows: Vec::new(), valid: true })
+			let date_gaps = cmd
+				.value(&["--date"])
+				.and_then(|s| s.strip_prefix("format:").or_else(|| s.strip_prefix("format-local:")))
+				.map_or(0, |fmt| fmt.split_whitespace().count().saturating_sub(1));
+			("git.blame", HistoryState::Blame { rows: Vec::new(), valid: true, date_gaps })
 		},
 		"shortlog" => {
 			if has_format(cmd) {
@@ -1542,7 +1546,7 @@ fn is_blame_date(s: &str) -> bool {
 
 impl<'a> BlameLine<'a> {
 	/// Reads a blame line, or `None` when `text` isn't one.
-	fn parse(text: &'a str) -> Option<Self> {
+	fn parse(text: &'a str, date_gaps: usize) -> Option<Self> {
 		let (sha, rest) = text.split_once(' ')?;
 		let (boundary, sha) = sha.strip_prefix('^').map_or((false, sha), |s| (true, s));
 		if !is_sha(sha) {
@@ -1559,9 +1563,16 @@ impl<'a> BlameLine<'a> {
 			}
 			from = close + 1;
 		};
+		// The longest built-in dates (ctime and RFC) span six words. Look
+		// for the longest match there, never inside a custom format's last
+		// words: the year in `%d %b %Y` is not a Unix timestamp.
 		let (author, date) = meta
-			.match_indices(' ')
-			.find(|(i, _)| is_blame_date(&meta[i + 1..]))
+			.rmatch_indices(' ')
+			.filter(|(i, _)| !meta[i + 1..].starts_with(' '))
+			.take(6)
+			.skip(date_gaps)
+			.filter(|(i, _)| is_blame_date(&meta[i + 1..]))
+			.last()
 			// Custom `--date=format:` / `--date=human` shapes outside `is_blame_date`
 			// keep the previous first-space-before-a-digit boundary.
 			.or_else(|| {
@@ -2377,19 +2388,18 @@ mod tests {
 
 	#[test]
 	fn blame_reads_boundaries_emails_relative_dates_and_parens_in_code() {
-		let line =
-			BlameLine::parse("^a2cbd77 (<me@can.ac> 2026-09-28 07:48:33 +0200 12) fn main() { (1) }")
-				.expect("blame");
+		let text = "^a2cbd77 (<me@can.ac> 2026-09-28 07:48:33 +0200 12) fn main() { (1) }";
+		let line = BlameLine::parse(text, 0).expect("blame");
 		assert!(line.boundary);
 		assert_eq!(
 			(line.sha, line.author, line.line, line.code),
 			("a2cbd77", "<me@can.ac>", 12, "fn main() { (1) }")
 		);
 		let relative =
-			BlameLine::parse("a2cbd77f4 native/Cargo.toml (can1357 2 days ago             2) x")
+			BlameLine::parse("a2cbd77f4 native/Cargo.toml (can1357 2 days ago             2) x", 0)
 				.expect("blame");
 		assert_eq!((relative.author, relative.date, relative.line), ("can1357", "2 days ago", 2));
-		assert!(BlameLine::parse("a2cbd77f4 native/Cargo.toml 1) [workspace]").is_none());
+		assert!(BlameLine::parse("a2cbd77f4 native/Cargo.toml 1) [workspace]", 0).is_none());
 		let failed = lens("git blame Cargo.toml").expect("recognized");
 		assert!(testing::view(failed, "fatal: no such path 'x' in HEAD\n", 128).is_none());
 	}
@@ -2601,7 +2611,7 @@ mod tests {
 			),
 		];
 		for (text, author, date, number) in cases {
-			let line = BlameLine::parse(text).expect("blame line");
+			let line = BlameLine::parse(text, 0).expect("blame line");
 			assert_eq!((line.author, line.date, line.line), (author, date, number), "{text}");
 		}
 		assert!(epoch("2026-12-24 15:27:07 +0800").is_some());
@@ -2679,7 +2689,7 @@ mod tests {
 			),
 		];
 		for (text, author, date, number) in cases {
-			let line = BlameLine::parse(text).expect("blame line");
+			let line = BlameLine::parse(text, 0).expect("blame line");
 			assert_eq!((line.author, line.date, line.line), (author, date, number), "{text}");
 		}
 
@@ -2713,7 +2723,7 @@ mod tests {
 			),
 		];
 		for (text, author, date, number) in cases {
-			let line = BlameLine::parse(text).expect("blame line");
+			let line = BlameLine::parse(text, 0).expect("blame line");
 			assert_eq!((line.author, line.date, line.line), (author, date, number), "{text}");
 		}
 
@@ -2724,6 +2734,20 @@ mod tests {
 		let commit = cell(&rows[0], "commit");
 		assert!(commit.ends_with(" Alice"), "{commit}");
 		assert_eq!(cell(&rows[0], "age"), "2026/12/24");
+	}
+
+	#[test]
+	fn blame_keeps_a_custom_dates_numeric_suffix_in_the_age_column() {
+		let cmd = "git blame --date='format:%Y %m %d' src/a.txt";
+		let output = "c84588c (Alice 2026 12 24 1) x\n";
+		let node = view(cmd, output);
+		let row = &rows(&node)[0];
+		assert_eq!(cell(row, "commit"), "c84588c Alice");
+		assert_eq!(cell(row, "age"), "2026 12 24");
+
+		let mut live = lens(cmd).expect("recognized");
+		live.tail(testing::lines(output));
+		assert_eq!(live.view(), Some(node));
 	}
 
 	#[test]
