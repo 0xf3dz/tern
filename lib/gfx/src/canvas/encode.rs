@@ -3,7 +3,7 @@
 use stencil_color::PremulRgba;
 
 use super::*;
-use crate::{Vec2, sense::SenseTarget};
+use crate::{Vec2, gpu_types::NONE, sense::SenseTarget};
 
 impl Canvas {
 	/// Puts this plan's instances, data and uniforms where its passes read
@@ -786,7 +786,7 @@ impl Canvas {
 		}
 	}
 
-	/// Bound composites by their parent clips before fragment shading. Keep
+	/// Bound composites by the clips they evaluate before fragment shading. Keep
 	/// the original quad: trimming its vertices changes interpolation rounding
 	/// at gradient-mask hard stops. Rounded edges still use shader coverage.
 	pub(super) fn composite_scissor(&self, draw: &Draw, g: &Globals, scissor: [u32; 4]) -> [u32; 4] {
@@ -801,7 +801,7 @@ impl Canvas {
 		let pad = 0.5 / g.edge + 1.0;
 		for c in &self.bufs.comps[draw.range.start as usize..draw.range.end as usize] {
 			let clip = c.params[2].to_bits();
-			if clip == u32::MAX {
+			if clip == NONE {
 				return scissor;
 			}
 			let clip = clip as usize;
@@ -809,12 +809,20 @@ impl Canvas {
 				// ShapeSet and retained-path records are not rounded-rect bounds.
 				return scissor;
 			}
-			let rect = self.bufs.data[clip];
+			let mut rect = Rect::from(self.bufs.data[clip]);
+			// This pipeline takes a second clip, which can be the smaller one.
+			if draw.pipe == Pipe::CompRRect {
+				let second = c.mask[0].to_bits();
+				if second != NONE {
+					rect = rect.intersect(&Rect::from(self.bufs.data[second as usize]));
+				}
+			}
+			let (from, to) = (rect.origin(), rect.max());
 			for axis in 0..2 {
-				let a = ((rect[axis] - g.origin[axis]) * g.scale - pad)
+				let a = ((from[axis] - g.origin[axis]) * g.scale - pad)
 					.floor()
 					.clamp(scissor[axis] as f32, end[axis] as f32) as u32;
-				let b = ((rect[axis] + rect[axis + 2] - g.origin[axis]) * g.scale + pad)
+				let b = ((to[axis] - g.origin[axis]) * g.scale + pad)
 					.ceil()
 					.clamp(scissor[axis] as f32, end[axis] as f32) as u32;
 				lo[axis] = lo[axis].min(a);

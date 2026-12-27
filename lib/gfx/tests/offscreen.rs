@@ -477,6 +477,11 @@ test_gpu::batch!(shared_device_pixel_regressions:
 	comp_two_clips_matches_direct_fill,
 	path_atlas_fractional_translation_stays_crisp,
 	rotating_and_offscreen_paths_do_not_grow_glyph_atlas,
+	path_atlas_never_evicts_active_glyphs,
+	path_atlas_gives_its_room_to_new_glyphs,
+	repeated_paths_look_like_fresh_ones_in_partial_redraws,
+	path_atlas_respects_antialias_off,
+	path_atlas_promotion_preserves_coverage,
 );
 
 const RED: Rgba = Rgba::new(1.0, 0.0, 0.0, 1.0);
@@ -3573,6 +3578,114 @@ fn path_atlas_never_evicts_active_glyphs() {
 	}
 }
 
+/// Glyphs that fit the atlas on their own fit it beside a repeated path, in
+/// the first frame that draws them: whether the path was cached among the
+/// first glyphs or found their page full.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn path_atlas_gives_its_room_to_new_glyphs() {
+	let gpu = test_gpu::device().expect("GPU device");
+	// Two 16² pages of four 6x6 glyphs each (1 texel gutters).
+	let geometry = AtlasGeometry { page: 16, mono_pages: 2, color_pages: 1 };
+	let path = PathBuilder::from_rect(Rect::new(0.0, 0.0, 6.0, 6.0)).unwrap();
+	let keys: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+	for warm in [1, 5] {
+		let mut renderer = Renderer::with_atlas_geometry(&gpu, geometry);
+		for frame in 0..6u32 {
+			let shown = if frame < 4 { &keys[..warm] } else { &keys[..] };
+			let mut scene = Scene::new(Rgba8::TRANSPARENT);
+			// Varying pixel keeps damage active so every frame replans.
+			scene.fill(
+				Rect::new(68.0, frame as f32, 1.0, 1.0),
+				Radii::ZERO,
+				&Paint::Solid(Rgba::BLACK),
+			);
+			let row: Vec<(u64, u32)> = shown.iter().copied().zip(0..).collect();
+			scene.glyphs(&slotted(&row, 2), &Paint::Solid(Rgba::BLACK));
+			scene.fill_path(
+				&path,
+				FillRule::NonZero,
+				Affine2::from_translation(Vec2::new(2.0, 14.0)),
+				&Paint::Solid(Rgba::BLACK),
+			);
+			let img =
+				renderer.render_to_image(&gpu, &scene, &mut Patterns(0), 70, 24, 1.0, Rgba::WHITE);
+			let what = format!("{warm} glyphs first, frame {frame}");
+			assert!(!renderer.missing_glyphs(), "{what}: every glyph has room");
+			assert_row_at(&img, shown, 2, &what);
+			for (x, y, want) in [(1, 16, 255), (2, 14, 0), (7, 19, 0), (8, 16, 255), (4, 20, 255)] {
+				assert_eq!(img.pixel(x, y).0[0], want, "{what}: path at ({x}, {y})");
+			}
+		}
+	}
+}
+
+/// Translucent, gradient, clipped and faded paths drawn again and again, then
+/// beside a burst of glyphs that fills their atlas page, look like the same
+/// frame from a renderer that never drew them before. Only the right half of
+/// the picture changes, so the frames redraw in part.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn repeated_paths_look_like_fresh_ones_in_partial_redraws() {
+	let gpu = test_gpu::device().expect("GPU device");
+	let circle = PathBuilder::from_circle(Vec2::splat(12.0), 11.0).unwrap();
+	let red = Paint::Solid(Rgba::new(0.9, 0.2, 0.1, 0.5));
+	let blue = Paint::Solid(Rgba::new(0.1, 0.3, 0.9, 0.4));
+	let gradient = Paint::Gradient(Gradient::new(
+		GradientGeometry::Linear { start: Vec2::ZERO, end: Vec2::new(24.0, 0.0) },
+		[Stop { offset: 0.0, color: Rgba::new(1.0, 0.0, 0.0, 0.2) }, Stop {
+			offset: 1.0,
+			color:  Rgba::new(0.0, 0.0, 1.0, 0.9),
+		}],
+	));
+	let stroke = StrokeStyle { width: 2.5, ..StrokeStyle::default() };
+	let make = |frame: u32| {
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		scene.fill(Rect::new(250.0, frame as f32, 1.0, 1.0), Radii::ZERO, &Paint::Solid(Rgba::BLACK));
+		let at = |x, y| Affine2::from_translation(Vec2::new(x, y));
+		scene.fill_path(&circle, FillRule::NonZero, at(130.25, 4.5), &red);
+		// Over the first, at another phase.
+		scene.fill_path(&circle, FillRule::NonZero, at(140.0, 6.75), &blue);
+		scene.fill_path(&circle, FillRule::NonZero, at(168.0, 4.0), &gradient);
+		scene.push_clip(Rect::new(196.5, 7.5, 18.0, 18.0), Radii::all(6.0));
+		scene.stroke_path(&circle, &stroke, at(194.0, 4.0), &red);
+		scene.pop_clip();
+		scene.push_layer(Layer { opacity: 0.5, ..Layer::new(Rect::new(220.0, 0.0, 28.0, 32.0)) });
+		scene.fill_path(&circle, FillRule::NonZero, at(222.0, 4.0), &blue);
+		scene.pop_layer();
+		if frame >= 4 {
+			let glyphs: Vec<_> = (0..42u32)
+				.map(|i| GlyphInstance {
+					key: GlyphKey(u64::from(i)),
+					x:   (132 + i % 14 * 8) as f32,
+					y:   (44 + i / 14 * 8) as f32,
+				})
+				.collect();
+			scene.glyphs(&glyphs, &Paint::Solid(Rgba::BLACK));
+		}
+		scene
+	};
+	// One page, which holds all the glyphs only without the paths.
+	let geometry = AtlasGeometry { page: 64, mono_pages: 1, color_pages: 1 };
+	let mut kept = Renderer::with_atlas_geometry(&gpu, geometry);
+	for frame in 0..8 {
+		let scene = make(frame);
+		let draw = |renderer: &mut Renderer| {
+			renderer.render_to_image(&gpu, &scene, &mut Patterns(0), 256, 64, 1.0, Rgba::WHITE)
+		};
+		let got = draw(&mut kept);
+		assert!(!kept.missing_glyphs(), "frame {frame}: every glyph has room");
+		let want = draw(&mut Renderer::new(&gpu));
+		for y in 0..64 {
+			for x in 0..256 {
+				let (a, b) = (got.pixel(x, y).0, want.pixel(x, y).0);
+				assert!(
+					a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1),
+					"frame {frame} at ({x}, {y}): {a:?}, drawn fresh {b:?}"
+				);
+			}
+		}
+	}
+}
+
 /// With anti-aliasing turned off (`RenderOptions { antialias: false }`), paths
 /// must not promote to the antialiased path atlas and must keep crisp binary
 /// edges across frames.
@@ -3608,9 +3721,9 @@ fn path_atlas_respects_antialias_off() {
 	);
 }
 
-/// Promoting curved, diagonal, stroked, EvenOdd, and subpixel paths into the
-/// mono atlas must not visibly change pixel coverage compared to cold GPU
-/// `path_cov` rendering.
+/// Drawing curved, diagonal, stroked, EvenOdd, and subpixel paths again and
+/// again, from the mono atlas where the device caches them there, must not
+/// visibly change pixel coverage compared to cold GPU `path_cov` rendering.
 #[cfg_attr(not(target_os = "macos"), test)]
 fn path_atlas_promotion_preserves_coverage() {
 	let gpu = test_gpu::device().expect("GPU device");
@@ -3670,10 +3783,6 @@ fn path_atlas_promotion_preserves_coverage() {
 			promoted = Some(img);
 		}
 	}
-	assert!(
-		renderer.memory(0).glyphs > 1024,
-		"expected small smooth paths to promote into the mono atlas"
-	);
 	let cold = cold.unwrap();
 	let promoted = promoted.unwrap();
 	let mut diffs = Vec::new();

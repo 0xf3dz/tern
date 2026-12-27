@@ -422,7 +422,7 @@ impl Canvas {
 				Rect::new((trimmed.x - tx) / sx, (trimmed.y - ty) / sy, trimmed.w / sx, trimmed.h / sy);
 		}
 		if bare && rounded == NONE && rounded2 == NONE {
-			comp.mask = if let Some(fr) = frac {
+			comp.mask = if let Some((fr, _)) = frac {
 				let hx = fr.w * 0.5 / sx;
 				let hy = fr.h * 0.5 / sy;
 				let cx = (fr.x - tx) / sx + hx;
@@ -431,7 +431,9 @@ impl Canvas {
 			} else {
 				[0.0, 0.0, -1.0, -1.0]
 			};
-			comp.params[2] = row_bits(NONE);
+			// The shader reads the clip from `mask`: its record only bounds the
+			// draw (`Canvas::composite_scissor`).
+			comp.params[2] = row_bits(frac.map_or(NONE, |(_, clip)| clip));
 			Some(Pipe::CompEdgeBlit)
 		} else {
 			comp.params[2] = row_bits(rounded);
@@ -580,7 +582,8 @@ impl Canvas {
 	}
 
 	/// Extended clip trimmer allowing up to 2 rounded/fractional-square clips
-	/// (when `allow_extra` is true) or 1 fractional square clip.
+	/// (when `allow_extra` is true) or 1 fractional square clip, returned as
+	/// its rect and data index.
 	fn trim_to_clips_ext(
 		&self,
 		surf: &Surf,
@@ -588,7 +591,7 @@ impl Canvas {
 		bounds: Rect,
 		allow_extra: bool,
 		vertical_fade: bool,
-	) -> Option<(u32, u32, Option<Rect>, Rect)> {
+	) -> Option<(u32, u32, Option<(Rect, u32)>, Rect)> {
 		let mut first = NONE;
 		let mut second = NONE;
 		let mut frac: Option<(Rect, u32)> = None;
@@ -640,7 +643,7 @@ impl Canvas {
 			}
 			clip = parent;
 		}
-		(!trimmed.is_empty()).then_some((first, second, frac.map(|(r, _)| r), trimmed))
+		(!trimmed.is_empty()).then_some((first, second, frac, trimmed))
 	}
 
 	/// Keep the original interpolation for repeats and subpixel alpha changes.
@@ -996,7 +999,8 @@ impl Canvas {
 		} else {
 			None
 		};
-		if let Some((ix, iy, _, _, shape, key)) = atlas_candidate {
+		let mut miss = None;
+		if let Some((ix, iy, phase, rule, shape, key)) = atlas_candidate {
 			match sh.atlas.lookup_path(key) {
 				PathLookup::Empty => return,
 				PathLookup::Placed(slot) => {
@@ -1012,10 +1016,7 @@ impl Canvas {
 					if !quad.intersects(&surf.visible()) {
 						return;
 					}
-					self
-						.caches
-						.path_atlas
-						.note_hit(shape, slot.page_set(), sh.frame);
+					self.caches.path_atlas.mark_seen(shape, sh.frame);
 					let uv = [slot.x as f32 + 1.0, slot.y as f32 + 1.0, cw, ch];
 					let mut p = prim(kind::PATH_ATLAS);
 					p.quad = quad;
@@ -1031,13 +1032,14 @@ impl Canvas {
 					self.push_prim(surf, p, Tex::Dummy);
 					return;
 				},
-				PathLookup::Absent => {},
+				PathLookup::Uncached => {},
+				PathLookup::Absent => miss = Some((phase, rule, key)),
 			}
 		}
 		let Some((bounds, base)) = self.push_path(surf, path, coverage, stroke, transform) else {
 			return;
 		};
-		if let Some((_, _, phase, rule, _, key)) = atlas_candidate
+		if let Some((phase, rule, key)) = miss
 			&& bounds.w * surf.scale <= 128.0
 			&& bounds.h * surf.scale <= 128.0
 		{

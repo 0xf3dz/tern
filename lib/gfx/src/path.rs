@@ -22,7 +22,6 @@ use tiny_skia::{PathSegment, Stroke};
 
 use crate::{
 	Rect,
-	atlas::PageSet,
 	damage::Feed,
 	gpu::{self, BufferDesc, BufferUses},
 	limits::{MAX_BIN_EDGES, MAX_BIN_SPLITS},
@@ -209,8 +208,8 @@ pub fn path_hash(path: &Path) -> u64 {
 	render_path(path).source(path).hash
 }
 
-/// Subpixel phase bins per axis for rasterized path atlas entries
-/// (`0.25` device px per bin, max snap error `0.125` device px).
+/// Subpixel phases per axis of rasterized path atlas entries, `0.25` device px
+/// apart.
 pub const PATH_SUBPIXELS: u32 = 4;
 
 /// Maximum pending path-atlas rasterizations queued per frame per canvas.
@@ -266,33 +265,23 @@ pub const fn path_atlas_key(shape: PathShapeKey, phase: [u8; 2]) -> PathAtlasKey
 
 /// Quantizes `transform.translation` (relative to `origin` at `scale`) into an
 /// integer device-pixel offset and a subpixel phase in `0..PATH_SUBPIXELS`.
-/// Returns `None` unless the translation already sits within `1e-3` device px
-/// of a phase grid point so promoting a path never shifts its edges.
+/// Returns `None` unless the translation lies exactly on the phase grid:
+/// coverage counts discrete samples, so even the smallest shift of an edge
+/// next to one would change the path when it promotes.
 pub fn quantize_path_translation(
 	translation: Vec2,
 	origin: Vec2,
 	scale: f32,
 ) -> Option<([i32; 2], [u8; 2])> {
-	let dev = (translation - origin) * scale;
-	if !dev.is_finite() || dev.x.abs() > 1e7 || dev.y.abs() > 1e7 {
-		return None;
-	}
-	let step = PATH_SUBPIXELS as f32;
-	let sx = dev.x * step;
-	let sy = dev.y * step;
-	let rx = sx.round();
-	let ry = sy.round();
-	if (sx - rx).abs() > 4e-3 || (sy - ry).abs() > 4e-3 {
-		return None;
-	}
-	let qx = rx as i64;
-	let qy = ry as i64;
-	let n = i64::from(PATH_SUBPIXELS);
-	let ix = i32::try_from(qx.div_euclid(n)).ok()?;
-	let iy = i32::try_from(qy.div_euclid(n)).ok()?;
-	let px = qx.rem_euclid(n) as u8;
-	let py = qy.rem_euclid(n) as u8;
-	Some(([ix, iy], [px, py]))
+	// In f64: f32 products round translations just off the grid onto it.
+	let steps = |t: f32, o: f32| {
+		let steps = (f64::from(t) - f64::from(o)) * f64::from(scale) * f64::from(PATH_SUBPIXELS);
+		(steps.fract() == 0.0 && steps.abs() <= 4e7).then_some(steps as i32)
+	};
+	let x = steps(translation.x, origin.x)?;
+	let y = steps(translation.y, origin.y)?;
+	let n = PATH_SUBPIXELS as i32;
+	Some(([x.div_euclid(n), y.div_euclid(n)], [x.rem_euclid(n) as u8, y.rem_euclid(n) as u8]))
 }
 
 #[derive(Debug)]
@@ -316,32 +305,20 @@ pub(crate) struct PathAtlasQueue {
 	seen_curr:  HashSet<PathShapeKey>,
 	seen_frame: u64,
 	pending:    HashMap<PathAtlasKey, PathAtlasRequest>,
-	used_pages: PageSet,
 }
 
 impl PathAtlasQueue {
 	/// Advances the two-frame visibility window on a new frame (only after
-	/// this canvas recorded visible paths), returns pages touched by hits
-	/// since the last prepass, and drains queued promotions.
+	/// this canvas recorded visible paths) and drains queued promotions.
 	pub(crate) fn begin_prepass(
 		&mut self,
 		frame: u64,
-	) -> (PageSet, impl Iterator<Item = PathAtlasRequest> + '_) {
+	) -> impl Iterator<Item = PathAtlasRequest> + '_ {
 		if !self.seen_curr.is_empty() && self.seen_frame != frame {
 			std::mem::swap(&mut self.seen_prev, &mut self.seen_curr);
 			self.seen_curr.clear();
 		}
-		let used = std::mem::take(&mut self.used_pages);
-		(used, self.pending.drain().map(|(_, req)| req))
-	}
-
-	/// Keeps a hit shape admitted across subpixel phase changes and tracks its
-	/// mono-atlas page for LRU touching on the next prepass.
-	pub(crate) fn note_hit(&mut self, shape: PathShapeKey, pages: Option<PageSet>, frame: u64) {
-		self.mark_seen(shape, frame);
-		if let Some(p) = pages {
-			self.used_pages |= p;
-		}
+		self.pending.drain().map(|(_, req)| req)
 	}
 
 	/// Records a visibly drawn cold path and queues rasterization once the
@@ -373,7 +350,8 @@ impl PathAtlasQueue {
 		self.mark_seen(shape, frame);
 	}
 
-	fn mark_seen(&mut self, shape: PathShapeKey, frame: u64) {
+	/// Keeps a visibly drawn shape admitted across subpixel phase changes.
+	pub(crate) fn mark_seen(&mut self, shape: PathShapeKey, frame: u64) {
 		if self.seen_curr.len() < MAX_SEEN_PATH_SHAPES {
 			self.seen_curr.insert(shape);
 			self.seen_frame = frame;
@@ -390,8 +368,10 @@ pub struct RasterizedPath {
 }
 
 pub enum PathRaster {
+	/// Covers nothing for certain: its draw can be dropped.
 	Empty,
 	Raster(RasterizedPath),
+	/// Left to GPU path coverage.
 	Skip,
 }
 
@@ -448,18 +428,12 @@ pub fn rasterize_path_mask(
 		max_x = max_x.max(ta.x).max(tb.x);
 		max_y = max_y.max(ta.y).max(tb.y);
 	}
-	if !min_x.is_finite()
-		|| !min_y.is_finite()
-		|| !max_x.is_finite()
-		|| !max_y.is_finite()
-		|| max_x - min_x <= 1e-4
-		|| max_y - min_y <= 1e-4
-	{
-		return PathRaster::Empty;
-	}
 	let max_dim = max_dim.min(128);
-	if max_x - min_x > f64::from(max_dim)
-		|| max_y - min_y > f64::from(max_dim)
+	// However thin, a path can straddle a sample and cover it, but at such
+	// extents rounding decides whether it does.
+	let extents = 1e-4..=f64::from(max_dim);
+	if !extents.contains(&(max_x - min_x))
+		|| !extents.contains(&(max_y - min_y))
 		|| min_x.abs() > 1e7
 		|| min_y.abs() > 1e7
 	{
@@ -467,13 +441,8 @@ pub fn rasterize_path_mask(
 	}
 	let ox = min_x.floor() as i32;
 	let oy = min_y.floor() as i32;
-	let x1 = max_x.ceil() as i32;
-	let y1 = max_y.ceil() as i32;
-	let cw = (x1.saturating_sub(ox)).max(0) as u32;
-	let ch = (y1.saturating_sub(oy)).max(0) as u32;
-	if cw == 0 || ch == 0 {
-		return PathRaster::Empty;
-	}
+	let cw = (max_x.ceil() as i32 - ox) as u32;
+	let ch = (max_y.ceil() as i32 - oy) as u32;
 	if cw > max_dim || ch > max_dim {
 		return PathRaster::Skip;
 	}
@@ -2793,9 +2762,6 @@ mod tests {
 		};
 		assert_eq!((rf.ox, rf.oy, rf.w, rf.h), (-32, 4, 14, 6));
 
-		// Subpixel phase accepts exact quarter-pixel offsets and rejects
-		// arbitrary fractional translations so promotion never shifts edges.
-		assert!(quantize_path_translation(Vec2::new(0.13, 0.0), Vec2::ZERO, 1.0).is_none());
 		let half_bar = PathBuilder::from_rect(Rect::new(4.5, 2.0, 2.0, 4.0)).unwrap();
 		let ([ix, iy], phase) =
 			quantize_path_translation(Vec2::new(0.5, 0.0), Vec2::ZERO, 1.0).unwrap();
@@ -2827,5 +2793,36 @@ mod tests {
 			panic!("expected rasterized stroked path");
 		};
 		assert_eq!((st.ox, st.oy, st.w, st.h), (9, 3, 10, 8));
+	}
+
+	/// An edge at 4.1245 moved by 0.0009 px crosses the sample at 4.125, so a
+	/// raster that leaves the 0.0009 out covers another sample column.
+	#[test]
+	fn only_translations_exactly_on_the_phase_grid_promote() {
+		let quantize =
+			|x: f32, scale| quantize_path_translation(Vec2::new(x, 0.0), Vec2::ZERO, scale);
+		assert_eq!(quantize(3.75, 1.0), Some(([3, 0], [3, 0])));
+		assert_eq!(quantize(-0.25, 1.0), Some(([-1, 0], [3, 0])));
+		assert_eq!(quantize(10.0, 1.25), Some(([12, 0], [2, 0])));
+		// 10.4 is no f32, so at 1.25 it lands just short of 13.
+		for (x, scale) in [(0.13, 1.0), (0.0009, 1.0), (0.2499, 1.0), (10.4, 1.25)] {
+			assert_eq!(quantize(x, scale), None, "{x} at {scale}");
+		}
+		for x in [f32::NAN, f32::INFINITY, 1e9] {
+			assert_eq!(quantize(x, 1.0), None, "{x}");
+		}
+	}
+
+	/// A sliver narrower than rounding can still lie over a column of samples:
+	/// it must not be taken for a path that draws nothing.
+	#[test]
+	fn a_sliver_over_a_sample_column_is_left_to_the_gpu() {
+		let sliver = PathBuilder::from_rect(Rect::new(4.12498, 2.0, 0.00005, 4.0)).unwrap();
+		let bounds = sliver.bounds();
+		assert!(bounds.x < 4.125 && bounds.right() > 4.125, "{bounds:?}");
+		assert!(matches!(
+			rasterize_path_mask(&sliver, FillRule::NonZero, None, Mat2::IDENTITY, 1.0, [0, 0], 128),
+			PathRaster::Skip
+		));
 	}
 }

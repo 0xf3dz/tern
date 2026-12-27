@@ -1217,11 +1217,7 @@ impl Canvas {
 			return;
 		}
 		let frame = sh.frame;
-		let (used_pages, pending) = self.caches.path_atlas.begin_prepass(frame);
-		if used_pages != 0 {
-			sh.atlas.touch(used_pages, frame);
-		}
-		for req in pending {
+		for req in self.caches.path_atlas.begin_prepass(frame) {
 			sh.atlas.get_path(
 				gpu,
 				req.key,
