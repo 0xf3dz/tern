@@ -608,6 +608,7 @@ mod tests {
 			version,
 			plugins: None,
 			window: None,
+			hosts: None,
 		};
 		assert!(outdated(&welcome(Some("old"), wire::VERSION), "new"));
 		assert!(outdated(&welcome(Some("old"), wire::HANDOFF), "new"), "an older protocol");

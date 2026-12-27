@@ -317,6 +317,9 @@ pub struct Welcome {
 	/// may get another than it asked for);
 	/// `None` before protocol 16.
 	pub window:   Option<String>,
+	/// The remote hosts the last window of this window's key had
+	/// ([`Client::keep_hosts`]); `None` when none said.
+	pub hosts:    Option<Vec<String>>,
 }
 
 /// How a window takes its window key at the daemon
@@ -1363,6 +1366,7 @@ impl Client {
 			plugins,
 			window,
 			room,
+			hosts,
 		} = first
 		else {
 			return Err(io::Error::new(
@@ -1418,7 +1422,7 @@ impl Client {
 				}
 			},
 		)?;
-		let welcome = Welcome { ids, layout, identity, conn, build, version, plugins, window };
+		let welcome = Welcome { ids, layout, identity, conn, build, version, plugins, window, hosts };
 		Ok((Self { shared }, welcome))
 	}
 
@@ -2674,6 +2678,16 @@ impl Client {
 	pub(crate) fn set_plugin_locale(&self, locale: &stencil_i18n::Locale) {
 		if self.level() >= wire::PLUGIN_LOCALE_LEVEL {
 			self.shared.send(&Request::PluginLocale(locale.clone()));
+		}
+	}
+
+	/// Has the daemon keep `hosts`, the addresses of the remote hosts this
+	/// window has, for its key's next window ([`Welcome::hosts`]), if the
+	/// daemon understands [`Request::Hosts`].
+	#[cfg(native)]
+	pub(crate) fn keep_hosts(&self, hosts: Vec<String>) {
+		if self.level() >= wire::WINDOW_HOSTS_LEVEL {
+			self.shared.send(&Request::Hosts(hosts));
 		}
 	}
 

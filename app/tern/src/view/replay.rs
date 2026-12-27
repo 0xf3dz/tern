@@ -163,6 +163,7 @@ pub fn start(app: &mut Tern, dir: &Path) -> Result<(), String> {
 			version:  level,
 			plugins:  None,
 			window:   Some(String::new()),
+			hosts:    None,
 		};
 		let address = if host.address.is_empty() {
 			format!("replay@{}", host.name.replace(char::is_whitespace, "-"))

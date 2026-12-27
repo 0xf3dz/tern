@@ -108,7 +108,7 @@ pub fn state_v7(bytes: &[u8]) -> Result<State, DecodeError> {
 		})
 		.collect::<Result<_, _>>()?;
 	d.end()?;
-	Ok(State { next_block, layouts, theme, surfaces, panes })
+	Ok(State { next_block, layouts, hosts: BTreeMap::new(), theme, surfaces, panes })
 }
 
 /// The header of a `TFJ1` hot-exit journal: the file's path, the text

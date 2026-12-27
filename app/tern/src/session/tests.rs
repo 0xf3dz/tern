@@ -1662,6 +1662,7 @@ fn daemons_get_the_resolved_plugin_locale_on_attachment_and_on_changes() {
 			version:  level,
 			plugins:  None,
 			window:   Some(String::new()),
+			hosts:    None,
 		});
 		sent
 	};
@@ -1717,6 +1718,7 @@ fn a_limited_tabs_panes_start_in_its_sandbox() {
 			version:  level,
 			plugins:  None,
 			window:   Some(String::new()),
+			hosts:    None,
 		};
 		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 		let mut s = Session::new(settings, std::env::temp_dir(), true);
@@ -1797,6 +1799,7 @@ fn a_launch_never_starts_the_panes_its_daemon_runs() {
 			version:  level,
 			plugins:  None,
 			window:   Some(String::new()),
+			hosts:    None,
 		};
 		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 		let mut s = Session::new(settings, std::env::temp_dir(), true);

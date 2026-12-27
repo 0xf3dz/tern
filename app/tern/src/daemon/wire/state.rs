@@ -224,11 +224,11 @@ pub(super) const PANE_FRAMING: usize = 256;
 /// What the daemon keeps on disk so that a daemon started after it ended
 /// can offer its sessions again.
 ///
-/// The next id block, each window key's structure, the theme, the surface
-/// settings and every pane with its screen and scrollback as a welcome
-/// would send them. The state file (`daemon/state/file.rs`) appends each
-/// save to a log; builds before wrote it whole, as the magic `TDS8` and
-/// then a `tern.daemon.State` ([`State::decode`]).
+/// The next id block, each window key's structure and remote hosts, the
+/// theme, the surface settings and every pane with its screen and scrollback
+/// as a welcome would send them. The state file (`daemon/state/file.rs`)
+/// appends each save to a log; builds before wrote it whole, as the magic
+/// `TDS8` and then a `tern.daemon.State` ([`State::decode`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
 	/// The next window's id block (past every saved id).
@@ -236,6 +236,9 @@ pub struct State {
 	/// The structure the last window of each window key sent (JSON), by
 	/// key (empty: the first window).
 	pub layouts:    BTreeMap<String, String>,
+	/// The remote hosts the last window of each window key in `layouts` had
+	/// ([`Request::Hosts`]), by key; a key whose windows never said has none.
+	pub hosts:      BTreeMap<String, Vec<String>>,
 	/// The colors programs had.
 	pub theme:      Theme,
 	/// What the last window said about surfaces, lenses and completion
@@ -399,7 +402,13 @@ impl State {
 			})
 			.sum();
 		let layouts: usize = self.layouts.iter().map(|(k, v)| k.len() + v.len()).sum();
-		PANE_FRAMING + layouts + theme_size(&self.theme) + panes
+		// Each string's tag and length besides.
+		let hosts: usize = self
+			.hosts
+			.iter()
+			.map(|(k, v)| k.len() + 16 + v.iter().map(|a| a.len() + 8).sum::<usize>())
+			.sum();
+		PANE_FRAMING + layouts + hosts + theme_size(&self.theme) + panes
 	}
 }
 

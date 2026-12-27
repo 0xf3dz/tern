@@ -2398,7 +2398,8 @@ impl Session {
 
 	/// Disconnects from remote host `id` but keeps it saved: its sessions
 	/// leave the window (their programs keep running there) and Settings ›
-	/// Hosts lists it with Connect (the next launch still reconnects).
+	/// Hosts lists it with Connect. The window's next launch reconnects only
+	/// the hosts it has ([`Session::keep_hosts`]), a phone's every saved one.
 	pub fn detach_host(&mut self, id: HostId) {
 		if self.take_host(id).is_some() {
 			self.drop_host_state(id);
@@ -2446,6 +2447,9 @@ impl Session {
 		}
 		let at = self.hosts.iter().position(|h| h.id == id)?;
 		let mut host = self.hosts.remove(at);
+		if let Some(recalled) = &mut self.attached.recalled {
+			recalled.retain(|address| address != host.address());
+		}
 		tracing::info!(host = id, "remote daemon detached");
 		if let Some(client) = host.link.client.take() {
 			client.detach();
@@ -2453,14 +2457,18 @@ impl Session {
 		Some(host)
 	}
 
-	/// Reconnects to every host the last session remembered (a relaunch):
-	/// they attach in the background; the one the window showed shows
-	/// again.
+	/// Reconnects to the saved hosts the window had (a relaunch;
+	/// [`Session::recall_hosts`]), every saved one where no daemon of this
+	/// machine keeps them: they attach in the background; the one the window
+	/// showed shows again.
 	pub(super) fn restore_hosts(&mut self, restore: Restore) {
 		if self.ephemeral {
 			return;
 		}
-		let saved = remote::hosts();
+		let mut saved = remote::hosts();
+		if let Some(recalled) = &self.attached.recalled {
+			saved.retain(|h| recalled.contains(&h.spec.to_string()));
+		}
 		// iOS keeps no local structure naming the session shown: the host
 		// shown last shows its own saved one (else the first, when that host
 		// was forgotten since).
@@ -2497,6 +2505,8 @@ impl Session {
 			};
 			self.connect_host(id, ConnectReason::Restore);
 		}
+		// Those no longer saved were forgotten since.
+		self.attached.recalled = Some(Vec::new());
 	}
 
 	/// Applies finished connection attempts; true when any finished.

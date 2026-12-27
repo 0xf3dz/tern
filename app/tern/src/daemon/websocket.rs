@@ -221,13 +221,15 @@ impl Conn {
 					plugins,
 					window,
 					room,
+					hosts,
 				}),
 			) => {
 				let mut shared = Shared::new(Socket(self.socket.clone()));
 				shared.every = self.every;
 				let shared = Arc::new(shared);
 				shared.welcomed(conn, version, room);
-				let welcome = Welcome { ids, layout, identity, conn, build, version, plugins, window };
+				let welcome =
+					Welcome { ids, layout, identity, conn, build, version, plugins, window, hosts };
 				self.screens(panes, shared, welcome);
 			},
 			(Phase::Hello, _) => self.refuse(String::from("the daemon did not say hello")),

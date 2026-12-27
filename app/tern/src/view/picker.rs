@@ -3023,6 +3023,7 @@ mod tests {
 			version:  wire::VERSION,
 			plugins:  None,
 			window:   Some(String::from("2")),
+			hosts:    None,
 		};
 		let host = app
 			.session
@@ -3132,6 +3133,7 @@ mod tests {
 				version:  wire::VERSION,
 				plugins:  None,
 				window:   Some(String::from("2")),
+				hosts:    None,
 			};
 			let host = app
 				.session

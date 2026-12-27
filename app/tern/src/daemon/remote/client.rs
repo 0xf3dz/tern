@@ -2762,6 +2762,7 @@ async fn welcome(session: &mut Session, shared: &Weak<Shared>) -> Result<Welcome
 				plugins,
 				window,
 				room,
+				hosts,
 				panes: _,
 			} => {
 				let state = shared.upgrade().ok_or_else(closed)?;
@@ -2769,7 +2770,17 @@ async fn welcome(session: &mut Session, shared: &Weak<Shared>) -> Result<Welcome
 				// what runs there: git sessions and resource ceilings among
 				// the rest.
 				state.welcomed(conn, version, room);
-				return Ok(Welcome { ids, layout, identity, conn, build, version, plugins, window });
+				return Ok(Welcome {
+					ids,
+					layout,
+					identity,
+					conn,
+					build,
+					version,
+					plugins,
+					window,
+					hosts,
+				});
 			},
 			other => {
 				let state = shared.upgrade().ok_or_else(closed)?;

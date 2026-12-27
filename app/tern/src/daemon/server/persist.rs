@@ -180,6 +180,7 @@ impl Daemon {
 					State {
 						next_block: self.windows.next_block,
 						layouts:    BTreeMap::new(),
+						hosts:      BTreeMap::new(),
 						theme:      self.defaults.looks.theme,
 						surfaces:   self.defaults.told.then_some(self.defaults.looks.surfaces),
 						panes:      Vec::new(),
@@ -227,6 +228,7 @@ impl Daemon {
 			StateDelta {
 				next_block: self.windows.next_block,
 				layouts: self.windows.layouts.clone(),
+				hosts: self.windows.kept_hosts(),
 				theme: self.defaults.looks.theme,
 				surfaces: self.defaults.told.then_some(self.defaults.looks.surfaces),
 				live_ids,
@@ -259,6 +261,7 @@ impl Daemon {
 		self.saves.release().then(|| State {
 			next_block: self.windows.next_block,
 			layouts:    BTreeMap::new(),
+			hosts:      BTreeMap::new(),
 			theme:      self.defaults.looks.theme,
 			surfaces:   self.defaults.told.then_some(self.defaults.looks.surfaces),
 			panes:      Vec::new(),
@@ -347,6 +350,7 @@ impl Daemon {
 		State {
 			next_block: self.windows.next_block,
 			layouts: self.windows.layouts.clone(),
+			hosts: self.windows.kept_hosts(),
 			theme: self.defaults.looks.theme,
 			surfaces: self.defaults.told.then_some(self.defaults.looks.surfaces),
 			panes,
@@ -439,6 +443,7 @@ impl Daemon {
 				(window.clone(), without_panes(&mark_restored(layout, &restored), &lost))
 			})
 			.collect();
+		self.windows.hosts = saved.hosts;
 		self.windows.revise_all();
 		self.tell_notes();
 	}

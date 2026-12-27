@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Windows reopened at launch reconnect only the remote hosts each of them had, not every saved host
+
 ## 1.0.4
 
 ### Added

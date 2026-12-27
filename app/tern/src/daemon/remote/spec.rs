@@ -627,11 +627,85 @@ fn keep_once(hosts: &mut Vec<SavedHost>, host: SavedHost) {
 	}
 }
 
+/// `moved-hosts` in Tern's config directory: the endpoint ids hosts moved
+/// between ([`rekey_saved`]).
+const MOVED_HOSTS: &str = "moved-hosts";
+
+/// Brings `addresses` up to the keys their hosts moved to since they were
+/// kept ([`rekey_saved`]).
+///
+/// For those kept outside Tern's config directory: this machine's daemon
+/// keeps each window's hosts and the one it showed, and any window or `tern`
+/// command may have been the one to move them.
+#[cfg(native)]
+pub fn follow_rekeys<'a>(addresses: impl IntoIterator<Item = &'a mut String>) {
+	if let Some(dir) = crate::settings::config_dir() {
+		follow_rekeys_in(&dir.join(MOVED_HOSTS), addresses);
+	}
+}
+
+/// [`follow_rekeys`] by the moves in the file at `path`, in the order they
+/// were made: a host that moved twice ends at its latest key.
+#[cfg(native)]
+fn follow_rekeys_in<'a>(path: &Path, addresses: impl IntoIterator<Item = &'a mut String>) {
+	let moves = read_moves(path);
+	if moves.is_empty() {
+		return;
+	}
+	for address in addresses {
+		for &(old, new) in &moves {
+			if let Some(moved) = rekeyed_address(address, old, new) {
+				*address = moved;
+			}
+		}
+	}
+}
+
+/// The moves in the file at `path`, oldest first: a tab-separated line each
+/// of the old and the new endpoint id (bad lines skipped).
+#[cfg(native)]
+fn read_moves(path: &Path) -> Vec<(EndpointId, EndpointId)> {
+	let text = std::fs::read_to_string(path).unwrap_or_else(|error| {
+		if error.kind() != io::ErrorKind::NotFound {
+			tracing::warn!(path = %path.display(), error = %error, "cannot read moved hosts");
+		}
+		String::new()
+	});
+	text
+		.lines()
+		.filter_map(|line| {
+			let (old, new) = line.split_once('\t')?;
+			endpoint_id(old).zip(endpoint_id(new))
+		})
+		.collect()
+}
+
+/// Adds the move from `old` to `new` to the file at `path`, once.
+#[cfg(native)]
+fn note_move_in(path: &Path, old: EndpointId, new: EndpointId) -> io::Result<()> {
+	let mut moves = read_moves(path);
+	if moves.contains(&(old, new)) {
+		return Ok(());
+	}
+	moves.push((old, new));
+	let mut text = String::new();
+	for (old, new) in moves {
+		let _ = writeln!(text, "{old}\t{new}");
+	}
+	if let Some(dir) = path.parent() {
+		std::fs::create_dir_all(dir)?;
+	}
+	let tmp = path.with_extension("tmp");
+	std::fs::write(&tmp, text)?;
+	std::fs::rename(&tmp, path)
+}
+
 /// Moves the host of endpoint id `old` to `new` (its new key, which the
 /// old one vouched for) in the files of Tern's config directory that name
 /// it by spec: the hosts file (names kept), the windows picked on it and
 /// the host the window showed last. Each file is replaced atomically, and
-/// only when it named `old`.
+/// only when it named `old`. The move itself is noted for the addresses
+/// kept elsewhere ([`follow_rekeys`]).
 ///
 /// # Errors
 /// The first file that could not be written (the others are still moved).
@@ -640,10 +714,11 @@ pub(super) fn rekey_saved(old: EndpointId, new: EndpointId) -> io::Result<()> {
 	let Some(dir) = crate::settings::config_dir() else {
 		return Ok(());
 	};
+	let noted = note_move_in(&dir.join(MOVED_HOSTS), old, new);
 	let hosts = rekey_hosts_in(&dir.join("hosts"), old, new);
 	let picked = rekey_picked_in(&dir.join("host-windows"), old, new);
 	let last = rekey_last_in(&dir.join("last-host"), old, new);
-	hosts.and(picked).and(last)
+	noted.and(hosts).and(picked).and(last)
 }
 
 /// Spec text `address` moved from endpoint id `old` to `new`, when it
@@ -860,6 +935,28 @@ mod tests {
 			std::fs::read_to_string(dir.path().join("last-host")).expect("read"),
 			format!("me@{new}\n")
 		);
+	}
+
+	/// An address the daemon kept while its host moved on follows every move
+	/// since, its user kept; other addresses stay.
+	#[test]
+	fn a_kept_address_follows_its_hosts_later_keys() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let path = dir.path().join(MOVED_HOSTS);
+		let [first, second, third] = [1, 2, 3].map(|seed| EndpointId::from_seed(&[seed; 32]));
+		let kept = [format!("me@{first}"), second.to_string(), String::from("me@desk:9000")];
+		let mut addresses = kept.clone();
+		follow_rekeys_in(&path, &mut addresses);
+		assert_eq!(addresses, kept, "no host moved yet");
+		for (old, new) in [(first, second), (second, third), (first, second)] {
+			note_move_in(&path, old, new).expect("noted");
+		}
+		follow_rekeys_in(&path, &mut addresses);
+		assert_eq!(addresses, [
+			format!("me@{third}"),
+			third.to_string(),
+			String::from("me@desk:9000")
+		]);
 	}
 
 	#[test]

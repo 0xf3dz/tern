@@ -25,6 +25,7 @@ fn page_routes_follow_forwarding_and_reused_host_slots() {
 			version:  wire::VERSION,
 			plugins:  None,
 			window:   None,
+			hosts:    None,
 		};
 		let id = session
 			.attach_client(address, client.clone(), welcome)

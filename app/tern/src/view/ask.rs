@@ -1187,6 +1187,7 @@ mod tests {
 			version:  wire::VERSION,
 			plugins:  None,
 			window:   Some(String::new()),
+			hosts:    None,
 		});
 		app.session.set_wake(Wake::Noop);
 		let pane = app.session.focus_id().expect("a pane");

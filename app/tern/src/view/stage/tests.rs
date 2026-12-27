@@ -339,6 +339,7 @@ pub(in crate::view) fn asleep() -> Asleep {
 		version:  wire::VERSION,
 		plugins:  None,
 		window:   Some(String::new()),
+		hosts:    None,
 	};
 	let client = Client::replaying(wire::VERSION);
 	app.session.attach(client.clone(), welcome);

@@ -319,6 +319,7 @@ mod tests {
 			version: HANDOFF_LEVEL,
 			plugins: None,
 			window: Some(key.to_owned()),
+			hosts: None,
 		};
 		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 		let mut s = Session::new(settings, std::env::temp_dir(), true);

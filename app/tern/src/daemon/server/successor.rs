@@ -892,6 +892,7 @@ mod tests {
 			state: State {
 				next_block: 3,
 				layouts:    Default::default(),
+				hosts:      Default::default(),
 				theme:      stencil_term::Theme::default(),
 				surfaces:   None,
 				panes:      Vec::new(),

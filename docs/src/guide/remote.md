@@ -64,8 +64,11 @@ Settings › Hosts lists the hosts you use, the ones in your SSH config, and
 the host keys Tern has pinned. **Connection notices** says when a host
 can't be reached or drops. **Remote panes reach localhost on** picks whose
 `localhost` a remote pane's browser blocks open: the remote host's (the
-default) or this machine's. Settings › Sessions › At launch › Reconnect to
-remote hosts attaches the hosts the last window used when Tern starts.
+default) or this machine's. With Settings › Sessions › At launch › Reconnect
+to remote hosts on, each window that reopens when Tern starts reconnects the
+hosts it had; one you disconnected in it stays saved. The first start after an
+update from a Tern that didn't keep each window's hosts reconnects every saved
+host in every window once.
 
 ## Starting an unattended Mac at boot
 

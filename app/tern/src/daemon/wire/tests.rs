@@ -188,6 +188,8 @@ fn every_message_round_trips_through_a_frame() {
 		Request::CloseWindow,
 		Request::FollowViewers,
 		Request::Viewed,
+		Request::Hosts(vec![String::from("me@desk"), String::from("root@[::1]:9000")]),
+		Request::Hosts(Vec::new()),
 		Request::Stop,
 		Request::Upgrade {
 			id:       4,
@@ -469,6 +471,7 @@ fn every_message_round_trips_through_a_frame() {
 			plugins:  Some(String::from("{\"blocks\":[]}")),
 			window:   Some(String::from("2")),
 			room:     Some(Room { cpus: 16, memory_mib: 131_072 }),
+			hosts:    Some(Vec::new()),
 		},
 		Reply::Welcome {
 			ids:      1,
@@ -481,6 +484,7 @@ fn every_message_round_trips_through_a_frame() {
 			plugins:  None,
 			window:   None,
 			room:     None,
+			hosts:    None,
 		},
 		Reply::Snapshot {
 			pane:       2,
@@ -1382,6 +1386,7 @@ fn empty_missing_or_oversized_identity_chains_are_malformed() {
 			window:     None,
 			cpus:       None,
 			memory_mib: None,
+			hosts:      None,
 		})),
 	};
 	assert_eq!(Reply::decode(missing.encode_to_vec().into()), Err(DecodeError::Malformed));
@@ -1573,6 +1578,10 @@ fn state() -> State {
 			(String::new(), String::from("{\"spaces\":[1]}")),
 			(String::from("2"), String::from("{\"spaces\":[2]}")),
 		]),
+		hosts:      BTreeMap::from([
+			(String::new(), Vec::new()),
+			(String::from("2"), vec![String::from("me@desk")]),
+		]),
 		theme:      theme(),
 		surfaces:   Some(SurfaceEnv {
 			lenses: true,
@@ -1763,6 +1772,7 @@ fn a_state_file_a_build_before_the_log_wrote_reads() {
 	let bare = State {
 		next_block: 1,
 		layouts:    BTreeMap::new(),
+		hosts:      BTreeMap::new(),
 		theme:      Theme::default(),
 		surfaces:   None,
 		panes:      Vec::new(),
@@ -1964,9 +1974,11 @@ impl V7 {
 
 #[test]
 fn a_state_file_of_the_previous_encoding_still_reads() {
-	// That encoding predates plugin panes, ACP chats, tab limits,
-	// `--restore` and the commands shells ran or that were cut off.
+	// That encoding predates windows' remote hosts, plugin panes, ACP chats,
+	// tab limits, `--restore` and the commands shells ran or that were cut
+	// off.
 	let mut state = state();
+	state.hosts.clear();
 	for pane in &mut state.panes {
 		pane.plugin = None;
 		pane.acp_session = None;

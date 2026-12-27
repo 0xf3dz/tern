@@ -1210,6 +1210,7 @@ mod tests {
 		let state = State {
 			next_block: 0,
 			layouts:    [(String::new(), String::from(layout))].into(),
+			hosts:      Default::default(),
 			theme:      stencil_term::Theme::default(),
 			surfaces:   None,
 			// Pane 7's program did not come over (its master is gone).

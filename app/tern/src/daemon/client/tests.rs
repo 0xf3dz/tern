@@ -277,6 +277,7 @@ fn a_window_attaches_through_a_daemon_handing_itself_over() {
 				plugins:  None,
 				window:   Some(String::new()),
 				room:     None,
+				hosts:    None,
 			};
 			wire::write_frame(&mut new, &welcome.frame().expect("encodes")).expect("welcomes");
 			new

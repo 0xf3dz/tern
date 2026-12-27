@@ -1092,6 +1092,7 @@ impl Daemon {
 			waits: Vec::new(),
 			windows: Windows {
 				layouts:    BTreeMap::new(),
+				hosts:      BTreeMap::new(),
 				revisions:  HashMap::new(),
 				revision:   0,
 				dropped:    stencil_hash::HashSet::default(),
@@ -2342,7 +2343,7 @@ impl Daemon {
 						self.windows.dropped.insert(client.key.window.clone());
 					}
 					if !client.key.every {
-						self.retire_revision(&client.key.window);
+						self.retire_key(&client.key.window);
 					}
 					// One that left without a hello came all the same.
 					self.life.joined |= !client.conn.ready;
@@ -2732,6 +2733,7 @@ impl Daemon {
 				}
 				self.tell_viewers();
 			},
+			Request::Hosts(hosts) => self.keep_hosts(from, hosts),
 			Request::Focus => {
 				let changed = self.windows.focused.replace(from) != Some(from);
 				let Some(client) = self.clients.get(&from) else {
@@ -3379,6 +3381,9 @@ impl Daemon {
 			key.known = self.revision_of(&key.window);
 			self.welcome_layout(&key.window, first, kind)
 		};
+		let hosts = (kind == ClientKind::Window && !key.every)
+			.then(|| self.windows.hosts.get(&key.window).cloned())
+			.flatten();
 		// A window older than named UI entries or the larger entry limit
 		// hears those plugins failed, with the reason, rather than without
 		// their UI or with one it refuses.
@@ -3480,6 +3485,7 @@ impl Daemon {
 			plugins: catalog,
 			window: Some(client.key.window.clone()),
 			room: crate::limits::this_room(),
+			hosts,
 		}) {
 			return;
 		}
@@ -4358,6 +4364,7 @@ const fn request_kind(request: &Request) -> &'static str {
 		Request::CloseWindow => "close_window",
 		Request::FollowViewers => "follow_viewers",
 		Request::Viewed => "viewed",
+		Request::Hosts(_) => "hosts",
 		Request::ListDir { .. } => "list_dir",
 		Request::CancelList { .. } => "cancel_list",
 		Request::Whoami { .. } => "whoami",

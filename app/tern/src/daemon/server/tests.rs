@@ -1366,6 +1366,62 @@ fn sessions_kept_without_blocks_survive_an_idle_stop_and_a_cold_restore() {
 	assert!(!next.windows.layouts.contains_key("2"));
 }
 
+/// Each window key's remote hosts reach that key's next window, across a
+/// cold restore too, and go once its window closes for good; another
+/// machine's window of the key neither hears nor changes them.
+#[test]
+fn a_windows_remote_hosts_wait_for_its_next_window_until_it_closes_for_good() {
+	let hello = |identity: Option<Identity>, window: &str| Request::Hello {
+		version: wire::VERSION,
+		identity,
+		kind: ClientKind::Window,
+		window: window.to_owned(),
+		fresh: false,
+		every: false,
+	};
+	let hosts = |replies: &[Reply]| match replies {
+		[Reply::Welcome { hosts, .. }, ..] => hosts.clone(),
+		other => panic!("no welcome: {other:?}"),
+	};
+	let desk = vec![String::from("me@desk")];
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	for (id, window, had) in [(1, "", Vec::new()), (2, "2", desk.clone())] {
+		let frames = join(&mut daemon, id);
+		daemon.note(Note::Request(id, hello(None, window)));
+		assert_eq!(hosts(&heard(&frames)), None, "nobody said yet");
+		let structure = format!(r#"{{"panes":[{{"id":{id}}}],"spaces":[1]}}"#);
+		daemon.note(Note::Request(id, Request::Layout(structure)));
+		daemon.note(Note::Request(id, Request::Hosts(had)));
+	}
+	let phone = join(&mut daemon, 3);
+	let chain = Identity::chain(
+		Vec::new(),
+		Hop::new("SHA256:k", Method::SshKey, "100.64.0.2", "server", "me"),
+	);
+	daemon.note(Note::Request(3, hello(Some(chain), "2")));
+	assert_eq!(hosts(&heard(&phone)), None);
+	daemon.note(Note::Request(3, Request::Hosts(Vec::new())));
+	for id in [1, 2, 3] {
+		daemon.note(Note::Gone(id));
+	}
+
+	let saved = daemon.state().expect("structures to save");
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut next = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	next.restore(saved);
+	for (id, window, had) in [(1, "", Vec::new()), (2, "2", desk)] {
+		let frames = join(&mut next, id);
+		next.note(Note::Request(id, hello(None, window)));
+		assert_eq!(hosts(&heard(&frames)), Some(had), "window {window:?}");
+	}
+	next.note(Note::Request(2, Request::CloseWindow));
+	next.note(Note::Gone(2));
+	let reused = join(&mut next, 4);
+	next.note(Note::Request(4, hello(None, "2")));
+	assert_eq!(hosts(&heard(&reused)), None, "a new window of the key has none");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_chat_whose_folder_is_missing_waits_for_it_instead_of_resuming_elsewhere() {

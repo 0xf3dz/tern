@@ -7,10 +7,15 @@ use super::*;
 pub(super) struct Windows {
 	/// The structure the last window of each key sent, by window key.
 	pub(super) layouts:    BTreeMap<String, String>,
+	/// The remote hosts the last window of each key had
+	/// ([`Request::Hosts`]), by window key, until its window closes for
+	/// good or no client uses a key without a structure
+	/// ([`Daemon::retire_key`]).
+	pub(super) hosts:      BTreeMap<String, Vec<String>>,
 	/// The revision of each window key's structure, by window key: what
 	/// `revision` was when it changed last ([`Windows::revise`]), also when
 	/// that left nothing to keep in `layouts`, until no client uses the key
-	/// ([`Daemon::retire_revision`]); a key without one has none (0). A
+	/// ([`Daemon::retire_key`]); a key without one has none (0). A
 	/// script's edit goes in only over the revision it edited
 	/// ([`Request::SwapLayout`]).
 	pub(super) revisions:  HashMap<String, u64>,
@@ -100,11 +105,23 @@ impl Windows {
 		self.every = revision;
 	}
 
-	/// Forgets window key `window`'s structure and whose sizes apply there:
-	/// its window closed for good. Returns the revision the key has without
-	/// one ([`Windows::revise`]).
+	/// The remote hosts to save: those of the keys a launch may reopen,
+	/// which have a structure.
+	pub(super) fn kept_hosts(&self) -> BTreeMap<String, Vec<String>> {
+		self
+			.hosts
+			.iter()
+			.filter(|(window, _)| self.layouts.contains_key(*window))
+			.map(|(window, hosts)| (window.clone(), hosts.clone()))
+			.collect()
+	}
+
+	/// Forgets window key `window`'s structure, its remote hosts and whose
+	/// sizes apply there: its window closed for good. Returns the revision
+	/// the key has without a structure ([`Windows::revise`]).
 	pub(super) fn forget(&mut self, window: &str) -> u64 {
 		self.layouts.remove(window);
+		self.hosts.remove(window);
 		self.sizing.remove(window);
 		self.revise(window)
 	}
@@ -797,23 +814,39 @@ impl Daemon {
 				let _ = client.conn.tx.send(frame.clone());
 			}
 		}
-		self.retire_revision(window);
+		self.retire_key(window);
 		self.saves.relaid = true;
 		self.tell_every(None);
 		self.emit(&Event::LayoutChanged { by });
 	}
 
-	/// Drops window key `window`'s revision once the daemon keeps no
-	/// structure for the key and no client is left to edit over it (one yet
-	/// to be welcomed holds none). The structures together did not change,
-	/// so their revision stays.
-	pub(super) fn retire_revision(&mut self, window: &str) {
+	/// Keeps `hosts` as the remote hosts of client `from`'s window for its
+	/// key's next one ([`Request::Hosts`]). Only a window of the daemon's
+	/// own user has a say: another machine's has hosts of its own.
+	pub(super) fn keep_hosts(&mut self, from: u64, hosts: Vec<String>) {
+		let Some(client) = self
+			.clients
+			.get(&from)
+			.filter(|c| c.conn.kind == ClientKind::Window && !c.key.every && !c.key.closed)
+		else {
+			return;
+		};
+		self.windows.hosts.insert(client.key.window.clone(), hosts);
+		self.saves.relaid = true;
+	}
+
+	/// Drops window key `window`'s revision and remote hosts once the daemon
+	/// keeps no structure for the key and no client is left to edit over it
+	/// (one yet to be welcomed holds none). The structures together did not
+	/// change, so their revision stays.
+	pub(super) fn retire_key(&mut self, window: &str) {
 		let used = self
 			.clients
 			.values()
 			.any(|c| c.conn.ready && !c.key.every && c.key.window == window);
 		if !used && !self.windows.layouts.contains_key(window) {
 			self.windows.revisions.remove(window);
+			self.windows.hosts.remove(window);
 		}
 	}
 
@@ -1105,7 +1138,7 @@ impl Daemon {
 			self.windows.layouts.remove(&window);
 			// A window showing every window may have emptied a key no client
 			// uses: none leaves it later.
-			self.retire_revision(&window);
+			self.retire_key(&window);
 		}
 		#[cfg(hosts)]
 		self.refresh_board_targets();

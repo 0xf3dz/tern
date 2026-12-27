@@ -46,6 +46,9 @@ impl From<&Request> for pb::Request {
 			Request::CloseWindow => Kind::CloseWindow(request::CloseWindow {}),
 			Request::FollowViewers => Kind::FollowViewers(request::FollowViewers {}),
 			Request::Viewed => Kind::Viewed(request::Viewed {}),
+			Request::Hosts(hosts) => Kind::Hosts(request::Hosts {
+				hosts: Some(pb::WindowHosts { addresses: hosts.clone() }),
+			}),
 			Request::ListDir { id, path, depth, dirs_only } => {
 				let (depth, hidden) = match *depth {
 					Depth::Tree => (request::Depth::Tree, false),
@@ -381,6 +384,7 @@ impl TryFrom<pb::Request> for Request {
 			Kind::CloseWindow(_) => Self::CloseWindow,
 			Kind::FollowViewers(_) => Self::FollowViewers,
 			Kind::Viewed(_) => Self::Viewed,
+			Kind::Hosts(m) => Self::Hosts(m.hosts.ok_or(DecodeError::Malformed)?.addresses),
 			Kind::ListDir(m) => Self::ListDir {
 				id:        m.id,
 				path:      m.path,
@@ -680,6 +684,7 @@ impl From<&Reply> for pb::Reply {
 				plugins,
 				window,
 				room,
+				hosts,
 			} => Kind::Welcome(reply::Welcome {
 				ids:        *ids,
 				layout:     layout.clone(),
@@ -692,6 +697,7 @@ impl From<&Reply> for pb::Reply {
 				window:     window.clone(),
 				cpus:       room.map(|r| u32::from(r.cpus)),
 				memory_mib: room.map(|r| r.memory_mib),
+				hosts:      hosts.clone().map(|addresses| pb::WindowHosts { addresses }),
 			}),
 			Reply::Snapshot { pane, cols, rows, exited, keep_open, screen, instance, restart_id } => {
 				Kind::Snapshot(reply::Snapshot {
@@ -1035,6 +1041,7 @@ impl TryFrom<pb::Reply> for Reply {
 					(Some(cpus), Some(memory_mib)) => Some(Room { cpus: u16_of(cpus)?, memory_mib }),
 					_ => None,
 				},
+				hosts:    m.hosts.map(|h| h.addresses),
 			},
 			Kind::Snapshot(m) => Self::Snapshot {
 				pane:       m.pane,
@@ -1483,6 +1490,11 @@ impl From<&State> for pb::State {
 		Self {
 			next_block: state.next_block,
 			layouts:    state.layouts.clone(),
+			hosts:      state
+				.hosts
+				.iter()
+				.map(|(window, hosts)| (window.clone(), pb::WindowHosts { addresses: hosts.clone() }))
+				.collect(),
 			theme:      Some(pb::Theme::from(&state.theme)),
 			surfaces:   state.surfaces.map(pb::SurfaceEnv::from),
 			panes:      state.panes.iter().map(pb::PaneState::from).collect(),
@@ -1497,6 +1509,11 @@ impl TryFrom<pb::State> for State {
 		Ok(Self {
 			next_block: pb.next_block,
 			layouts:    pb.layouts,
+			hosts:      pb
+				.hosts
+				.into_iter()
+				.map(|(window, hosts)| (window, hosts.addresses))
+				.collect(),
 			theme:      pb
 				.theme
 				.map_or_else(|| Ok(Theme::default()), Theme::try_from)?,

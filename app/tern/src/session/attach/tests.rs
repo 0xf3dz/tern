@@ -39,6 +39,7 @@ fn restart_is_one_replacement_even_if_the_mirror_missed_the_wake() {
 		version:  VERSION,
 		plugins:  None,
 		window:   Some(String::new()),
+		hosts:    None,
 	});
 	session.set_wake(stencil_thread::Wake::Noop);
 	let id = session.focus_id().unwrap();
@@ -1730,6 +1731,104 @@ fn a_restart_takes_the_windows_that_quit_even_before_they_left() {
 	drop(quitting);
 }
 
+/// A window from before Tern kept each window's hosts reconnects every
+/// saved one once; from then on its launches reconnect those it had, less
+/// what it disconnected and what was forgotten meanwhile. A launch with
+/// Reconnect to remote hosts off reconnects none and loses none.
+#[cfg(all(hosts, native))]
+#[test]
+fn a_relaunched_window_reconnects_only_the_hosts_it_had() {
+	use std::time::{Duration, Instant};
+
+	use crate::daemon::{remote, wire::ClientKind};
+
+	let dir = tempfile::tempdir().expect("tmp");
+	// SAFETY: nextest runs each test in a process of its own; nothing
+	// else reads the environment here.
+	unsafe { std::env::set_var(crate::settings::CONFIG_DIR_ENV, dir.path()) };
+	// Ports nothing listens on: the connections fail, the hosts stay.
+	let [a, b, c, d] = [1, 2, 3, 4].map(|port| format!("me@127.0.0.1:{port}"));
+	std::fs::write(dir.path().join("hosts"), format!("{a}\n{b}\n{c}\n")).expect("a hosts file");
+	let other = attached(dir.path());
+	let socket = crate::daemon::private_socket(dir.path());
+	let launch = |reconnect_hosts: bool| {
+		let (client, welcome) =
+			Client::connect_as(&socket, ClientKind::Window, "3").expect("window 3 attaches");
+		let settings = crate::settings::Settings {
+			shell: String::from("/bin/sh"),
+			reconnect_hosts,
+			..crate::settings::Settings::default()
+		};
+		let mut s = Session::new(settings, dir.path().to_path_buf(), true);
+		s.ephemeral = false;
+		s.set_window_key(String::from("3"));
+		s.join_daemon(client, welcome);
+		s.set_wake(Wake::Noop);
+		assert!(s.daemon.restore.is_none(), "this machine's side settled");
+		s
+	};
+	let quit = |mut s: Session| {
+		s.leave_daemon();
+		let deadline = Instant::now() + Duration::from_secs(5);
+		let shown = || {
+			let client = other
+				.host(LOCAL)
+				.and_then(|h| h.link.client())
+				.expect("attached");
+			client
+				.inspect()
+				.expect("inspect")
+				.clients
+				.iter()
+				.any(|c| c.window.as_deref() == Some("3"))
+		};
+		while shown() {
+			assert!(Instant::now() < deadline, "window 3 left");
+			thread::sleep(Duration::from_millis(5));
+		}
+	};
+	let has = |s: &Session| -> Vec<String> {
+		s.hosts
+			.iter()
+			.filter(|h| !h.is_local())
+			.map(|h| h.address().to_owned())
+			.collect()
+	};
+	let id = |s: &Session, address: &str| {
+		s.hosts
+			.iter()
+			.find(|h| h.address() == address)
+			.expect("the host")
+			.id
+	};
+
+	let mut s = launch(true);
+	assert_eq!(has(&s), [a.clone(), b.clone(), c.clone()], "nothing kept yet: every saved host");
+	let gone = id(&s, &b);
+	s.detach_host(gone);
+	quit(s);
+
+	// Another window saved a host since.
+	remote::add_host(&d.parse().expect("a spec")).expect("saved");
+	quit(launch(false));
+
+	let s = launch(true);
+	assert_eq!(has(&s), [a.clone(), c.clone()], "neither the disconnected nor the other window's");
+	quit(s);
+
+	remote::remove_host(&a.parse().expect("a spec")).expect("forgotten");
+	let mut s = launch(true);
+	assert_eq!(has(&s), [c.clone()]);
+	s.add_host(&d).expect("added");
+	let gone = id(&s, &c);
+	s.disconnect_host(gone);
+	quit(s);
+
+	let s = launch(true);
+	assert_eq!(has(&s), [d]);
+	quit(s);
+}
+
 #[test]
 fn a_redial_starts_the_daemon_again_unless_its_user_stopped_it() {
 	let launched = std::cell::Cell::new(0);
@@ -1938,6 +2037,7 @@ fn attach_keeps_scrollback_that_arrives_before_a_snapshot_installs() {
 		version:  VERSION,
 		plugins:  None,
 		window:   Some(String::new()),
+		hosts:    None,
 	});
 	client.hear(Reply::Snapshot {
 		pane:       pane_id,

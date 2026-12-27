@@ -1269,6 +1269,8 @@ pub(super) struct StateDelta {
 	pub(super) next_block:  u64,
 	/// Per-window layout JSON map.
 	pub(super) layouts:     BTreeMap<String, String>,
+	/// Per-window remote hosts map ([`State::hosts`]).
+	pub(super) hosts:       BTreeMap<String, Vec<String>>,
 	/// Daemon terminal theme.
 	pub(super) theme:       Theme,
 	/// Last surface environment reported by a window.
@@ -1316,6 +1318,7 @@ impl StateUpdate {
 struct StateMeta {
 	next_block: u64,
 	layouts:    BTreeMap<String, String>,
+	hosts:      BTreeMap<String, Vec<String>>,
 	theme:      Theme,
 	surfaces:   Option<SurfaceEnv>,
 	live_ids:   Vec<u64>,
@@ -1389,6 +1392,7 @@ impl Assembler {
 				StateMeta {
 					next_block: state.next_block,
 					layouts: state.layouts,
+					hosts: state.hosts,
 					theme: state.theme,
 					surfaces: state.surfaces,
 					live_ids,
@@ -1409,6 +1413,7 @@ impl Assembler {
 				StateMeta {
 					next_block: delta.next_block,
 					layouts:    delta.layouts,
+					hosts:      delta.hosts,
 					theme:      delta.theme,
 					surfaces:   delta.surfaces,
 					live_ids:   delta.live_ids,
@@ -1427,6 +1432,7 @@ impl Assembler {
 		State {
 			next_block: meta.next_block,
 			layouts: meta.layouts.clone(),
+			hosts: meta.hosts.clone(),
 			theme: meta.theme,
 			surfaces: meta.surfaces,
 			panes,
@@ -2734,6 +2740,7 @@ mod tests {
 		let state = State {
 			next_block: 1,
 			layouts:    [(String::new(), String::from("{}"))].into(),
+			hosts:      BTreeMap::new(),
 			theme:      stencil_term::Theme::default(),
 			surfaces:   None,
 			panes:      vec![pane(1, 20_000), pane(2, 50)],
@@ -2795,6 +2802,7 @@ mod tests {
 		let meta = assembler.apply(StateUpdateKind::Delta(StateDelta {
 			next_block:  10,
 			layouts:     layout(r#"{"v":1}"#),
+			hosts:       BTreeMap::new(),
 			theme:       Theme::default(),
 			surfaces:    None,
 			live_ids:    vec![1, 2],
@@ -2817,6 +2825,7 @@ mod tests {
 		let _ = assembler.apply(StateUpdateKind::Delta(StateDelta {
 			next_block:  11,
 			layouts:     layout(r#"{"v":2}"#),
+			hosts:       BTreeMap::new(),
 			theme:       Theme::default(),
 			surfaces:    None,
 			live_ids:    vec![1, 2],
@@ -2825,6 +2834,7 @@ mod tests {
 		let meta = assembler.apply(StateUpdateKind::Delta(StateDelta {
 			next_block:  12,
 			layouts:     layout(r#"{"v":3}"#),
+			hosts:       BTreeMap::new(),
 			theme:       Theme::default(),
 			surfaces:    None,
 			live_ids:    vec![1, 2],
@@ -2843,6 +2853,7 @@ mod tests {
 		let meta = assembler.apply(StateUpdateKind::Delta(StateDelta {
 			next_block:  13,
 			layouts:     layout(r#"{"v":4}"#),
+			hosts:       BTreeMap::new(),
 			theme:       Theme::default(),
 			surfaces:    None,
 			live_ids:    vec![2],
@@ -2860,6 +2871,7 @@ mod tests {
 		let meta = assembler.apply(StateUpdateKind::Full(State {
 			next_block: 14,
 			layouts:    BTreeMap::new(),
+			hosts:      BTreeMap::new(),
 			theme:      Theme::default(),
 			surfaces:   None,
 			panes:      Vec::new(),
@@ -2886,6 +2898,7 @@ mod tests {
 			StateDelta {
 				next_block:  5,
 				layouts:     BTreeMap::from([(String::new(), String::from(r#"{"step":1}"#))]),
+				hosts:       BTreeMap::new(),
 				theme:       Theme::default(),
 				surfaces:    None,
 				live_ids:    vec![1, 2],
@@ -2901,6 +2914,7 @@ mod tests {
 			StateDelta {
 				next_block:  6,
 				layouts:     BTreeMap::from([(String::new(), String::from(r#"{"step":2}"#))]),
+				hosts:       BTreeMap::new(),
 				theme:       Theme::default(),
 				surfaces:    None,
 				live_ids:    vec![1, 2],
@@ -2912,6 +2926,7 @@ mod tests {
 			StateDelta {
 				next_block:  7,
 				layouts:     BTreeMap::from([(String::new(), String::from(r#"{"step":3}"#))]),
+				hosts:       BTreeMap::from([(String::new(), vec![String::from("me@desk")])]),
 				theme:       Theme::default(),
 				surfaces:    None,
 				live_ids:    vec![1, 3],
@@ -2923,6 +2938,7 @@ mod tests {
 
 		let loaded = read_state(&path).expect("saved state reads back");
 		assert_eq!(loaded.next_block, 7);
+		assert_eq!(loaded.hosts[""], ["me@desk"]);
 		assert_eq!(loaded.layouts.get("").map(String::as_str), Some(r#"{"step":3}"#));
 		let ids_and_cwds: Vec<(u64, &str)> = loaded
 			.panes
@@ -2957,6 +2973,7 @@ mod tests {
 			State {
 				next_block: 1,
 				layouts:    BTreeMap::from([(String::new(), String::from(r#"{"tabs":[]}"#))]),
+				hosts:      BTreeMap::new(),
 				theme:      Theme::default(),
 				surfaces:   None,
 				panes:      Vec::new(),

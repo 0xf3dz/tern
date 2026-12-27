@@ -1238,6 +1238,7 @@ mod tests {
 		State {
 			next_block: 1,
 			layouts: [(String::new(), String::from("{}"))].into(),
+			hosts: Default::default(),
 			theme: Theme::default(),
 			surfaces: None,
 			panes,

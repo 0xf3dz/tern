@@ -151,6 +151,12 @@ pub enum Request {
 	/// ([`VIEWERS_LEVEL`]), so another window of its key closing for good
 	/// ends nothing. Said once on each connection.
 	Viewed,
+	/// The addresses of the remote hosts this window has now
+	/// ([`WINDOW_HOSTS_LEVEL`]), kept for its key's next window
+	/// ([`Reply::Welcome`]'s `hosts`) until the key's structure goes. Not
+	/// part of the structure, which other machines' windows read and
+	/// rewrite: taken from the daemon's own user's windows alone.
+	Hosts(Vec<String>),
 	/// List a directory on the daemon's machine; answered by
 	/// [`Reply::Dir`] batches carrying the same `id`.
 	ListDir {

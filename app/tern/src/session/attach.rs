@@ -338,6 +338,17 @@ pub(super) struct Attached {
 	/// host to come back ([`Session::wait_for_remote`]).
 	#[cfg(native)]
 	pub(super) remote_first: Option<RemoteFirst>,
+	/// The window's remote hosts as its daemon kept them, less those it
+	/// reconnected ([`Session::restore_hosts`]) or let go since: with
+	/// Reconnect to remote hosts off they stay the window's. `None` until
+	/// this machine's daemon welcomed the window or its hosts were restored
+	/// without one ([`Session::recall_hosts`]).
+	#[cfg(native)]
+	pub(super) recalled:     Option<Vec<String>>,
+	/// The window's remote hosts as this machine's daemon keeps them now
+	/// ([`Session::keep_hosts`]); `None`: it keeps none.
+	#[cfg(native)]
+	kept_hosts:              Option<Vec<String>>,
 }
 
 /// The remote session a window waits for before this machine gets a
@@ -1519,6 +1530,10 @@ impl Session {
 		{
 			self.window_key = key;
 		}
+		#[cfg(native)]
+		if host == LOCAL {
+			self.recall_hosts(welcome.hosts);
+		}
 		let reattach = rejoin || self.host(host).is_some_and(|h| h.link.attached());
 		let Some(h) = self.host_mut(host) else {
 			client.detach();
@@ -1598,7 +1613,8 @@ impl Session {
 			&& !rejoin
 			&& let Some(structure) = &mut saved
 		{
-			let shown = structure.shown.take();
+			let mut shown = structure.shown.take();
+			crate::daemon::remote::follow_rekeys(shown.as_mut().map(|shown| &mut shown.host));
 			let address = shown.as_ref().map(|shown| shown.host.clone());
 			self.daemon.restore_shown(shown);
 			address
@@ -1674,6 +1690,76 @@ impl Session {
 			}
 		}
 		self.watch(host);
+	}
+
+	/// Takes `kept`, the remote hosts this machine's daemon kept for the
+	/// window's key, as the ones to reconnect ([`Session::restore_hosts`]),
+	/// by the keys they go by now. A key no window said its hosts for (a
+	/// window from before Tern kept them, or a new one) has every saved
+	/// host, once: from then on it keeps its own. A daemon that came back
+	/// changes nothing of what the window has.
+	#[cfg(native)]
+	fn recall_hosts(&mut self, kept: Option<Vec<String>>) {
+		if self.ephemeral {
+			return;
+		}
+		if self.attached.recalled.is_none() {
+			let recalled = kept.clone().map_or_else(
+				|| {
+					crate::daemon::remote::hosts()
+						.iter()
+						.map(|h| h.spec.to_string())
+						.collect()
+				},
+				|mut hosts| {
+					crate::daemon::remote::follow_rekeys(&mut hosts);
+					hosts
+				},
+			);
+			self.attached.recalled = Some(recalled);
+		}
+		self.attached.kept_hosts = kept;
+	}
+
+	/// Has this machine's daemon keep the remote hosts the window has, for
+	/// its next launch to reconnect, when they changed since it last heard:
+	/// those in the window, connected or not, and those it has yet to
+	/// reconnect.
+	#[cfg(native)]
+	fn keep_hosts(&mut self) {
+		if self.ephemeral {
+			return;
+		}
+		let Some(recalled) = &self.attached.recalled else {
+			return;
+		};
+		let Some(client) = self
+			.host(LOCAL)
+			.filter(|h| h.link.attached())
+			.and_then(|h| h.link.client())
+		else {
+			return;
+		};
+		let here = || {
+			self
+				.hosts
+				.iter()
+				.filter(|h| !h.is_local())
+				.map(|h| h.address())
+		};
+		let waiting = recalled
+			.iter()
+			.map(String::as_str)
+			.filter(|&address| here().all(|a| a != address));
+		let hosts = here().chain(waiting);
+		if let Some(kept) = &self.attached.kept_hosts
+			&& hosts.clone().eq(kept.iter().map(String::as_str))
+		{
+			return;
+		}
+		let hosts: Vec<String> = hosts.map(str::to_owned).collect();
+		client.keep_hosts(hosts.clone());
+		self.attached.kept_hosts = Some(hosts);
 	}
 
 	/// Whether this machine's default session ([`Session::fresh_host`])
@@ -2128,8 +2214,8 @@ impl Session {
 		}
 	}
 
-	/// Sends each attached host its structure when it changed since last
-	/// time.
+	/// Sends each attached host its structure, and this machine's daemon the
+	/// window's remote hosts, when they changed since last time.
 	pub fn publish(&mut self) {
 		let _span = tracing::trace_span!("session_publish").entered();
 		if self.attached.closed {
@@ -2163,6 +2249,8 @@ impl Session {
 				host.ids.publish(client, json);
 			}
 		}
+		#[cfg(native)]
+		self.keep_hosts();
 		// A tab or focus change re-orders the screens to come at once.
 		let (order, shown) = self.sync_order();
 		self.prioritize(&order, shown);
