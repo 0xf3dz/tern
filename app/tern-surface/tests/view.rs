@@ -8435,6 +8435,25 @@ fn the_composer_bar_shows_only_the_host_chips_it_takes() {
 }
 
 #[test]
+fn a_hibernated_composer_shows_its_last_generation_rate_on_first_paint() {
+	let mut pane = Pane::new();
+	pane.frame(json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+		{"id": "n", "k": "col", "p": {"role": "omp.editor"}, "c": [
+			{"id": "bar", "k": "row", "p": {"role": "omp.composer.bar"}, "c": [
+				{"id": "rate", "k": "rate", "p": {"role": "omp.composer.rate", "value": 29.4, "unit": "tok/s"}},
+			]},
+		]},
+	]}]]));
+	assert!(pane.screen.hibernate_live_surfaces());
+	pane.sync();
+
+	let ui = &pane.app.ui;
+	let rate = pane.el("rate").expect("the last generation rate");
+	assert!(pane.shown(rate));
+	assert_eq!(ui.node(rate).style().computed.number(Property::Opacity), Some(1.0));
+}
+
+#[test]
 fn a_narrow_composer_bar_drops_whole_items_in_order() {
 	let mut pane = Pane::new();
 	pane.frame(json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
