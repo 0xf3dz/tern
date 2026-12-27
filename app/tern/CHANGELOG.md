@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Deleting a file from a git block's changes could remove one outside the repository when its folder had become a symlink
+
 ## 1.0.5
 
 ### Changed

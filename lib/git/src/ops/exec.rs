@@ -420,11 +420,16 @@ fn discard(repo: &Repo, paths: &[String]) -> Result<Outcome, GitError> {
 		.iter()
 		.cloned()
 		.partition(|path| indexed.contains(path.trim_end_matches('/')));
+	// All resolved first: a refused path leaves every file as it was.
+	let untracked = untracked
+		.iter()
+		.map(|path| repo.abs(path))
+		.collect::<Result<Vec<_>, _>>()?;
 	if !tracked.is_empty() {
 		git(repo, &with_paths(&["checkout", "-q"], &tracked))?;
 	}
 	for path in &untracked {
-		remove_path(&repo.abs(path))?;
+		remove_path(path)?;
 	}
 	Ok(toast(tr!("outcome.discarded-files", count = paths.len())))
 }
@@ -445,7 +450,7 @@ fn remove_path(path: &Path) -> Result<(), GitError> {
 /// Deletes a worktree file.
 fn delete_file(repo: &Repo, path: &str) -> Result<Outcome, GitError> {
 	let path = required(path, "error.empty-path")?;
-	std::fs::remove_file(repo.abs(path))?;
+	std::fs::remove_file(repo.abs(path)?)?;
 	Ok(toast(tr!("outcome.deleted-item", name = path)))
 }
 
@@ -475,7 +480,7 @@ fn untrack_args(paths: &[String]) -> Vec<&str> {
 /// Appends `pattern` to the root `.gitignore` unless a line already equals it.
 fn ignore(repo: &Repo, pattern: &str) -> Result<Outcome, GitError> {
 	let pattern = required(pattern, "error.empty-ignore-pattern")?;
-	let file = repo.abs(".gitignore");
+	let file = repo.root.join(".gitignore");
 	let mut content = match std::fs::read_to_string(&file) {
 		Ok(content) => content,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1118,14 +1123,14 @@ pub mod tests {
 
 		/// Writes a worktree file (creating directories).
 		pub fn write(&self, path: &str, content: &str) {
-			let file = self.repo.abs(path);
+			let file = self.repo.root.join(path);
 			std::fs::create_dir_all(file.parent().unwrap()).unwrap();
 			std::fs::write(file, content).unwrap();
 		}
 
 		/// Reads a worktree file.
 		pub fn read(&self, path: &str) -> Option<String> {
-			std::fs::read_to_string(self.repo.abs(path)).ok()
+			std::fs::read_to_string(self.repo.root.join(path)).ok()
 		}
 
 		/// Stages everything and commits; returns the new id.
@@ -1353,7 +1358,7 @@ pub mod tests {
 		assert!(t.staged().is_empty());
 
 		let t = TempRepo::with_commit();
-		std::fs::remove_file(t.repo.abs("a.txt")).unwrap();
+		std::fs::remove_file(t.repo.root.join("a.txt")).unwrap();
 		t.write("b*.txt", "literal\n");
 		t.write("bb.txt", "other\n");
 		t.exec(Op::Stage(vec![String::from("a.txt"), String::from("b*.txt")]));
@@ -1804,6 +1809,62 @@ pub mod tests {
 
 		t.exec(Op::DeleteFile(String::from("keep.txt")));
 		assert_eq!(t.read("keep.txt"), None);
+	}
+
+	#[test]
+	fn deleting_and_discarding_refuse_paths_outside_the_worktree() {
+		let t = TempRepo::with_commit();
+		let outside = t.dir.join("outside.txt");
+		std::fs::write(&outside, "outside\n").unwrap();
+		for path in ["../outside.txt", "sub/../../outside.txt", outside.to_str().unwrap(), "."] {
+			for op in [Op::DeleteFile(path.to_owned()), Op::Discard(vec![path.to_owned()])] {
+				assert!(execute(&t.repo, &op).is_err(), "{op:?}");
+				assert!(outside.exists(), "{op:?}");
+				assert_eq!(t.read("a.txt").as_deref(), Some("one\n"), "{op:?}");
+			}
+		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn deleting_a_file_of_a_folder_replaced_by_a_symlink_keeps_the_targets_file() {
+		let t = TempRepo::new();
+		t.write("dir/a.txt", "one\n");
+		t.commit("first");
+		let target = t.dir.join("target");
+		std::fs::rename(t.repo.root.join("dir"), &target).unwrap();
+		std::os::unix::fs::symlink(&target, t.repo.root.join("dir")).unwrap();
+		// What the Changes list offers Delete and Discard on.
+		assert!(t.git(&["status", "--porcelain"]).contains(" D dir/a.txt"));
+
+		assert!(execute(&t.repo, &Op::DeleteFile(String::from("dir/a.txt"))).is_err());
+		assert!(target.join("a.txt").exists());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn discarding_never_follows_a_symlink() {
+		let t = TempRepo::with_commit();
+		let target = t.dir.join("target");
+		let victim = target.join("victim");
+		std::fs::create_dir_all(&victim).unwrap();
+		let link = t.repo.root.join("link");
+		std::os::unix::fs::symlink(&target, &link).unwrap();
+		t.write("a.txt", "changed\n");
+
+		let paths = vec![String::from("a.txt"), String::from("link/victim")];
+		assert!(execute(&t.repo, &Op::Discard(paths)).is_err());
+		assert!(victim.exists());
+		assert_eq!(
+			t.read("a.txt").as_deref(),
+			Some("changed\n"),
+			"a refused discard changes nothing"
+		);
+
+		// The link itself goes, also when named like a folder.
+		t.exec(Op::Discard(vec![String::from("link/")]));
+		assert!(link.symlink_metadata().is_err());
+		assert!(victim.exists());
 	}
 
 	#[test]
