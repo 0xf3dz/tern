@@ -155,20 +155,14 @@ async fn handle(server: Arc<Server>, direct: Option<Direct>, arriving: Arriving)
 	conn.close(0, b"bye");
 	#[cfg(unix)]
 	if let Some(mut child) = attached.login {
-		// Closing its input ends the login; reap it off the loop.
-		drop(child.stdin.take());
 		let pid = child.id();
-		let reaped = stencil_os::unblock_long(
-			"tern-login-reaper",
-			stencil_thread::Qos::Background,
-			move || child.wait(),
-		);
-		match reaped.await {
-			Ok(Ok(status)) => {
+		// Closing its input ends the login.
+		drop(child.stdin.take());
+		match child.wait().await {
+			Ok(status) => {
 				tracing::debug!(program = "tern", pid, status = %status, "login helper exited");
 			},
-			Ok(Err(error)) => tracing::warn!(pid, error = %error, "cannot reap login helper"),
-			Err(error) => tracing::error!(pid, error = %error, "login helper reaper failed"),
+			Err(error) => tracing::warn!(pid, error = %error, "cannot reap login helper"),
 		}
 	}
 }

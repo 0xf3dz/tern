@@ -15,30 +15,35 @@
 //!    (logging when it cannot);
 //! 4. builds the login environment ([`login_env`]) and from it the socket the
 //!    user's daemon uses ([`crate::daemon::socket_path_in`]);
-//! 5. connects there if the daemon runs — and has one of an older packaged
-//!    build become this one in place, every program running on
-//!    ([`upgrade_outdated`]: after `tern remote update` restarted the service,
-//!    each user's daemon follows as their first window reconnects) — else,
-//!    unless the user stopped their sessions at the machine (the client hears
-//!    so: [`session_daemon`]), starts `tern daemon` as the user — new session,
-//!    `setlogin` (macOS), the user's groups ([`groups`]), gid, uid, home, the
-//!    login environment, no descriptor but its standard three
-//!    ([`close_inherited`]) — and waits for it;
+//! 5. looks whether the daemon runs there. If so, a child that became the user
+//!    ([`spawn_as`]) has one of an older packaged build become this one in
+//!    place, every program running on ([`upgrade_own`]: after `tern remote
+//!    update` restarted the service, each user's daemon follows as their first
+//!    window reconnects). Else, unless the user stopped their sessions at the
+//!    machine (the client hears so: [`session_daemon`]), starts `tern daemon`
+//!    as the user and waits for it;
 //! 6. prints `ready SOCKET` (or `error MESSAGE`) and waits for end of input,
 //!    then marks the `utmpx` record dead and closes the PAM session.
 //!
 //! The daemon outlives the helper, as a `tmux` started over SSH outlives its
 //! session: its programs keep running between connections.
+//!
+//! Whatever listens on the user's socket is the user's to choose, so root
+//! only connects to it, for so long ([`CONNECT`]), and reads nothing from it.
 
 use std::{
 	ffi::{CStr, CString, OsString},
 	io::{self, BufRead as _, Write as _},
-	os::unix::{fs::MetadataExt as _, net::UnixStream, process::CommandExt as _},
+	os::{
+		fd::OwnedFd,
+		unix::{fs::MetadataExt as _, net::UnixStream, process::CommandExt as _},
+	},
 	path::Path,
-	process::{Child, Command, ExitCode, Stdio},
+	process::{Child, Command, ExitCode, ExitStatus, Stdio},
 	time::{Duration, Instant},
 };
 
+use socket2::{Domain, SockAddr, Socket, Type};
 use stencil_login::env::basics;
 use stencil_os::user::{Account, Env};
 
@@ -53,6 +58,12 @@ use crate::daemon::{
 const KEPT: [&str; 3] = ["LANG", "LC_ALL", "TZ"];
 /// How long a freshly started daemon gets to answer.
 const STARTUP: Duration = Duration::from_secs(5);
+/// How long a user's socket gets to take a connection: a listener that
+/// accepts none leaves its queue full, and Linux then waits for room.
+const CONNECT: Duration = Duration::from_secs(2);
+/// How long [`upgrade_own`] gets in its child: past what its own waits (the
+/// handshake, the hand-over) add up to for a daemon that means well.
+const UPGRADE: Duration = Duration::from_secs(20);
 /// The window key the helper's own look at a running daemon uses: no
 /// window shows it, so the daemon sends it no screens.
 const UPGRADE_KEY: &str = "tern-remote-login";
@@ -151,7 +162,8 @@ pub(super) fn login_env(
 /// or an impostor's socket).
 ///
 /// # Errors
-/// When nothing listens there, or it belongs to someone else.
+/// When nothing listens there or takes the connection within [`CONNECT`],
+/// or it belongs to someone else.
 pub(super) fn connect_owned(socket: &Path, uid: libc::uid_t) -> io::Result<UnixStream> {
 	let owner = std::fs::symlink_metadata(socket)?.uid();
 	if owner != uid {
@@ -160,7 +172,7 @@ pub(super) fn connect_owned(socket: &Path, uid: libc::uid_t) -> io::Result<UnixS
 			format!("{} belongs to uid {owner}", socket.display()),
 		));
 	}
-	let stream = UnixStream::connect(socket)?;
+	let stream = connect_within(socket, CONNECT)?;
 	let peer = stencil_os::user::peer_uid(&stream)?;
 	if peer != uid {
 		return Err(io::Error::new(
@@ -169,6 +181,25 @@ pub(super) fn connect_owned(socket: &Path, uid: libc::uid_t) -> io::Result<UnixS
 		));
 	}
 	Ok(stream)
+}
+
+/// Connects to `socket`, waiting at most `within` for room in its queue.
+/// `within` stays the connection's write timeout.
+fn connect_within(socket: &Path, within: Duration) -> io::Result<UnixStream> {
+	let stream = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+	// Linux bounds connecting by it too; macOS refuses at once instead.
+	stream.set_write_timeout(Some(within))?;
+	stream.connect(&SockAddr::unix(socket)?)?;
+	Ok(UnixStream::from(OwnedFd::from(stream)))
+}
+
+/// `tern daemon --remote-upgrade` (run by [`session_daemon`] as the
+/// account): [`upgrade_outdated`] for this user's daemon on `socket`.
+pub(in crate::daemon) fn upgrade_own(socket: &Path) {
+	match connect_owned(socket, stencil_os::user::uid()) {
+		Ok(daemon) => upgrade_outdated(daemon),
+		Err(error) => tracing::warn!(error = %error, "cannot reach the session daemon"),
+	}
 }
 
 /// Has the user's running daemon, reached on `daemon`, become this build
@@ -213,12 +244,33 @@ fn outdated(welcome: &Welcome, commit: &str) -> bool {
 		&& welcome.version <= wire::VERSION
 }
 
-/// Starts `tern daemon --remote-login` as `account`: a new session, its
-/// login name (macOS), its groups, gid and uid, its home, exactly `env`.
-fn start_daemon_as(
+/// What a `tern daemon` started as the account is for ([`spawn_as`]).
+#[derive(Clone, Copy, Debug)]
+enum Task {
+	/// To be the account's session daemon.
+	Serve,
+	/// To have the one that runs become this build ([`upgrade_own`]).
+	Upgrade,
+}
+
+impl Task {
+	/// The option that asks for it.
+	const fn option(self) -> &'static str {
+		match self {
+			Self::Serve => "--remote-login",
+			Self::Upgrade => "--remote-upgrade",
+		}
+	}
+}
+
+/// Starts `tern daemon` for `task` as `account`: a new session, its login
+/// name (macOS), its groups ([`groups`]), gid and uid, its home, exactly
+/// `env`, no descriptor but its standard three ([`close_inherited`]).
+fn spawn_as(
 	account: &Account,
 	groups: Vec<libc::gid_t>,
 	env: &[(String, String)],
+	task: Task,
 	socket: &Path,
 ) -> io::Result<Child> {
 	let exe = std::env::current_exe()?;
@@ -228,7 +280,7 @@ fn start_daemon_as(
 	let (uid, gid) = (account.uid, account.gid);
 	let mut command = Command::new(exe);
 	command
-		.args(["daemon", "--remote-login", "--socket"])
+		.args(["daemon", task.option(), "--socket"])
 		.arg(socket)
 		.env_clear()
 		.envs(env.iter().map(|(k, v)| (k, v)))
@@ -269,11 +321,28 @@ fn start_daemon_as(
 	command
 		.spawn()
 		.inspect(|child| {
-			tracing::debug!(program = "tern", pid = child.id(), "login daemon process spawned");
+			tracing::debug!(program = "tern", pid = child.id(), ?task, "login daemon process spawned");
 		})
 		.inspect_err(|error| {
-			tracing::error!(error = %error, "cannot spawn login daemon process");
+			tracing::error!(error = %error, ?task, "cannot spawn login daemon process");
 		})
+}
+
+/// Waits up to `within` for `child` to exit, else kills it (`None`); it is
+/// reaped either way.
+fn finish(mut child: Child, within: Duration) -> io::Result<Option<ExitStatus>> {
+	let deadline = Instant::now() + within;
+	loop {
+		if let Some(status) = child.try_wait()? {
+			return Ok(Some(status));
+		}
+		if Instant::now() >= deadline {
+			child.kill()?;
+			child.wait()?;
+			return Ok(None);
+		}
+		std::thread::sleep(Duration::from_millis(5));
+	}
 }
 
 /// Marks every descriptor above the standard three close-on-exec, so
@@ -402,8 +471,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
 	})
 }
 
-/// Attach to a running daemon even during a stop. Otherwise the child
-/// checks for stopped sessions after dropping root, before it serves.
+/// Attach to a running daemon even during a stop, once a child without root
+/// had it upgraded; one that fails or runs late leaves the daemon as it is.
+/// Otherwise the child checks for stopped sessions after dropping root,
+/// before it serves.
 ///
 /// # Errors
 /// What the client hears: that its sessions were stopped, or that the
@@ -414,11 +485,17 @@ fn session_daemon(
 	env: &[(String, String)],
 	socket: &Path,
 ) -> Result<(), String> {
-	if let Ok(daemon) = connect_owned(socket, account.uid) {
-		upgrade_outdated(daemon);
+	if connect_owned(socket, account.uid).is_ok() {
+		match spawn_as(account, groups, env, Task::Upgrade, socket)
+			.and_then(|child| finish(child, UPGRADE))
+		{
+			Ok(Some(status)) => tracing::debug!(%status, "looked at the session daemon's build"),
+			Ok(None) => tracing::warn!("the session daemon's upgrade ran late"),
+			Err(error) => tracing::warn!(%error, "cannot look at the session daemon's build"),
+		}
 		return Ok(());
 	}
-	let mut child = start_daemon_as(account, groups, env, socket).map_err(|error| {
+	let mut child = spawn_as(account, groups, env, Task::Serve, socket).map_err(|error| {
 		stencil_i18n::tr!(
 			"daemon.remote_login.start_session",
 			error = stencil_i18n::Arg::display(&error),
@@ -516,7 +593,6 @@ mod tests {
 		SOCKET_ENV,
 		identity::{Hop, Method},
 		state,
-		wire::{Reply, Request},
 	};
 
 	/// A made-up account.
@@ -659,6 +735,40 @@ mod tests {
 		assert_eq!(other.kind(), io::ErrorKind::PermissionDenied);
 	}
 
+	/// A listener that accepts nobody cannot hold root in `connect`.
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_full_queue_does_not_hold_a_connect() {
+		use std::os::fd::AsRawFd as _;
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let path = dir.path().join("d.sock");
+		let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+		// SAFETY: listen on a socket `listener` keeps open; again only
+		// shortens its queue.
+		assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+		let brief = Duration::from_millis(50);
+		let _queued = connect_within(&path, brief).expect("the queue holds one");
+		let full = connect_within(&path, brief).expect_err("no room");
+		assert_eq!(full.kind(), io::ErrorKind::WouldBlock);
+	}
+
+	#[test]
+	fn a_child_that_runs_late_is_killed_and_reaped() {
+		let sh = |script: &str| {
+			Command::new("sh")
+				.args(["-c", script])
+				.spawn()
+				.expect("sh runs")
+		};
+		let done = finish(sh("exit 3"), Duration::from_secs(10)).expect("waits");
+		assert_eq!(done.and_then(|status| status.code()), Some(3));
+		let late = sh("exec sleep 60");
+		let pid = late.id();
+		assert_eq!(finish(late, Duration::from_millis(50)).expect("waits"), None);
+		assert!(!stencil_os::process::alive(pid));
+	}
+
 	#[test]
 	fn a_login_cannot_report_a_marker_only_the_helper_can_see() {
 		let home = tempfile::tempdir().expect("tmp");
@@ -677,7 +787,8 @@ mod tests {
 	}
 
 	/// A stop holds once its daemon is gone: until then a login attaches,
-	/// and the daemon tells it to quit.
+	/// and the daemon tells it to quit. The helper, root in a real login,
+	/// says nothing to the socket itself.
 	#[test]
 	fn a_daemon_that_still_runs_is_attached_though_its_sessions_are_held() {
 		let home = tempfile::tempdir().expect("tmp");
@@ -688,27 +799,9 @@ mod tests {
 		let peer = stencil_thread::Builder::new("test-login", stencil_thread::Qos::User)
 			.spawn(move || {
 				let (mut stream, _) = listener.accept().expect("attached");
-				if crate::commit().is_none() {
-					return;
-				}
-				let hello = wire::read_frame(&mut stream).expect("hello");
-				assert!(matches!(
-					Request::decode(hello.into()),
-					Ok(Request::Hello { kind: ClientKind::Window, window, .. }) if window == UPGRADE_KEY
-				));
-				let welcome = Reply::Welcome {
-					ids:      1 << 20,
-					layout:   None,
-					panes:    0,
-					identity: Identity::local(),
-					conn:     1,
-					build:    None,
-					version:  wire::VERSION,
-					plugins:  None,
-					window:   Some(UPGRADE_KEY.to_owned()),
-					room:     None,
-				};
-				wire::write_frame(&mut stream, &welcome.frame().expect("encodes")).expect("welcomes");
+				let mut said = Vec::new();
+				io::Read::read_to_end(&mut stream, &mut said).expect("reads");
+				assert!(said.is_empty(), "{said:?}");
 			})
 			.expect("spawn");
 		let me = Account { uid: stencil_os::user::uid(), ..account() };

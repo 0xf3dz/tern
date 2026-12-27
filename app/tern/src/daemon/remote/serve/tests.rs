@@ -40,6 +40,49 @@ use crate::daemon::{
 	wire::{self, Reply, Request, Route},
 };
 
+/// A login helper that never answers is given up on and ended; one that
+/// answers is heard.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_silent_login_helper_is_given_up_on() {
+	use std::process::Stdio;
+
+	let helper = |script: &str| {
+		tokio::process::Command::new("sh")
+			.args(["-c", script])
+			.stdin(Stdio::piped())
+			.stdout(Stdio::piped())
+			.spawn()
+			.expect("sh runs")
+	};
+	let long = Duration::from_secs(30);
+
+	let silent = helper("exec cat");
+	let pid = silent.id().expect("runs");
+	let error = attach::ready(silent, Duration::from_millis(50))
+		.await
+		.expect_err("says nothing");
+	assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+	tokio::time::timeout(long, async {
+		while stencil_os::process::alive(pid) {
+			tokio::time::sleep(Duration::from_millis(5)).await;
+		}
+	})
+	.await
+	.expect("ended and reaped");
+
+	let refused = attach::ready(helper("echo error no such user"), long)
+		.await
+		.expect_err("refused");
+	assert_eq!(refused.to_string(), "login: no such user");
+
+	let (socket, mut child) = attach::ready(helper("echo ready /run/a b.sock; exec cat"), long)
+		.await
+		.expect("ready");
+	assert_eq!(socket, Path::new("/run/a b.sock"));
+	assert!(child.try_wait().expect("asks").is_none(), "it holds the login open");
+}
+
 #[test]
 fn arguments_parse_and_authorized_keys_are_user_mode_only() {
 	let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
