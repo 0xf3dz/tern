@@ -21,6 +21,7 @@ mod files_open_folder;
 mod files_width;
 mod git_review_cursor;
 mod host_toggles;
+mod language_list;
 mod lightbox_phone;
 mod math_input;
 mod mission_blocks;
