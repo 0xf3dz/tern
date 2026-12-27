@@ -331,6 +331,12 @@ impl Keys {
 	pub(super) const fn inserts(&self) -> bool {
 		self.inserts
 	}
+
+	/// Whether text-editing command `command` applies to the focused composer
+	/// now ([`applies`]), read from the commands [`Self::of`] already checked.
+	pub(super) fn applies_command(&self, command: EditCommand) -> bool {
+		self.takes.contains(&command)
+	}
 }
 
 /// Whether text-editing command `command` applies to the focused composer
@@ -352,7 +358,7 @@ fn reads_pastes(app: &Tern) -> bool {
 		app.session
 			.pane(id)
 			.and_then(|p| p.term.as_ref())
-			.is_some_and(|t| t.screen().paste_events())
+			.is_some_and(|t| t.with_screen_summary(|s| s.paste_events))
 	})
 }
 
