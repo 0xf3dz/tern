@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
+
 ### Fixed
 
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open

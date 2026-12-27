@@ -861,7 +861,7 @@ fn moving_a_tabs_only_pane_into_another_tab_closes_the_empty_tab() {
 }
 
 #[test]
-fn panes_moved_into_a_tab_fill_it_in_rows_like_new_blocks() {
+fn panes_moved_into_a_tab_fill_it_evenly_like_new_blocks() {
 	let mut s = session();
 	s.stage_size = stencil_math::Size::new(2560.0, 1440.0);
 	let first = s.focus_id().expect("a pane");
@@ -880,9 +880,9 @@ fn panes_moved_into_a_tab_fill_it_in_rows_like_new_blocks() {
 	assert_eq!(s.tabs.len(), 1);
 	assert_eq!(s.tabs[0].root.layout(layout::FULL).0, [
 		(first, rect(0.0, 0.0)),
+		(moved[2], rect(0.0, 0.5)),
 		(moved[0], rect(0.5, 0.0)),
-		(moved[1], rect(0.0, 0.5)),
-		(moved[2], rect(0.5, 0.5)),
+		(moved[1], rect(0.5, 0.5)),
 	]);
 }
 
