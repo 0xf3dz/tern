@@ -266,8 +266,13 @@ pub fn perform(app: &mut Tern, target: Target) -> bool {
 			let in_tab = app.session.tab_of(id).is_some();
 			super::file::close_now(app, id);
 			// A covered pane can return, a PiP can land, or a tab can have
-			// opened while the close question was up.
-			if in_tab && app.session.tabs.is_empty() {
+			// opened while the close question was up. A deleted note or canvas
+			// keeps the window while its toast offers Undo.
+			if in_tab
+				&& app.session.tabs.is_empty()
+				&& !super::file::note_undo_pending(app)
+				&& !super::canvas::undo_pending(app)
+			{
 				if !app.session.panes.is_empty() {
 					// Parked panes can still be running.
 					close(app, Target::Window);
@@ -369,7 +374,8 @@ pub(super) fn blocks(app: &Tern, target: Target) -> Vec<u64> {
 			.filter(|t| t.space == id)
 			.flat_map(|t| t.blocks())
 			.collect(),
-		Target::Window => s.tabs.iter().flat_map(|t| t.blocks()).collect(),
+		// Parked blocks too: no tab holds those.
+		Target::Window => s.panes.iter().map(|p| p.id).collect(),
 	}
 }
 
