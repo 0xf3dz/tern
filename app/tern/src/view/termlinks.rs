@@ -31,7 +31,8 @@
 //! nothing, since nothing here can reach its files. Existence is asked of
 //! [`crate::pathlink::Exists`] (this machine's worker, else the host's
 //! hub): until it answers there is no underline, and a click made
-//! meanwhile opens when the answer comes (within [`ARM_MS`]).
+//! meanwhile opens when the answer comes (within [`ARM_MS`]), unless a newer
+//! press or key came first.
 //!
 //! A pointer move with the modifier held reuses the row it read (the row's
 //! characters and columns, read again only when the row, the scroll or the
@@ -56,6 +57,7 @@ use std::{
 
 use serde_json::{Value, json};
 use stencil_math::Vec2;
+use stencil_platform::{Event, Host};
 use stencil_term::{Screen, SurfaceMode, SurfaceState};
 use stencil_termview::{
 	Grid,
@@ -64,6 +66,7 @@ use stencil_termview::{
 use stencil_ui::{
 	Document, EventKind, Modifiers, NodeId, PointerButton, Tag, css::Property as P, gfx::Rect, ui,
 };
+use stencil_window::{Extension, Lent};
 
 use super::{
 	Tern,
@@ -463,6 +466,41 @@ impl PendingOpen {
 			return exists.get(file.host, &file.path);
 		}
 		Some(kind)
+	}
+}
+
+/// The user went on to something else: a link clicked before it no longer
+/// opens over it.
+pub(super) fn interrupt(app: &mut Tern) {
+	app.links.armed = None;
+}
+
+/// Ends a clicked link's wait at the next press or key ([`interrupt`]). It
+/// hears the window's events before anything handles them, so also a press
+/// no element gets (on a scrollbar, a window drag).
+#[derive(Default)]
+pub struct Interrupts;
+
+impl<D: 'static> Extension<D> for Interrupts {
+	fn host_event(
+		&mut self,
+		_host: Option<&mut Host>,
+		mut doc: Lent<'_>,
+		event: Event,
+	) -> Result<bool, Event> {
+		// A key an input method takes comes as text only. The second press of
+		// a double ⌘-click goes on with the first.
+		let went_on = match &event {
+			Event::Key { key, down: true, repeat: false, .. } => key.modifier().is_none(),
+			Event::PointerDown { clicks, mods, .. } => *clicks < 2 || !link_mod(*mods),
+			Event::Text(_) => true,
+			Event::Preedit { text, .. } => !text.is_empty(),
+			_ => false,
+		};
+		if went_on && let Some(app) = doc.any().downcast_mut::<Tern>() {
+			interrupt(app);
+		}
+		Err(event)
 	}
 }
 
