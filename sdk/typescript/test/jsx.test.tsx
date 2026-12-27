@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { html, node, Node, plain, span, ui, View, type Renderable } from '../src/index.js';
+import { bar, sparkline } from '../src/plain.js';
 
 /** A node (or span) as JSON without ids. */
 function json(value: unknown): unknown {
@@ -491,6 +492,21 @@ describe('plain', () => {
 
    test('ansi escapes are stripped', () => {
       expect(plain([ui.ansi('\x1b[31mred\x1b[0m\r\nnext')])).toBe('red\nnext');
+   });
+   test('sizes that are no width are drawn all the same', () => {
+      for (const cols of [-1, 0, Number.NaN]) {
+         expect(plain([ui.rule()], cols)).toBe('-'.repeat(40));
+      }
+      expect(bar(0.5, -1)).toBe('[] 50%');
+      expect(bar(undefined, Infinity)).toBe(`[${'-'.repeat(20)}]`);
+      expect(bar(Number.NaN, 4)).toBe('[----]');
+      expect(sparkline([0, Number.NaN, 10], 0, 10)).toBe('▁▁█');
+      expect(sparkline([0, Number.NaN, 5, Infinity])).toBe('▁▁██');
+   });
+   test('a series of any length is drawn', () => {
+      const long = sparkline(Array.from({ length: 1_000_000 }, (_, i) => i % 8));
+      expect(long.length).toBe(1_000_000);
+      expect(long.slice(0, 8)).toBe('▁▂▃▄▅▆▇█');
    });
    test('ansi loses escapes with intermediate and private final bytes', () => {
       // `tput sgr0` (`ESC ( B`), the keypad modes `less` sets (`ESC =`, `ESC >`),

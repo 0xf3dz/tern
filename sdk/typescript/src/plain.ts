@@ -137,7 +137,7 @@ function shellLines(p: JsonObject): string[] {
    };
    const out = list(presentation, 'rows').map(row);
    const output = prop(presentation, 'output');
-   if (output) out.push(...output.split('\n'));
+   if (output) for (const line of output.split('\n')) out.push(line);
    const message = prop(presentation, 'message');
    if (message) out.push(message);
    return out;
@@ -145,10 +145,11 @@ function shellLines(p: JsonObject): string[] {
 
 /** `[####----] 50%` for a fraction, `[--------]` when unknown. */
 export function bar(value: number | undefined, width = 20): string {
-   if (value === undefined) return `[${'-'.repeat(width)}]`;
+   const w = width < Infinity ? Math.max(0, width) : 20;
+   if (value === undefined || Number.isNaN(value)) return `[${'-'.repeat(w)}]`;
    const v = Math.min(1, Math.max(0, value));
-   const fill = Math.round(v * width);
-   return `[${'#'.repeat(fill)}${'-'.repeat(width - fill)}] ${Math.round(v * 100)}%`;
+   const fill = Math.round(v * w);
+   return `[${'#'.repeat(fill)}${'-'.repeat(w - fill)}] ${Math.round(v * 100)}%`;
 }
 
 /** A duration in ms as `short` (`3m 05s`) or `clock` (`3:05`) reads it. */
@@ -189,14 +190,20 @@ const SPARKS = '▁▂▃▄▅▆▇█';
 
 /** Values as a block sparkline, scaled to `min`..`max` (default: their own range). */
 export function sparkline(values: readonly number[], min?: number, max?: number): string {
-   if (values.length === 0) return '';
-   const lo = min ?? Math.min(...values);
-   const hi = max ?? Math.max(...values);
-   const span = hi - lo;
+   let least = Infinity;
+   let most = -Infinity;
+   for (const v of values) {
+      if (!Number.isFinite(v)) continue;
+      least = Math.min(least, v);
+      most = Math.max(most, v);
+   }
+   const lo = min ?? least;
+   const span = (max ?? most) - lo;
    let out = '';
    for (const v of values) {
       const at = span > 0 ? Math.round(((v - lo) / span) * (SPARKS.length - 1)) : 0;
-      out += SPARKS[Math.min(SPARKS.length - 1, Math.max(0, at))];
+      // `|| 0`: a value that isn't a number is drawn lowest.
+      out += SPARKS[Math.min(SPARKS.length - 1, Math.max(0, at || 0))];
    }
    return out;
 }
@@ -306,7 +313,7 @@ class Plain {
    readonly cols: number;
 
    constructor(cols: number) {
-      this.cols = cols;
+      this.cols = cols > 0 ? cols : 80;
    }
 
    /** The lines of a list of trees, one after another. */
@@ -845,7 +852,7 @@ class Plain {
       const visit = (node: Tree, depth: number, marker: string): void => {
          if (node.kind !== 'el') {
             end();
-            out.push(...this.lines(node));
+            for (const own of this.lines(node)) out.push(own);
             return;
          }
          const tag = prop(node.props, 'tag') || 'div';
@@ -858,7 +865,7 @@ class Plain {
                else row.children.forEach(walk);
             };
             node.children.forEach(walk);
-            out.push(...columns(rows));
+            for (const row of columns(rows)) out.push(row);
             return;
          }
          if (tag === 'hr') {
