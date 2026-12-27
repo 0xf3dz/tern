@@ -129,11 +129,16 @@ impl AllowedHosts {
 		Ok(Self(entries))
 	}
 
-	/// Permits only HTTP(S) URLs without user information, to an allowed host.
+	/// Permits HTTP(S) URLs without user information to an allowed host, and
+	/// the documents that load nothing themselves: `about:blank` and
+	/// `about:srcdoc` (their own loads are checked like any other).
 	pub fn permits(&self, uri: &str) -> bool {
 		let Ok(url) = url::Url::parse(uri) else {
 			return false;
 		};
+		if url.scheme() == "about" {
+			return matches!(url.path(), "blank" | "srcdoc");
+		}
 		if !matches!(url.scheme(), "http" | "https")
 			|| !url.username().is_empty()
 			|| url.password().is_some()
@@ -243,7 +248,6 @@ mod tests {
 			("file://allowed.example/a", false),
 			("data:text/html,test", false),
 			("javascript:void(0)", false),
-			("about:blank", false),
 			("ftp://allowed.example/a", false),
 		] {
 			assert_eq!(hosts.permits(uri), allowed, "navigation: {uri}");
@@ -259,6 +263,10 @@ mod tests {
 			};
 			assert_eq!(action, Some(expected), "content rule: {uri}");
 		}
+		// Blank and inline documents reach navigation policy, never the rules.
+		assert!(hosts.permits("about:blank#a"));
+		assert!(hosts.permits("about:srcdoc"));
+		assert!(!hosts.permits("about:config"));
 		assert!(!hosts.permits("https://allowed.example:invalid/"));
 		assert!(
 			!AllowedHosts::new(Vec::new())

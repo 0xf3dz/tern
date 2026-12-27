@@ -681,14 +681,15 @@ impl Inner {
 		Ok(())
 	}
 
-	/// Whether the active [`WebCall::Allow`] policy keeps `uri` out.
+	/// Whether the active [`WebCall::Allow`] policy keeps `uri` out (the
+	/// page's private origin, serving only the file the host opened, stays in).
 	fn blocks(&self, uri: &str) -> bool {
 		self
 			.state
 			.borrow()
 			.allow
 			.as_ref()
-			.is_some_and(|allow| !allow.permits(uri))
+			.is_some_and(|allow| !Scope::owns(self.id, uri) && !allow.permits(uri))
 	}
 
 	/// A navigation of the page or a frame starts: canceled and reported

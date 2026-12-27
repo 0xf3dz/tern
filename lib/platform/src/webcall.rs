@@ -161,7 +161,8 @@ pub enum WebCall {
 	Downloads(Option<PathBuf>),
 	/// Restricts navigations and network subresource loads to HTTP(S) URLs
 	/// without user information at these hosts (exact host names or
-	/// `*.example.com` for a domain and its subdomains). Reports blocked
+	/// `*.example.com` for a domain and its subdomains); `about:blank` and
+	/// `about:srcdoc` documents still open. Reports blocked
 	/// navigations ([`WebPageEvent::Blocked`]); `None` clears the restriction.
 	/// Answers [`WebAnswer::Done`] once in force.
 	Allow(Option<Vec<String>>),
