@@ -288,12 +288,18 @@ impl Wheel {
 		let take = |acc: &mut f32, amount: f32| {
 			// Bounded before it is added: a huge scroll would overflow the
 			// carry to infinity, and every later scroll would stay there.
-			*acc += if amount.is_finite() {
+			let delta = if amount.is_finite() {
 				(amount * unit).clamp(-MAX_WHEEL_UNITS, MAX_WHEEL_UNITS)
 			} else {
 				0.0
 			};
-			let whole = acc.trunc().clamp(-MAX_WHEEL_UNITS, MAX_WHEEL_UNITS);
+			// Send a capped delta directly: adding it to the carry can
+			// round a fraction up to a whole unit.
+			if delta.abs() == MAX_WHEEL_UNITS {
+				return delta as i32;
+			}
+			*acc += delta;
+			let whole = acc.trunc();
 			*acc -= whole;
 			whole as i32
 		};
@@ -468,6 +474,15 @@ mod tests {
 			assert_eq!(wheel.add(0.0, 0.0, true), (0, 0));
 			assert_eq!(wheel.add(1.0, -1.0, true), (120, 120));
 		}
+	}
+
+	#[test]
+	fn huge_scroll_keeps_the_fraction_of_a_pixel() {
+		let mut wheel = Wheel::default();
+		assert_eq!(wheel.add(0.82, -0.82, false), (0, 0));
+		assert_eq!(wheel.add(f32::MAX, -f32::MAX, false), (1_000_000, 1_000_000));
+		assert_eq!(wheel.add(0.0, 0.0, false), (0, 0));
+		assert_eq!(wheel.add(0.02, -0.02, false), (1, 1));
 	}
 
 	#[test]
