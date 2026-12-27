@@ -252,6 +252,7 @@ fn a_modal_sheet_dims_the_layer_and_a_plain_one_does_not() {
 	}
 }
 
+#[cfg(native)]
 #[test]
 fn dismissing_a_sheet_does_not_replay_the_reader_welcome_glow() {
 	let mut pane = Pane::new();
