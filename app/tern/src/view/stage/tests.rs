@@ -531,6 +531,209 @@ fn a_phone_mounts_a_tab_only_as_it_shows() {
 	}
 }
 
+/// A phone whose host runs an omp chat in each of three tabs, the first in
+/// front, and the panes (tagged ids).
+struct PhoneHost {
+	app:    Tern,
+	client: Client,
+	sent:   std::sync::Arc<parking_lot::Mutex<Vec<wire::Request>>>,
+	panes:  Vec<u64>,
+	seq:    u64,
+}
+
+impl PhoneHost {
+	fn new() -> Self {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let (client, sent) = crate::daemon::client::recording_every(wire::VERSION);
+		app.session.attach(client.clone(), Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(414.0, 896.0, 2.0);
+		crate::view::phone::Script::Phone(None)
+			.run(&mut app)
+			.unwrap();
+		app.session.new_tab();
+		app.session.new_tab();
+		let panes: Vec<u64> = app.session.tabs.iter().map(|t| t.focus).collect();
+		app.session.select_tab(0);
+		app.render();
+		let mut host = Self { app, client, sent, panes, seq: 1 };
+		host.client.hear(wire::Reply::Panes {
+			epoch: 7,
+			panes: host.panes.iter().map(|&p| Self::native(p)).collect(),
+		});
+		for at in 0..3 {
+			host.send_screen(at);
+		}
+		host
+	}
+
+	const fn native(pane: u64) -> u64 {
+		crate::session::hosts::native(pane)
+	}
+
+	/// The daemon answers a sync of tab `at`'s pane with its whole screen.
+	fn send_screen(&mut self, at: usize) {
+		let pane = Self::native(self.panes[at]);
+		self.client.hear(wire::Reply::Snapshot {
+			pane,
+			cols: 80,
+			rows: 24,
+			exited: None,
+			keep_open: false,
+			screen: bytes::Bytes::from(chat_screen(3).save_live()),
+			instance: 1,
+			restart_id: 0,
+		});
+		self.client.hear(wire::Reply::Synced {
+			pane,
+			seq: self.seq,
+			lines: 0,
+			replayed: false,
+			gone: false,
+			generation: 0,
+			child_pid: None,
+		});
+		for _ in 0..200 {
+			self.app.stage.reclaim_terms(&mut self.app.session);
+			self.app.session.poll();
+			if !self.client.screen_waits(pane) {
+				break;
+			}
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
+	}
+
+	/// The program of tab `at`'s pane writes `bytes`.
+	fn output(&mut self, at: usize, bytes: &'static [u8]) {
+		self.seq += 1;
+		self.client.hear(wire::Reply::Output {
+			pane:   Self::native(self.panes[at]),
+			seq:    self.seq,
+			bytes:  bytes::Bytes::from_static(bytes),
+			credit: 0,
+		});
+		self.app.stage.reclaim_terms(&mut self.app.session);
+		self.app.session.poll();
+	}
+
+	/// Shows tab `at` on the frame at `t` ms.
+	fn show(&mut self, at: usize, t: f64) {
+		self.app.session.select_tab(at);
+		self.app.render();
+		frame_at(&mut self.app, t);
+		deliver(&mut self.app);
+	}
+
+	fn outlined(&mut self) -> Vec<bool> {
+		self.app.stage.reclaim_terms(&mut self.app.session);
+		self
+			.panes
+			.iter()
+			.map(|&p| self.app.session.pane(p).expect("a pane").outlined())
+			.collect()
+	}
+
+	fn mounted(&self, at: usize) -> bool {
+		self
+			.app
+			.stage
+			.surfaces(self.panes[at])
+			.is_some_and(|v| !v.is_empty())
+	}
+
+	/// Whether the window asked for tab `at`'s whole screen since last asked.
+	fn asked(&self, at: usize) -> bool {
+		let pane = Self::native(self.panes[at]);
+		std::mem::take(&mut *self.sent.lock())
+			.iter()
+			.any(|r| matches!(r, wire::Request::Sync { pane: p, have: None, .. } if *p == pane))
+	}
+}
+
+/// A phone holds the chat it shows; of the others it follows only who runs
+/// there. One loads as its tab shows, stays for a quick way back, and goes
+/// again once it was out of sight a while.
+#[test]
+fn a_phone_loads_a_chat_as_its_tab_shows_and_lets_it_go_again() {
+	let mut phone = PhoneHost::new();
+	assert_eq!(phone.outlined(), [false, true, true]);
+	let away = phone.app.session.pane(phone.panes[1]).expect("a pane");
+	assert!(away.is_agent() && away.chat_surface(), "a chat still, typed at a shell");
+
+	phone.asked(1);
+	phone.show(1, 100.0);
+	assert!(phone.asked(1));
+	assert!(!phone.mounted(1), "nothing of an outline is drawn as its chat");
+	phone.send_screen(1);
+	phone.app.render();
+	frame_at(&mut phone.app, 108.33);
+	deliver(&mut phone.app);
+	assert!(phone.mounted(1));
+
+	phone.show(0, 200.0);
+	assert_eq!(phone.outlined(), [false, false, true], "a quick way back");
+	assert!(!phone.asked(0), "the first tab's never went");
+	outlast(&mut phone.app, 200.0);
+	assert_eq!(phone.outlined(), [false, true, true]);
+	assert!(!phone.mounted(1));
+}
+
+/// A memory warning takes the chats out of sight at once, not the one shown;
+/// each loads again as it shows.
+#[test]
+fn a_memory_warning_on_a_phone_takes_the_chats_out_of_sight() {
+	let mut phone = PhoneHost::new();
+	phone.show(1, 100.0);
+	phone.send_screen(1);
+	phone.show(0, 200.0);
+	assert_eq!(phone.outlined(), [false, false, true]);
+	phone
+		.app
+		.system_event(&SystemEvent::Power(PowerEvent::LowMemory));
+	assert_eq!(phone.outlined(), [false, true, true]);
+	phone.asked(1);
+	phone.show(1, 300.0);
+	assert!(phone.asked(1));
+}
+
+/// A chat out of sight that asks something loads, since the answers offered
+/// come from what it shows, and stays through a memory warning until it is
+/// answered. A turn ending there still counts.
+#[test]
+fn a_chat_asking_out_of_sight_loads_on_a_phone() {
+	let mut phone = PhoneHost::new();
+	let away = phone.panes[2];
+	phone.asked(2);
+	phone.output(2, b"\x1b]7501;state=blocked:kind=question:app=omp:msg=T2s/\x07");
+	phone.app.render();
+	phone.app.session.poll();
+	assert!(phone.asked(2));
+	phone.send_screen(2);
+	phone.output(2, b"\x1b]7501;state=blocked:kind=question:app=omp:msg=T2s/\x07");
+	assert_eq!(phone.outlined(), [false, true, false]);
+	phone
+		.app
+		.system_event(&SystemEvent::Power(PowerEvent::LowMemory));
+	assert_eq!(phone.outlined(), [false, true, false]);
+
+	let turns =
+		|phone: &PhoneHost, pane| phone.app.session.pane(pane).expect("a pane").signals.turns;
+	let (before, outline) = (turns(&phone, phone.panes[1]), phone.panes[1]);
+	phone.output(1, b"\x1b]7501;state=working:app=omp\x07\x1b]7501;state=done:app=omp\x07");
+	assert_eq!(turns(&phone, outline), before + 1);
+	assert!(phone.app.session.pane(away).is_some());
+}
+
 /// The touch client, `width` px wide, with one tab.
 fn touch_client(width: f32) -> Tern {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };

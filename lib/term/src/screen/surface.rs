@@ -226,6 +226,9 @@ impl Screen {
 	/// keeping it in the blob cache too (and for this screen's own mirrors,
 	/// which its blobless output doesn't carry it to either).
 	pub(crate) fn store_relayed_blob(&mut self, blob: RelayedBlob) {
+		if self.outlined {
+			return;
+		}
 		if let Some(dir) = &self.config.blob_cache {
 			blob_cache::save(dir, &blob.id, Arc::clone(&blob.bytes));
 		}
@@ -938,6 +941,10 @@ impl Screen {
 	/// One whole program → terminal message.
 	fn surface_message(&mut self, message: &Message) {
 		let verb = message.verb.as_str();
+		// An outline knows which surfaces are open, not what they hold.
+		if self.outlined && matches!(verb, "b" | "f" | "s") {
+			return;
+		}
 		if verb == "b" {
 			self.surface_blob(message);
 			return;
@@ -1283,8 +1290,10 @@ impl Screen {
 	/// Applies a native frame without disturbing the byte parser. Returns
 	/// false for a body that cannot be sent to a mirror (oversize/too deep).
 	pub fn apply_surface_frame(&mut self, frame: &crate::surface::Frame) -> bool {
-		let enabled =
-			self.tsp.surfaces.env.enabled || self.tsp.block_surfaces || self.tsp.surfaces_restoring;
+		let enabled = !self.outlined
+			&& (self.tsp.surfaces.env.enabled
+				|| self.tsp.block_surfaces
+				|| self.tsp.surfaces_restoring);
 		if enabled && let Some(msg) = self.tsp.surfaces.chunks.interrupt() {
 			self.surface_error(None, None, msg);
 		}
@@ -1564,6 +1573,11 @@ impl Screen {
 		let Some(surface) = self.tsp.surfaces.get(key) else {
 			return;
 		};
+		// An outline keeps no scrollback, so a session's anchor leaving it
+		// says nothing about the session, which the host's screen still has.
+		if self.outlined && surface.mode == SurfaceMode::Inline {
+			return;
+		}
 		if surface.listens() {
 			let gone = json!({"ev": "gone", "sf": surface.id, "ids": [surface.id]});
 			self.surface_reply("e", &gone);
@@ -1819,6 +1833,27 @@ impl Screen {
 		{
 			line.surface = None;
 		}
+	}
+
+	/// Leaves of the surfaces what an outline keeps ([`Screen::outline`]):
+	/// each program session and screen surface as it was opened, its document
+	/// empty. Lens blocks and flow output are only their documents.
+	pub(super) fn outline_surfaces(&mut self) {
+		let gone: Vec<SurfaceId> = self
+			.tsp
+			.surfaces
+			.list
+			.iter()
+			.filter(|s| matches!(s.mode, SurfaceMode::Block | SurfaceMode::Flow))
+			.map(Surface::key)
+			.collect();
+		for key in gone {
+			self.remove_surface(key);
+		}
+		self.tsp.surfaces.empty_documents();
+		self.tsp.acks.clear();
+		self.tsp.relayed_blobs = Vec::new();
+		self.tsp.missing_blobs = Vec::new();
 	}
 
 	/// Evicts under the retention budget: closed surfaces whole (lens blocks

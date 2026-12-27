@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Tern could run out of memory and close on a phone when the computer had many tabs open
+
 ## 1.0.5
 
 ### Changed

@@ -227,9 +227,10 @@ const LAG_MS: f64 = 16.0;
 /// [`Warming`]): the window takes input and draws between them.
 const WARM_GAP_MS: f64 = 100.0;
 
-/// How long (ms) a sleeping pane keeps its terminal and views after it left
-/// sight ([`let_go`]): coming back to its tab sooner shows them as they were,
-/// where rebuilding a long transcript holds up a frame.
+/// How long (ms) a sleeping pane, or any on a phone, keeps its terminal and
+/// views after it left sight ([`let_go`]): coming back to its tab sooner
+/// shows them as they were, where rebuilding a long transcript holds up a
+/// frame.
 const LINGER_MS: f64 = 30_000.0;
 /// The most frames a warm-up takes ([`Warming`]): its views fill their
 /// windows a few blocks a frame ([`tern_surface::View::pace`]); views
@@ -734,8 +735,8 @@ struct PaneView {
 	/// pane not placed lets go of its views when memory runs short
 	/// ([`shed`]).
 	placed:    bool,
-	/// When (document ms) it lets go of its terminal and views, for a
-	/// sleeping pane out of sight that holds any ([`LINGER_MS`]).
+	/// When (document ms) it lets go of its terminal and views, for a pane
+	/// out of sight that can ([`LINGER_MS`], [`PaneView::can_let_go`]).
 	lets_go:   Option<f64>,
 	/// Coalesces writes to the grid and the program's surface views.
 	pace:      PanePace,
@@ -747,6 +748,19 @@ struct PaneView {
 }
 
 impl PaneView {
+	/// Whether, out of sight, it holds a terminal or views its daemon brings
+	/// back as it shows: a sleeping pane's, or on a phone any pane's that
+	/// nothing else reads ([`Session::can_outline`]).
+	fn can_let_go(&self, session: &Session) -> bool {
+		let Some(pane) = session.pane(self.id) else {
+			return false;
+		};
+		if pane.hibernated {
+			return pane.term.is_some() || !self.surfaces.is_empty();
+		}
+		session.can_outline(self.id) || (!self.surfaces.is_empty() && pane.outlined())
+	}
+
 	/// The live surface owns key dispatch and, while a sheet covers it,
 	/// the touch area at the top of the pane.
 	fn bind_grid(&self, ui: &mut Document, grid: &Grid, term: Option<&Terminal>) {
@@ -1738,7 +1752,8 @@ fn mount_pane(app: &mut Tern, id: u64) {
 /// mirror go ([`crate::session::Session::evict_hibernated_pane`]); its
 /// draft rides its wake ([`super::composer::keep_draft`]). An awake one
 /// keeps its terminal, its program's screen, from which its views mount
-/// again as it shows.
+/// again as it shows; on a phone only that screen's outline
+/// ([`crate::session::Session::outline_pane`]), the rest loading again then.
 fn drop_views(app: &mut Tern, panes: &[u64]) {
 	let mut asks = Vec::new();
 	for &me in panes {
@@ -1753,27 +1768,89 @@ fn drop_views(app: &mut Tern, panes: &[u64]) {
 			view.surfaces.take_parted(&mut asks);
 		}
 		app.session.evict_hibernated_pane(me);
+		app.session.outline_pane(me);
 	}
 	if !asks.is_empty() {
 		super::surface::answer(app, asks);
 	}
 }
 
-/// Drops the views of the sleeping panes out of sight for [`LINGER_MS`]
-/// ([`drop_views`]).
+/// Gives each pane the last sync did not lay out [`LINGER_MS`] before it
+/// lets go ([`let_go`]) of what comes back with sight: its views, their DOM
+/// and its mirror's documents. After [`keep_whole`], which says what else
+/// reads them.
+fn linger(app: &mut Tern) {
+	let Tern { ui, session, stage, .. } = app;
+	for view in stage.panes.iter_mut().filter(|view| !view.placed) {
+		if !view.can_let_go(session) {
+			view.lets_go = None;
+		} else if view.lets_go.is_none() {
+			let due = ui.now + LINGER_MS;
+			view.lets_go = Some(due);
+			ui.wake_at(due);
+		}
+	}
+}
+
+/// Drops the views of the panes that can let go ([`PaneView::can_let_go`])
+/// and are out of sight for [`LINGER_MS`] ([`drop_views`]).
 fn let_go(app: &mut Tern) {
 	let now = app.ui.now;
 	let Tern { session, stage, .. } = app;
 	let due: Vec<u64> = stage
 		.panes
 		.iter_mut()
-		.filter_map(|view| view.lets_go.take_if(|at| now >= *at).map(|_| view.id))
-		// It may have woken since the last sync.
-		.filter(|&id| session.pane(id).is_some_and(|p| p.hibernated))
+		.filter_map(|view| {
+			view.lets_go.take_if(|at| now >= *at)?;
+			// It may have woken, or be read again, since the last sync.
+			view.can_let_go(session).then_some(view.id)
+		})
 		.collect();
 	if !due.is_empty() {
 		drop_views(app, &due);
 	}
+}
+
+/// Tells the session which panes a phone keeps whole besides the current
+/// tab's ([`Session::keep_whole`]): those the stage lays out, the one the
+/// Watch card draws, those holding a draft or waiting for the user, whose
+/// answers come from what they show, the parked ones whose faces show, and
+/// in the overview those of the cards in view. Nothing off a phone, where
+/// every pane stays whole.
+pub(super) fn keep_whole(app: &mut Tern) {
+	if !super::phone::client(app) {
+		return;
+	}
+	let pictured: Vec<u64> = if super::peek::is_open(app) {
+		super::peek::candidates(app)
+			.1
+			.into_iter()
+			.filter(|&(_, visible)| visible)
+			.filter_map(|(tab, _)| app.session.tabs.iter().find(|t| t.id == tab))
+			.flat_map(crate::session::Tab::visible)
+			.collect()
+	} else {
+		Vec::new()
+	};
+	let watched = super::phone_watch::watching(app);
+	let drafting = super::draft::owner(app);
+	let kept = app
+		.stage
+		.panes
+		.iter()
+		.filter(|view| {
+			let id = Some(view.id);
+			view.placed
+				|| watched == id
+				|| drafting == id
+				|| pictured.contains(&view.id)
+				|| super::park::shows_face(app, view.id)
+				|| app.needs.model.waiting_since(view.id).is_some()
+				|| view.surfaces.has_draft(&app.ui)
+		})
+		.map(|view| view.id)
+		.collect();
+	app.session.keep_whole(kept);
 }
 
 /// What a memory warning reads of a mounted pane ([`sheddable`]).
@@ -1783,7 +1860,7 @@ struct Held {
 	id:      u64,
 	/// Laid out by the last sync: shown, or warming up out of sight.
 	placed:  bool,
-	/// It has surface views to let go of.
+	/// It has surface views, or on a phone a whole screen, to let go of.
 	mounted: bool,
 	/// Asleep: its daemon keeps its program, and its draft rides its wake.
 	asleep:  bool,
@@ -1815,7 +1892,7 @@ pub(super) fn shed(app: &mut Tern) {
 		.map(|view| Held {
 			id:      view.id,
 			placed:  view.placed,
-			mounted: !view.surfaces.is_empty(),
+			mounted: !view.surfaces.is_empty() || app.session.can_outline(view.id),
 			asleep:  app.session.pane(view.id).is_some_and(|p| p.hibernated),
 			draft:   view.surfaces.has_draft(&app.ui),
 		})
@@ -2772,7 +2849,7 @@ fn sync(app: &mut Tern, change: Change) {
 		retime_still(ui, view.root);
 		let Some(r) = rect else {
 			view.surfaces.leave();
-			let evict = if let Some(pane) = session.pane_mut(view.id) {
+			if let Some(pane) = session.pane_mut(view.id) {
 				watch_chat_startup(ui, stage.root, pane);
 				// A turn that ends out of sight marks the tab, not the
 				// pane's edge once its tab shows.
@@ -2781,19 +2858,6 @@ fn sync(app: &mut Tern, change: Change) {
 					super::surface::hide(&mut view.surfaces, term);
 				}
 				super::tmux::hide(&mut view.tmux, pane);
-				pane.hibernated && (pane.term.is_some() || !view.surfaces.is_empty())
-			} else {
-				false
-			};
-			// A sleeping pane out of sight soon keeps nothing alive: its
-			// views, their DOM and its mirror go, its tail comes back with
-			// sight.
-			if !evict {
-				view.lets_go = None;
-			} else if view.lets_go.is_none() {
-				let due = ui.now + LINGER_MS;
-				view.lets_go = Some(due);
-				ui.wake_at(due);
 			}
 			continue;
 		};
@@ -2986,6 +3050,8 @@ fn sync(app: &mut Tern, change: Change) {
 		// A recording's red edge (over the agent's glow) and its control.
 		super::record::sync_pane(ui, view.root, &mut view.rec, me, session, recorder);
 	}
+	keep_whole(app);
+	linger(app);
 	reactive::through(app, Phase::Documents);
 	super::quicklook::sync(app);
 	if full {
@@ -4495,7 +4561,11 @@ fn wait_of(session: &Session, id: u64) -> Option<Wait> {
 	let pane = session
 		.pane(id)
 		.filter(|p| p.body.is_program() && p.alive())?;
-	let screen = pane.term.is_none();
+	// An outline's cells are a shell's screen, but no chat's.
+	let screen = pane.term.as_ref().is_none_or(|term| {
+		let screen = term.screen();
+		screen.is_outline() && !screen.surfaces().is_empty()
+	});
 	let link = matches!(host.link.state, HostState::Stalled | HostState::Reconnecting { .. });
 	(screen || link).then(|| Wait { host: host.name.clone(), screen, link })
 }
