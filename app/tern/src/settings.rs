@@ -2152,10 +2152,10 @@ pub const MAX_HIBERNATE_RSS_MB: u32 = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HibernateSettings {
-	/// Experimental opt-in: off, no pane goes to sleep, by idling, on a
-	/// daemon restart or when asked; sleeping panes still wake.
+	/// Off, no pane goes to sleep, by idling, on a daemon restart or when
+	/// asked; sleeping panes still wake.
 	#[side(host)]
-	pub enabled:              bool = false,
+	pub enabled:              bool = true,
 	/// Minutes a hidden pane idles before it hibernates (0: never).
 	#[side(host)]
 	pub idle_minutes:         u32 = 15,

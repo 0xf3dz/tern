@@ -31,6 +31,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- **Hibernation on by default**: idle omp and ACP chats sleep to free memory and wake when you return (macOS and Linux; Settings › Agents › Hibernate idle panes)
 - **One project name**: rename a new window's first tab once to update the tab, session and window together
 - Close block shortcuts close the focused pane, then its tab if empty, and the window if it was the last tab
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
