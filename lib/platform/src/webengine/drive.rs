@@ -1017,14 +1017,20 @@ impl Inner {
 		};
 		match edit {
 			WebEdit::Copy | WebEdit::Cut => {
+				let this = Rc::downgrade(self);
 				if self.engine.bridges_clipboard_writes() {
 					self.command(command);
-					self.after_round_trip(call);
+					// The caller can read the clipboard as soon as we answer. Wait
+					// for the page, not the timeout in `after_round_trip`.
+					self.run("", None, WebWorld::Isolated, move |result| {
+						if let Some(this) = this.upgrade() {
+							this.answer(call, result.map(|_| WebAnswer::Done));
+						}
+					});
 					return None;
 				}
 				let kind = if edit == WebEdit::Copy { "copy" } else { "cut" };
 				let keep = KEEP_COPY.replace("__KIND__", kind);
-				let this = Rc::downgrade(self);
 				self.run(&keep, None, WebWorld::Isolated, move |_| {
 					let Some(this) = this.upgrade() else {
 						return;

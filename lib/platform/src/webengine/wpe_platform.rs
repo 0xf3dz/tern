@@ -1640,12 +1640,17 @@ mod tests {
 		dispatch_local_write(true, sample);
 		assert_eq!(*seen.borrow(), vec![Some(String::from("copied"))]);
 
+		let read = Cell::new(false);
 		let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
 			let _guard = StagingGuard::enter();
-			dispatch_local_write(true, || panic!("staged paste must not read content"));
+			dispatch_local_write(true, || {
+				read.set(true);
+				sample()
+			});
 			panic!("boom");
 		}));
 		assert!(unwound.is_err());
+		assert!(!read.get(), "staged paste must not read content");
 		assert!(!STAGING_PASTE.with(Cell::get), "guard must restore STAGING_PASTE on unwind");
 
 		dispatch_local_write(true, sample);
