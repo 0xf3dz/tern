@@ -204,6 +204,189 @@ fn enter_interrupts_a_running_turn_and_a_follow_up_waits_for_it() {
 	assert!(!Gate { session: false, ..IDLE }.drains());
 }
 
+#[test]
+fn whitespace_only_input_keeps_the_draft_and_running_queue() {
+	for text in ["   ", "\t \n", "\u{a0}\u{2003}"] {
+		for path in ["enter", "ctrl+enter", "native-send"] {
+			let mut chat = Chat::agy();
+			chat.submit("working", Delivery::Interrupt);
+			assert_eq!(chat.sent(1), ["session/prompt"]);
+			chat.submit("next", Delivery::FollowUp);
+			chat.app.draft.composer.set(text, None);
+			chat.app.render(&mut chat.ui);
+			match path {
+				"native-send" => {
+					let event = json!({
+						"ev": "send", "sf": SURFACE, "id": "dock.composer.editor.line.input", "text": text,
+					});
+					let bytes = format!("\x1b_tsp;e;{event}\x1b\\").into_bytes();
+					chat.input.send(bytes).expect("the terminal");
+					let input = chat
+						.ui
+						.tern
+						.next(Some(Duration::ZERO))
+						.expect("reading the terminal")
+						.expect("the send");
+					chat.app.input(&mut chat.ui, input);
+				},
+				_ => {
+					chat
+						.app
+						.input(&mut chat.ui, tern_sdk::Input::Key(chord(path)));
+				},
+			}
+			assert_eq!(chat.app.draft.composer.text, text, "{path}");
+			assert!(
+				!chat
+					.app
+					.prompts
+					.turn
+					.as_ref()
+					.expect("running turn")
+					.stopping,
+				"{path}"
+			);
+			assert_eq!(texts(&chat.app.prompts.queue), ["next"], "{path}");
+		}
+	}
+}
+
+#[test]
+fn the_idle_send_button_leaves_whitespace_in_the_draft() {
+	const SEND: &str = "dock.composer.editor.bar.send";
+	let mut chat = Chat::agy();
+	let whitespace = " \u{a0}\u{2003}";
+	chat.app.draft.composer.set(whitespace, None);
+	chat.act(SEND, "click", Value::Null);
+	assert_eq!(chat.app.draft.composer.text, whitespace);
+	assert!(chat.app.prompts.turn.is_none());
+
+	chat.app.draft.composer.set("do work", None);
+	chat.act(SEND, "click", Value::Null);
+	assert_eq!(chat.wire(1)[0]["params"]["prompt"][0]["text"], "do work");
+}
+
+#[test]
+fn a_native_send_with_other_text_leaves_the_stored_draft() {
+	let mut chat = Chat::agy();
+	chat.submit("working", Delivery::Interrupt);
+	assert_eq!(chat.sent(1), ["session/prompt"]);
+	chat.app.draft.composer.set("stored draft", None);
+	chat.app.render(&mut chat.ui);
+	let event = json!({
+		"ev": "send", "sf": SURFACE, "id": "dock.composer.editor.line.input",
+		"text": "send this instead",
+	});
+	chat
+		.input
+		.send(format!("\x1b_tsp;e;{event}\x1b\\").into_bytes())
+		.expect("the terminal");
+	let input = chat
+		.ui
+		.tern
+		.next(Some(Duration::ZERO))
+		.expect("reading the terminal")
+		.expect("the send");
+	chat.app.input(&mut chat.ui, input);
+	assert_eq!(chat.app.draft.composer.text, "stored draft");
+	let sent = chat.wire(2);
+	assert_eq!(sent[1]["params"]["prompt"][0]["text"], "send this instead");
+}
+
+#[test]
+fn only_truly_empty_enter_advances_the_running_queue() {
+	let mut chat = Chat::agy();
+	chat.submit("working", Delivery::Interrupt);
+	assert_eq!(chat.sent(1), ["session/prompt"]);
+	chat.submit("next", Delivery::FollowUp);
+	chat.submit(" \u{a0}\u{2003}", Delivery::Interrupt);
+	assert!(
+		!chat
+			.app
+			.prompts
+			.turn
+			.as_ref()
+			.expect("running turn")
+			.stopping
+	);
+	assert_eq!(texts(&chat.app.prompts.queue), ["next"]);
+	chat
+		.app
+		.input(&mut chat.ui, tern_sdk::Input::Key(chord("enter")));
+	assert_eq!(chat.sent(2), ["session/prompt", "session/cancel"]);
+	assert!(
+		chat
+			.app
+			.prompts
+			.turn
+			.as_ref()
+			.expect("running turn")
+			.stopping
+	);
+	assert_eq!(texts(&chat.app.prompts.queue), ["next"]);
+	chat.answer(Some("working"), Ok(json!({"stopReason": "cancelled"})));
+	let sent = chat.wire_until(|sent| {
+		sent
+			.iter()
+			.filter(|m| m["method"] == "session/prompt")
+			.count()
+			== 2
+	});
+	let prompts: Vec<&Value> = sent
+		.iter()
+		.filter(|m| m["method"] == "session/prompt")
+		.collect();
+	assert_eq!(prompts[1]["params"]["prompt"][0]["text"].as_str(), Some("next"));
+	assert!(texts(&chat.app.prompts.queue).is_empty());
+}
+
+#[test]
+fn text_and_image_only_drafts_still_send_from_the_composer() {
+	for image in [false, true] {
+		let mut chat = Chat::with(json!({
+			"protocolVersion": 1,
+			"agentCapabilities": {"promptCapabilities": {"image": true}},
+		}));
+		chat
+			.app
+			.draft
+			.composer
+			.set(if image { "   " } else { "do work" }, None);
+		if image {
+			chat
+				.app
+				.draft
+				.composer
+				.attach(crate::composer::Attachment::new(vec![1, 2], "image/png".to_owned()));
+		}
+		chat
+			.app
+			.input(&mut chat.ui, tern_sdk::Input::Key(chord("enter")));
+		let sent =
+			chat.wire_until(|messages| messages.iter().any(|m| m["method"] == "session/prompt"));
+		let prompt = &sent
+			.iter()
+			.find(|m| m["method"] == "session/prompt")
+			.expect("a prompt")["params"]["prompt"];
+		let content = prompt.as_array().expect("content blocks");
+		if image {
+			assert!(
+				content.iter().any(|b| b["type"] == "image"
+					&& b["data"] == "AQI="
+					&& b["mimeType"] == "image/png")
+			);
+		} else {
+			assert!(
+				content
+					.iter()
+					.any(|b| b["type"] == "text" && b["text"] == "do work")
+			);
+		}
+		assert!(chat.app.draft.composer.text.is_empty());
+		assert!(chat.app.draft.composer.attachments().is_empty());
+	}
+}
+
 /// A queued prompt `text` without images, sent with Enter.
 fn queued(text: &str) -> Queued {
 	Queued {
