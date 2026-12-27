@@ -73,6 +73,7 @@ versions (`src/changelog.rs`).
 - Emails with a stray slash inside a link or image tag never finished opening
 - A program in the terminal offering a drag with a malformed preview picture could crash Tern by running it out of memory
 - In the web client, screen readers could still find a sheet page's buttons after you went back from it
+- Damaged saved scrollback could crash Tern when it was saved again after a program had printed very many links
 
 #### Browser blocks
 
