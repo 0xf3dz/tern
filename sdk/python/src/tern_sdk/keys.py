@@ -193,12 +193,16 @@ def _uint(s: str, max_digits: int = 7) -> int | None:
     return int(digits)
 
 
+def _kitty_text_code(cp: int) -> bool:
+    return 0x20 <= cp <= 0x10FFFF and not 0x7F <= cp <= 0x9F and not 0xD800 <= cp <= 0xDFFF
+
+
 def _kitty_assoc(param: str) -> str | None:
     """The associated text of a kitty key, or `None` when it has no valid character."""
     chars: list[str] = []
     for part in param.split(":"):
         cp = _uint(part)
-        if cp is not None and cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF and cp >= 0x20 and not 0x7F <= cp <= 0x9F:
+        if cp is not None and _kitty_text_code(cp):
             chars.append(chr(cp))
     text = "".join(chars)
     return text or None
@@ -224,7 +228,7 @@ def _kitty(params: list[str]) -> Key | None:
     shifted: int | None = None
     if len(codes) > 1:
         sc = _uint(codes[1])
-        if sc is not None and sc != 0 and sc <= 0x10FFFF and not 0xD800 <= sc <= 0xDFFF:
+        if sc is not None and _kitty_text_code(sc):
             shifted = sc
     parsed_mods = _mods(params[1] if len(params) > 1 else "")
     if parsed_mods is None:
@@ -248,7 +252,7 @@ def _kitty(params: list[str]) -> Key | None:
             if len(assoc) == 1:
                 return bk
             return Key(bk.name, assoc, ctrl=ctrl, alt=alt, shift=shift, meta=meta)
-        if 57344 <= code <= 57454 or code < 32 or 0x7F <= code < 0xA0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+        if 57344 <= code <= 57454 or not _kitty_text_code(code):
             return None
         base = chr(code)
         fallback = (chr(shifted) if shifted is not None else _us_shift(base)) if shift else base

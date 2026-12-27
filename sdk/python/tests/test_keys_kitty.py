@@ -58,6 +58,9 @@ def decode(data: bytes) -> list[Key]:
         (b"\x1b[32;2u", Key(name="space", text=" ", shift=True)),
         # Invalid subparameters fall back to base behavior.
         (b"\x1b[97:55296;2u", Key(name="a", text="A", shift=True)),
+        (b"\x1b[97:27;2u", Key(name="a", text="A", shift=True)),
+        (b"\x1b[49:127;2u", Key(name="!", text="!", shift=True)),
+        (b"\x1b[47:155;2u", Key(name="?", text="?", shift=True)),
         (b"\x1b[97;1;55296u", Key(name="a", text="a")),
         # Shift on non-ASCII letters uppercases to one code point (never expanding).
         (b"\x1b[233;2u", Key(name="é", text="É", shift=True)),
