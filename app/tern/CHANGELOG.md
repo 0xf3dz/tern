@@ -155,6 +155,9 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Edit Cell reports an error for deeply nested XML instead of crashing Tern
+### Fixed
+
+- Opening a malformed PDF whose bookmarks or links point back at themselves crashed Tern
 
 ## 1.0.4
 
