@@ -17,8 +17,8 @@ pub struct Ctx {
 	pub args:    Vec<String>,
 	/// The program (basename).
 	pub program: String,
-	/// Glob operands before shell expansion.
-	pub globs:   Vec<String>,
+	/// Indices of glob patterns in `args` before shell expansion.
+	pub globs:   Vec<usize>,
 }
 
 impl Ctx {
