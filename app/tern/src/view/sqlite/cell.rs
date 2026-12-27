@@ -797,6 +797,11 @@ impl CellView {
 		self.modified || self.resolving.is_some()
 	}
 
+	/// Whether edits are being resolved: asked about, or applied.
+	pub const fn resolves(&self) -> bool {
+		self.resolving.is_some()
+	}
+
 	/// Whether closing asks about edits here ([`resolve_then`]).
 	pub const fn unresolved(&self) -> bool {
 		self.resolving.is_some() || (self.modified && self.cell.is_some())
