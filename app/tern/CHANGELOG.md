@@ -22,6 +22,10 @@ versions (`src/changelog.rs`).
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 
+#### macOS
+
+- Tern update checks and tool downloads now use the system HTTP and HTTPS proxies and bypass list unless proxy environment variables are set.
+
 ## 1.0.5
 
 ### Changed
