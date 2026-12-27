@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening a malformed PDF whose bookmarks or links point back at themselves crashed Tern
+
 ## 1.0.4
 
 ### Added
