@@ -73,6 +73,19 @@ public final class StencilActivityDispatchTest {
             }
         }
         checkInputTypes();
+        // Direct WebView.loadUrl calls do not go through the navigation delegate.
+        for (String url : new String[] {"JaVaScRiPt:alert(1)", "file:///data/local/tmp/file",
+                "content://provider/private", "intent://example.com", "data:application/pdf,abc"}) {
+            if (WebViews.allowed(url)) {
+                throw new AssertionError("Unsafe page accepted: " + url);
+            }
+        }
+        for (String url : new String[] {"https://example.org/", "about:blank",
+                "data:text/html;charset=utf-8,%3Cp%3EHello"}) {
+            if (!WebViews.allowed(url)) {
+                throw new AssertionError("Valid page rejected: " + url);
+            }
+        }
         System.out.println("Android IME dispatch regression passed");
     }
 }

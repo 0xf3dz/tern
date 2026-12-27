@@ -673,6 +673,7 @@ public final class ImeReplayTest {
         Field theme = android.view.ContextThemeWrapper.class.getDeclaredField("mTheme");
         theme.setAccessible(true);
         theme.set(activity, system.getTheme());
+        activity.surfaceStack = new android.widget.FrameLayout(activity);
 
         // The editor view, focused in a focused window.
         Class<?> viewClass = Class.forName("so.stencil.platform.StencilActivity$EditorView");
