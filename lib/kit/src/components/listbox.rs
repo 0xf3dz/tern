@@ -441,6 +441,11 @@ impl Listbox {
 		let input = self.input.or(field);
 		let root = ui.create(Tag::Div);
 		ui.set_attr(root, "role", "listbox");
+		// Capture handlers decide whether a pan lets go of the keyboard
+		// before the option can prevent the press. Keep its anchor focused.
+		if self.keep_focus {
+			ui.set_attr(root, "data-preserve-focus", true);
+		}
 		let id = format!("listbox-{root:?}");
 		ui.set_attr(root, "id", id.clone());
 		if let Some(input) = input {

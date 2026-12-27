@@ -150,5 +150,7 @@ fn assert_reaches_folders(count: usize) {
 		thread::sleep(Duration::from_millis(10));
 		run(&mut session, "wait 50");
 	}
+	let field = one(&mut session, ".pp-field input");
 	assert_eq!(swiped(&mut session, ".pp-list", ".pp-list .pp-item"), names);
+	assert_eq!(session.app().ui.focused(), Some(field), "a pan keeps the path field focused");
 }
