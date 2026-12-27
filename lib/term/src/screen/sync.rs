@@ -134,15 +134,15 @@ impl Screen {
 		frozen.version = NEXT_VERSION.fetch_add(1, Ordering::Relaxed);
 	}
 
-	/// Where a held main-screen frame's first row is among the scrollback's
-	/// lines and the grid's after them; `None` once that line was evicted.
-	pub(super) fn held_main_row(&self) -> Option<usize> {
-		let frozen = self.vt.frozen.as_ref()?;
-		if frozen.frame.alt_screen {
-			return None;
-		}
+	/// Absolute number of the first row when the frame was frozen, as resized.
+	pub(super) fn held_first(&self) -> Option<u64> {
+		self.vt.frozen.as_ref().map(|frozen| frozen.first)
+	}
+
+	/// Where the frame starts in the reflow stream, unless already evicted.
+	pub(super) fn held_row(&self) -> Option<usize> {
 		let oldest = self.scroll.pushed - self.scroll.history.len() as u64;
-		usize::try_from(frozen.first.checked_sub(oldest)?).ok()
+		usize::try_from(self.held_first()?.checked_sub(oldest)?).ok()
 	}
 
 	/// Moves a held frame's absolute line numbers by `delta` with the lines
@@ -563,6 +563,42 @@ mod tests {
 		assert_ne!(s.shown().version(), version_before);
 		assert_eq!([text(s.shown(), 0), text(s.shown(), 1)], ["a", "b"]);
 		assert_eq!(s.shown().cursor(), Some((1, 1)));
+	}
+
+	#[test]
+	fn widening_hidden_output_keeps_the_held_alternate_screens_anchor() {
+		for prefix in ["", "old\r\n\r\n\r\n\x1b[H"] {
+			let mut s = Screen::new(4, 3);
+			s.feed(prefix.as_bytes());
+			s.feed(b"\x1b[?1049halt\x1b[?2026h");
+			let first = s.shown().abs_row(0);
+			s.feed(b"\x1b[?1049labcdefghijklmnopq");
+			assert_eq!(s.lines_pushed(), first + 2);
+			s.resize(20, 3);
+			assert_eq!(s.lines_pushed(), first + 1);
+			assert_eq!(s.shown().abs_row(0), first);
+			assert_eq!(s.shown().abs_row(1), first + 1);
+			assert_eq!(text(s.shown(), 0), "alt");
+		}
+	}
+
+	#[test]
+	fn settling_history_after_a_held_row_was_evicted_leaves_its_number_alone() {
+		let mut s = Screen::with_config(4, 3, crate::Config {
+			scrollback_lines: 1024,
+			..crate::Config::default()
+		});
+		s.feed(b"old\x1b[?2026h\r");
+		for _ in 0..600 {
+			s.feed(b"abcdefgh\r\n");
+		}
+		s.resize_interactive(10, 3);
+		assert!(s.has_deferred_reflow());
+		let before = s.lines_pushed();
+		s.settle_reflow();
+		assert!(s.lines_pushed() < before);
+		assert_eq!(s.shown().abs_row(0), 0);
+		assert_eq!(text(s.shown(), 0), "old");
 	}
 
 	#[test]
