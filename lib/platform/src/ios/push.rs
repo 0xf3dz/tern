@@ -335,7 +335,7 @@ pub fn watch(grants: &[String]) {
 }
 
 /// Whether the app shows what the pushed notification with payload `info`
-/// says by itself; false for a notification no Tern host pushed.
+/// says by itself; false for a notification without a known grant.
 pub fn watched(info: &NSDictionary) -> bool {
 	envelope(info).is_some_and(|pushed| WATCHED.lock().contains(&pushed.grant))
 }

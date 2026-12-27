@@ -524,16 +524,17 @@ fn link<'a>(session: &'a Session, host: &Host) -> Option<&'a crate::daemon::clie
 
 /// Tells the system whose pushes the app in front shows by itself: those of
 /// the hosts that answer it now. One it lost, or never reached, says nothing
-/// here, so its push shows as ever.
+/// here, so its push shows as ever. Older hosts push for every window but
+/// show the phone only one of them: keep their alerts too.
 fn watch(app: &mut Tern) {
 	let mut grants = Vec::new();
 	if app.push.active == Some(true) {
 		for (grant, address) in app.push.held.iter().flatten() {
-			let answers = app
-				.session
-				.hosts()
-				.iter()
-				.any(|h| h.address() == address && matches!(h.link.state, HostState::Connected));
+			let answers = app.session.hosts().iter().any(|h| {
+				h.address() == address
+					&& h.link.state == HostState::Connected
+					&& h.link.client().is_none_or(crate::daemon::client::Client::shows_every)
+			});
 			if answers {
 				grants.push(grant.clone());
 			}
@@ -1031,6 +1032,32 @@ mod tests {
 		assert_eq!(acknowledged(&seen(None), &acked, "me@devbox"), None, "not attached");
 		assert_eq!(acknowledged(&seen(Some(2)), &[], "me@devbox"), None, "nothing acknowledged");
 		assert_eq!(acknowledged(&seen(Some(2)), &acked, "me@mini"), None, "another host");
+	}
+
+	#[test]
+	fn a_phone_showing_only_one_window_keeps_the_hosts_alerts() {
+		use crate::daemon::{client, identity::Identity, wire};
+
+		let mut app = phone();
+		let version = wire::EVERY_LEVEL - 1;
+		let welcome = client::Welcome {
+			ids:      1 << 20,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version,
+			plugins:  None,
+			window:   Some(String::from("2")),
+		};
+		let host = app
+			.session
+			.attach_client("me@devbox", client::Client::replaying(version), welcome)
+			.expect("a host");
+		let address = app.session.host(host).expect("attached").address().to_owned();
+		app.push.held = Some(vec![(String::from("g1"), address)]);
+		presence(&mut app, true);
+		assert_eq!(app.system.json()["watchedGrants"], serde_json::json!([]));
 	}
 
 	#[test]
