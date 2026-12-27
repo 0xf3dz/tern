@@ -1376,16 +1376,24 @@ fn aligned_fade_copies_the_opaque_rows_up_to_the_blur_band() {
 	// A tall canvas can have more rows offscreen than in view.
 	let tall = Rect::new(0.0, 0.0, rect.w, 960.0);
 	let edge = 420.5_f32 / (1.5 * rect.h);
-	for (clip, stops, should_copy) in [
-		(None, vec![(0.8, 1.0), (1.0, 0.0)], true),
-		(Some(Radii::ZERO), vec![(0.8, 1.0), (1.0, 0.0), (1.0, 0.0)], true),
-		(Some(Radii::all(10.0)), vec![(0.8, 1.0), (1.0, 0.0)], true),
-		(Some(Radii::all(12.0)), vec![(edge, 1.0), (edge.next_up(), 0.0)], false),
+	let vertical = (Vec2::ZERO, Vec2::new(0.0, rect.h));
+	// At this distance f32 rounds the two coordinates to multiples of
+	// 32 and 16. The mask is already transparent at (390, 287), even
+	// though solving for the first stop rounds its bottom up to 288.
+	let far = (1u32 << 28) as f32;
+	let start = Vec2::new(-far, far);
+	let tilted = (start, start + Vec2::splat(512.0));
+	for (clip, (start, end), stops, should_copy) in [
+		(None, vertical, vec![(0.8, 1.0), (1.0, 0.0)], true),
+		(Some(Radii::ZERO), vertical, vec![(0.8, 1.0), (1.0, 0.0), (1.0, 0.0)], true),
+		(Some(Radii::all(10.0)), vertical, vec![(0.8, 1.0), (1.0, 0.0)], true),
+		(Some(Radii::all(12.0)), vertical, vec![(edge, 1.0), (edge.next_up(), 0.0)], false),
+		(None, tilted, vec![(669.0 / 1024.0, 1.0), (671.0 / 1024.0, 0.0)], false),
 	] {
 		let mut layer = Layer::new(rect);
 		layer.mask = Some(crate::Mask::Linear {
-			start: Vec2::ZERO,
-			end: Vec2::new(0.0, rect.h),
+			start,
+			end,
 			stops,
 			repeating: false,
 		});

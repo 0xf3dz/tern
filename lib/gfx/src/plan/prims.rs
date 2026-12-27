@@ -786,12 +786,18 @@ impl Canvas {
 			// the gradient. Even a 180-degree CSS gradient can tilt slightly.
 			let (dx, dy) = (x1 - x, y1 - y);
 			let across = ((c.src.x - x) * dx).max((c.src.right() - x) * dx);
-			let bottom = y + (offset * (dx * dx + dy * dy) - across) / dy;
-			if !bottom.is_finite() {
+			let along = offset * (dx * dx + dy * dy);
+			let bottom = y + (along - across) / dy;
+			// With a distant mask origin, the shader's dot product can lose
+			// more than a device pixel to cancellation. Bound the rounding
+			// in local y before relying on the one-pixel inset.
+			let width = x.abs() + c.src.x.abs().max(c.src.right().abs());
+			let magnitude = y.abs() + (along.abs() + width * dx.abs()) / dy;
+			let inset = 1.0 / surf.scale;
+			if !bottom.is_finite() || 8.0 * f32::EPSILON * magnitude > inset {
 				return None;
 			}
-			// Leave a device pixel at the transition for rounding.
-			hi.y = hi.y.min(bottom + shift.y - 1.0 / surf.scale);
+			hi.y = hi.y.min(bottom + shift.y - inset);
 		}
 		let mut clip = c.params[2].to_bits();
 		while clip != NONE {
