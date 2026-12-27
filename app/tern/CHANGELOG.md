@@ -49,6 +49,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - Working tabs have a color of their own, easy to tell from failed or waiting ones, and an agent that finished out of sight keeps a green check until you view it
+- **Show agent activity in tabs** also shows failed agents, says the state when an agent gives no text or step, and covers every block of a split tab
 - The Agents widget and omp's agent tray show working in the same color as tabs
 
 ### Fixed
@@ -92,6 +93,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
 - A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
 
