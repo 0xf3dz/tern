@@ -329,8 +329,11 @@ impl Host {
 	/// app committed it itself. The input connection starts again, the old
 	/// one's composition going nowhere.
 	pub fn end_composition(&mut self) {
-		self.state.ime.restart();
-		self.state.sync_keyboard(false);
+		// A focus change already replaced the old input connection.
+		if self.state.ime.composing.get() {
+			self.state.ime.restart();
+			self.state.sync_keyboard(false);
+		}
 	}
 
 	/// Keeps system-bar icons legible over the document's background.

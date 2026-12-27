@@ -1321,7 +1321,10 @@ fn wire_dialog(doc: &mut Document, owner: NodeId) {
 		super::defer(doc, move |app| match action {
 			DialogAction::Scan => scan_code(app),
 			DialogAction::Cancel => cancel_dialog(app),
-			DialogAction::Retry => submit(app),
+			DialogAction::Retry => {
+				commit_fields(app);
+				submit(app);
+			},
 			DialogAction::Primary => press_primary(app),
 			DialogAction::Trust => trust(app),
 			DialogAction::Copy => copy_print(app),
@@ -1445,6 +1448,9 @@ fn mount_fields(app: &mut Tern, parent: NodeId) {
 		.render(ui, user_row)
 		.input;
 	ui.add_class(user, "tn-hd-user");
+	for field in [host.input, user] {
+		ui.set_attr(field, "data-commit-on-blur", true);
+	}
 	#[cfg(not(hosts))]
 	{
 		match crate::device::key(&stencil_secrets::secrets()) {
@@ -1544,9 +1550,15 @@ pub fn fingerprint_blocks(fingerprint: &str) -> Vec<&str> {
 /// Opens Add remote host with `address` filled in (and, in a window, looks
 /// for peers on the tailnet and hosts in `~/.ssh/config`).
 pub fn open_dialog(app: &mut Tern, address: &str) {
-	if dialog_open(app) && address.is_empty() && app.hosts.dialog.pending.is_none() {
+	if dialog_open(app)
+		&& address.is_empty()
+		&& app.hosts.dialog.pending.is_none()
+		&& !setting_up(app)
+	{
 		// Already adding a host: keep the draft the user is editing and
 		// put focus back in it instead of clearing both fields.
+		palette::close(app);
+		close_popover(app);
 		let host = app.hosts.dialog.host;
 		app.ui.focus(host);
 		sync_dialog(app);
@@ -1923,7 +1935,6 @@ fn commit_fields(app: &mut Tern) {
 
 /// Connect: adds the host (or retries the one waiting).
 fn submit(app: &mut Tern) {
-	commit_fields(app);
 	app.hosts.dialog.error = None;
 	let address = address(app);
 	if address.is_empty() {
@@ -1964,6 +1975,7 @@ fn primary(app: &Tern) -> Primary {
 
 /// The primary button (↵ from a field): connects, or sets up over SSH.
 fn press_primary(app: &mut Tern) {
+	commit_fields(app);
 	match primary(app) {
 		Primary::Connect => submit(app),
 		Primary::SetUp | Primary::SetUpInstead => {
@@ -2559,7 +2571,7 @@ mod tests {
 		assert_eq!(app.ui.input_value(user), "me", "discovery and reopening kept the username");
 
 		app.ui.set_input_value(host, "10.0.0.4:notaport");
-		submit(&mut app);
+		press_primary(&mut app);
 		app.ui.dispatch_pending();
 		app.drain_deferred();
 		app.render();
@@ -2575,6 +2587,13 @@ mod tests {
 				.any(|h| h.address().contains("10.0.0.4")),
 			"nothing was added"
 		);
+
+		#[cfg(desktop)]
+		{
+			stage_setup(&mut app, "spark");
+			open_dialog(&mut app, "");
+			assert!(!setting_up(&app), "Add host returns from setup to the address form");
+		}
 	}
 
 	#[cfg(native)]
@@ -2626,13 +2645,9 @@ mod tests {
 			"the username composition stays in the field"
 		);
 
-		// The Add host command again keeps the draft already being edited.
-		open_dialog(&mut app, "");
-		assert_eq!(app.ui.input_value(host), "10.0.0.4:notaport");
-
 		// Connect commits the composing username before validating; the error
 		// keeps both entries instead of clearing them.
-		submit(&mut app);
+		press_primary(&mut app);
 		app.ui.dispatch_pending();
 		app.drain_deferred();
 		app.render();

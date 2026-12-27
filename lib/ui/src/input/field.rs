@@ -1044,15 +1044,18 @@ pub(super) fn focused(doc: &mut Document, node: NodeId) {
 	spelling::focused(doc, node);
 }
 
-/// Field `node` lost focus: an active composition commits into the field,
-/// then an input's text scrolls back to the start.
+/// A field drops unconfirmed text on blur unless the draft explicitly
+/// keeps it (`data-commit-on-blur`). An input scrolls back to the start.
 pub(super) fn blurred(doc: &mut Document, node: NodeId) {
-	// The IME's marked text is what the user typed: commit it when focus
-	// leaves the field, before the host drops the input method's connection
-	// (on Android the connection cancels its composition on blur).
-	doc.commit_composition(node);
-	let input = &mut doc.node_mut(node).input;
-	input.scroll_x = 0.0;
+	if doc.node(node).input.preedit().is_some() {
+		if doc.attr(node, "data-commit-on-blur").is_some() {
+			doc.commit_composition(node);
+		} else {
+			doc.node_mut(node).input.field_mut().preedit = None;
+			doc.mark_layout(node);
+		}
+	}
+	doc.node_mut(node).input.scroll_x = 0.0;
 	doc.mark_paint(node);
 	relayout_cut(doc, node);
 	spelling::blurred(doc, node);

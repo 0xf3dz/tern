@@ -6147,12 +6147,12 @@ fn a_handle_held_near_a_scroller_edge_autoscrolls_it() {
 	assert!(selection_text(&app.ui).starts_with("line 0\n"), "the start stayed");
 }
 
-/// A composition still open when focus leaves its field is the text the user
-/// typed: it commits into that field instead of vanishing with the IME
-/// connection, and the input method is told to drop its own copy.
+/// A draft can keep the text being composed when focus leaves; other
+/// fields must not submit an unconfirmed candidate on blur.
 #[test]
-fn a_composition_commits_when_focus_leaves_its_field() {
+fn only_an_opted_in_field_commits_its_composition_on_blur() {
 	let (mut app, first) = field_app();
+	app.ui.set_attr(first, "data-commit-on-blur", true);
 	let body = app.ui.body();
 	let second = el(&mut app, body, Tag::Input);
 	send(&mut app, InputEvent::Preedit { text: "10.0.0.4".into(), cursor: None }, Some(first));
@@ -6168,6 +6168,11 @@ fn a_composition_commits_when_focus_leaves_its_field() {
 		requests.contains(&crate::HostRequest::EndComposition),
 		"the host drops its own composition: {requests:?}"
 	);
+
+	send(&mut app, InputEvent::Preedit { text: "ni".into(), cursor: None }, Some(second));
+	app.ui.focus(first);
+	assert_eq!(app.ui.input_value(second), "", "unconfirmed text is not an edit by default");
+	assert!(app.ui.node(second).input().preedit().is_none());
 }
 
 /// Where selections show handles (Android), a finger held in a text field
