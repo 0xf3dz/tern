@@ -44,6 +44,9 @@ impl Screen {
 	/// one logical line per line of output, each ending in a newline.
 	#[must_use]
 	pub fn capture(&self, format: CaptureFormat, what: Capture) -> String {
+		if format == CaptureFormat::Text && self.tsp.surfaces.is_empty() {
+			return self.capture_plain(what.scrollback);
+		}
 		let raw = format == CaptureFormat::Ansi;
 		if what.surfaces
 			&& !raw
@@ -69,6 +72,53 @@ impl Screen {
 			CaptureFormat::Html => self.capture_html(&lines),
 			CaptureFormat::Ansi => capture_ansi(&lines),
 		}
+	}
+
+	/// Visit packed history one page at a time. Keeping references to its
+	/// cells for the whole capture would leave every page unpacked.
+	fn capture_plain(&self, scrollback: bool) -> String {
+		let mut out = String::new();
+		let mut text = String::new();
+		let mut keep = 0;
+		let mut nonempty = false;
+		let mut append = |line: &Line| {
+			if line.surface.is_none() {
+				let mut end = line.content_len();
+				while end > 0 && plain_blank(line, end - 1) {
+					end -= 1;
+				}
+				// A styled space keeps its line even when trim_end removes it.
+				nonempty |= end != 0;
+				let len = if line.wrapped {
+					line.cells().len()
+				} else {
+					end
+				};
+				for col in 0..len {
+					line.push_text(col, &mut text);
+				}
+			}
+			if !line.wrapped {
+				out.push_str(text.trim_end());
+				out.push('\n');
+				if nonempty {
+					keep = out.len();
+				}
+				text.clear();
+				nonempty = false;
+			}
+		};
+		if scrollback && !self.alt_screen() {
+			self.scroll.history.visit(&mut append);
+		}
+		self.grid.iter().take(self.rows).for_each(append);
+		if nonempty {
+			out.push_str(text.trim_end());
+			out.push('\n');
+		} else {
+			out.truncate(keep);
+		}
+		out
 	}
 
 	/// The first range row a capture covers.

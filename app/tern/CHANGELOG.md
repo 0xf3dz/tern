@@ -20,6 +20,7 @@ versions (`src/changelog.rs`).
 ### Changed
 
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
+- Plain-text `tern capture --scrollback` uses less memory on long terminal histories without embedded surfaces
 
 ### Changed
 
