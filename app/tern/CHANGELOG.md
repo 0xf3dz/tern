@@ -62,6 +62,9 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Task boards could slow down when card text contained many unmatched brackets or backticks
+### Fixed
+
+- Pasting a long query into Manual search could freeze Tern; searches over 16 distinct words or 4096 bytes now return no results
 
 ## 1.0.5
 
