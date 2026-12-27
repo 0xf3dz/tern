@@ -1236,10 +1236,12 @@ impl Session {
 		self.host(host).and_then(|h| h.link.client())
 	}
 
-	/// Whether work on `host` can end now: it runs in this process, or the
-	/// host is connected.
+	/// Whether `host` answers now: it is this process, or connected and live.
 	pub fn reaches(&self, host: HostId) -> bool {
-		on_this_machine(host) || self.screen_client(host).is_some()
+		on_this_machine(host)
+			|| self
+				.host(host)
+				.is_some_and(|h| h.link.state == HostState::Connected)
 	}
 
 	/// Makes this machine's next fresh ids start at `next`, as a daemon

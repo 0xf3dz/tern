@@ -254,9 +254,8 @@ pub fn turn(app: &mut Tern) -> Turn {
 		});
 	}
 	if mine && !app.quit {
-		// Work it waited for ended without a word here: its block closed, or
-		// its host went out of reach.
-		sqlite::poll_close(app);
+		// The saves it waited for ended without a word here: their block
+		// closed.
 		notebook::poll_close(app);
 	}
 	if app.quit {

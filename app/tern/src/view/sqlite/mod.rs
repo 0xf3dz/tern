@@ -146,9 +146,6 @@ pub struct Sqlite {
 	/// A close goes on after a question it asked was answered: the guard
 	/// keeps what the sequence settled so far ([`guard_close`]).
 	continuing:  bool,
-	/// A close waiting for these blocks' changes to report back
-	/// ([`poll_close`]).
-	settling:    Option<(Vec<u64>, Then)>,
 	/// Shift was held at the last key or pointer event (DB4S inverts a
 	/// recent entry's read-only mode with Shift).
 	shift:       bool,
@@ -221,6 +218,21 @@ pub enum Reload {
 	Status,
 	/// The schema too (structure changes, revert, undo).
 	Schema,
+}
+
+/// How long a close waits for ops in flight before it goes on without them
+/// (document ms): an op may take forever, or its host never answer.
+const WAIT_MS: f64 = 1000.0;
+
+/// A close waiting for a block's changes to report back.
+#[derive(Clone, Copy, Debug)]
+struct Wait {
+	/// The close.
+	then:   Then,
+	/// When it stops waiting (document ms).
+	by:     f64,
+	/// It waits for Write Changes, which settles the block.
+	writes: bool,
 }
 
 /// How long a data file's read must go on before its chip shows (a short
@@ -376,8 +388,6 @@ pub struct SqliteView {
 	/// The project file's path and XML as last read or written (what
 	/// [`project::unsaved`] compares with).
 	project_disk:     Option<(PathBuf, String)>,
-	/// Statuses the connection reported.
-	statuses:         u64,
 	/// The ops sent to [`SqliteView::db`] that may change the database.
 	changes:          Rc<Changes>,
 	/// Closing it was settled (written, or its loss accepted) at this
@@ -386,10 +396,15 @@ pub struct SqliteView {
 	/// The project changes a close may lose ([`project::unsaved`]): Don't
 	/// Save answered for these.
 	project_let_go:   Option<String>,
-	/// Close questions waiting for this block's write to land.
-	then:             Option<Then>,
+	/// A close waiting for its changes to report back ([`wait_for`]).
+	wait:             Option<Wait>,
+	/// The [`SqliteView::stamp`] whose changes a close no longer waits for:
+	/// it asks as if they left something unwritten.
+	overdue:          Option<u64>,
 	/// The close its sequence waits on while a step's question is open.
 	closing:          Option<Then>,
+	/// When that step gives up on the engine (document ms, [`wait_on`]).
+	closing_by:       f64,
 	/// A collation question is open.
 	asking_collation: bool,
 	/// Collations the user refused (asked no more on this connection).
@@ -470,10 +485,10 @@ impl SqliteView {
 			|| self.dialogs.busy()
 	}
 
-	/// Counts what may have changed its database: another op sent, another
-	/// status reported.
+	/// Counts the ops that may have changed its database. An answer covers
+	/// those sent before it asked, reported back or not.
 	fn stamp(&self) -> u64 {
-		self.statuses + self.changes.sent.get()
+		self.changes.sent.get()
 	}
 
 	/// Whether a change to its database has yet to report back: its status
@@ -498,7 +513,6 @@ impl SqliteView {
 	/// Takes the connection's `status`; the grids' sources decide edits
 	/// and drops with the access it gives from now on.
 	pub(crate) fn set_status(&mut self, status: Status) {
-		self.statuses += 1;
 		self.status = status;
 		self.note_access();
 	}
@@ -1273,12 +1287,13 @@ fn mount(
 		project_io: None,
 		project_disk: None,
 		startup: None,
-		statuses: 0,
 		changes: Rc::default(),
 		let_go: None,
 		project_let_go: None,
-		then: None,
+		wait: None,
+		overdue: None,
 		closing: None,
+		closing_by: 0.0,
 		asking_collation: false,
 		refused: Vec::new(),
 		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1469,6 +1484,8 @@ fn begin_open(app: &mut Tern, id: u64) {
 	view.opening = Some(db.submit(Op::Open { target, options, quotes, project }));
 	view.set_phase(Phase::Opening);
 	view.let_go = None;
+	// The engine it replaces never answers what it was still sent.
+	view.changes.pending.borrow_mut().clear();
 }
 
 /// Gives block `id` its engine on the block's host unless it has one: in
@@ -1612,7 +1629,7 @@ fn receive_results(app: &mut Tern, id: u64, owner: NodeId) {
 		view.inbox.clear();
 	}
 	landed |= poll_host(app, id);
-	landed |= poll_close(app);
+	landed |= poll_wait(app, id);
 	if landed {
 		app.render();
 	}
@@ -2246,27 +2263,12 @@ fn poll_jobs(app: &mut Tern, id: u64) -> bool {
 			},
 		}
 	}
-	let then = view
-		.then
-		.filter(|_| view.jobs.is_empty() && !view.status.dirty);
-	if then.is_some() {
-		view.then = None;
-		view.let_go = Some(view.stamp());
-	}
-	let failed_write = view.then.is_some() && view.jobs.is_empty() && view.status.dirty;
-	if failed_write {
-		// The write failed: the close it was for stops here.
-		view.then = None;
-	}
 	for (level, text, sub, done, failure) in toasts {
 		// The phone's capsule and pages show what these say.
 		if phone::landed(app, id, &done, failure.as_deref()) {
 			continue;
 		}
 		stencil_kit::toast_level(&mut app.ui, level, &text, &sub);
-	}
-	if let Some(then) = then {
-		continue_close(app, then);
 	}
 	landed
 }
@@ -2997,38 +2999,79 @@ pub fn toggle_read_only(app: &mut Tern, id: u64) {
 	reopen(app, id);
 }
 
-/// Whether block `id` needs asking before it closes: unwritten changes,
-/// or an in-memory database with something in it. A change that has yet to
-/// report back counts as unwritten (its host is out of reach: any other is
-/// waited for, [`settles`]).
+/// Whether closing the block loses data already known of: unwritten
+/// changes, or what an in-memory database has in it.
+fn holds_data(view: &SqliteView, block: &SqliteBlock) -> bool {
+	view.status.dirty || (matches!(block.target, Target::Memory) && !view.schema.is_empty())
+}
+
+/// Whether block `id` needs asking before it closes: it holds data its user
+/// did not let go of. A change that has yet to report back counts (its host
+/// is out of reach, or it takes too long: any other is waited for,
+/// [`settles`]).
 fn needs_asking(view: &SqliteView, block: &SqliteBlock) -> bool {
-	if view.let_go == Some(view.stamp()) || !view.is_open() {
-		return false;
-	}
-	view.status.dirty
-		|| view.changing()
-		|| (matches!(block.target, Target::Memory) && !view.schema.is_empty())
+	view.is_open()
+		&& view.let_go != Some(view.stamp())
+		&& (holds_data(view, block) || view.changing())
 }
 
-/// Whether a change to block `id`'s database is about to report back.
+/// Whether only a change about to report back tells if block `id` needs
+/// asking: nothing to wait for where it does anyway, or was let go of.
 fn settles(app: &Tern, id: u64) -> bool {
-	app.stage
-		.registered::<crate::view::sqlite::SqliteView>(id)
-		.is_some_and(SqliteView::changing)
-		&& app.session.reaches(hosts::host_of(id))
+	let view = app.stage.registered::<crate::view::sqlite::SqliteView>(id);
+	let block = app.session.pane(id).and_then(Pane::sqlite);
+	view.zip(block).is_some_and(|(view, block)| {
+		let stamp = Some(view.stamp());
+		view.changing() && view.let_go != stamp && view.overdue != stamp && !holds_data(view, block)
+	}) && app.session.reaches(hosts::host_of(id))
 }
 
-/// Goes on with the close waiting for its blocks' changes once they reported
-/// back, or their host went out of reach; whether it did.
-pub fn poll_close(app: &mut Tern) -> bool {
-	let Some((blocks, then)) = app.sqlite.settling.take() else {
+/// Has the close toward `then` wait for block `id`'s changes to report back,
+/// at most [`WAIT_MS`]; `writes`: Write Changes is among them.
+fn wait_for(app: &mut Tern, id: u64, then: Then, writes: bool) {
+	let by = app.ui.now + WAIT_MS;
+	if let Some(view) = app
+		.stage
+		.registered_mut::<crate::view::sqlite::SqliteView>(id)
+	{
+		view.wait = Some(Wait { then, by, writes });
+		app.ui.after_for(view.root, WAIT_MS, move |doc| {
+			crate::view::defer(doc, move |app| {
+				poll_wait(app, id);
+			});
+		});
+	}
+}
+
+/// Goes on with the close waiting for block `id`'s changes once they
+/// reported back or took too long; whether its wait ended. A failed write
+/// stops the close.
+fn poll_wait(app: &mut Tern, id: u64) -> bool {
+	let now = app.ui.now;
+	let Some(view) = app
+		.stage
+		.registered_mut::<crate::view::sqlite::SqliteView>(id)
+	else {
 		return false;
 	};
-	if blocks.iter().any(|&id| settles(app, id)) {
-		app.sqlite.settling = Some((blocks, then));
+	let Some(wait) = view.wait else {
+		return false;
+	};
+	let late = view.changing();
+	if late && now < wait.by {
 		return false;
 	}
-	continue_close(app, then);
+	view.wait = None;
+	if late {
+		tracing::debug!(id, "close asks without waiting for the changes");
+		view.overdue = Some(view.stamp());
+	} else if wait.writes {
+		if view.status.dirty {
+			return true;
+		}
+		view.let_go = Some(view.stamp());
+	}
+	continue_close(app, wait.then);
 	true
 }
 
@@ -3077,12 +3120,13 @@ pub const fn question_open(app: &Tern) -> bool {
 /// Whether the window's quit waits here for an answer, or for work that can
 /// end: not on a host out of reach, which waits for it to come back.
 pub fn quit_waits(app: &Tern) -> bool {
-	matches!(app.sqlite.settling, Some((_, Then::Quit)))
-		|| app
-			.stage
-			.registered_views::<crate::view::sqlite::SqliteView>()
-			.filter(|v| v.closing == Some(Then::Quit) || v.then == Some(Then::Quit))
-			.any(|v| question_open(app) || app.session.reaches(hosts::host_of(v.id)))
+	app.stage
+		.registered_views::<crate::view::sqlite::SqliteView>()
+		.any(|v| {
+			v.wait.is_some_and(|wait| wait.then == Then::Quit)
+				|| (v.closing == Some(Then::Quit)
+					&& (question_open(app) || app.session.reaches(hosts::host_of(v.id))))
+		})
 }
 
 /// Whether quitting now loses something here its user did not let go of:
@@ -3092,8 +3136,7 @@ pub fn quit_loses(app: &Tern) -> bool {
 		let Some(view) = app.stage.registered::<crate::view::sqlite::SqliteView>(id) else {
 			return false;
 		};
-		settles(app, id)
-			|| view.cell.unresolved()
+		view.cell.unresolved()
 			|| execute::asks_close(app, id)
 			|| project_loss(app, id).is_some()
 			|| app
@@ -3122,8 +3165,8 @@ fn start_over(app: &mut Tern, blocks: &[u64]) {
 			.registered_mut::<crate::view::sqlite::SqliteView>(id)
 		{
 			view.closing = None;
-			// A write it waits for goes on: the new sequence waits too.
-			view.then = None;
+			view.wait = None;
+			view.overdue = None;
 			view.let_go = None;
 			view.project_let_go = None;
 			view.execute.start_over();
@@ -3146,8 +3189,14 @@ fn sequence(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 		}
 	}
 	// What a change just sent leaves unwritten shows once it reported back.
-	if blocks.iter().any(|&id| settles(app, id)) {
-		app.sqlite.settling = Some((blocks.to_vec(), then));
+	let mut waits = false;
+	for &id in blocks {
+		if settles(app, id) {
+			wait_for(app, id, then, false);
+			waits = true;
+		}
+	}
+	if waits {
 		return true;
 	}
 	ask_close(app, blocks, then)
@@ -3193,6 +3242,43 @@ fn wait_on(app: &mut Tern, id: u64, then: Then) {
 		.registered_mut::<crate::view::sqlite::SqliteView>(id)
 	{
 		view.closing = Some(then);
+	}
+	bound_step(app, id);
+}
+
+/// Gives the engine [`WAIT_MS`] from now for what block `id`'s step still
+/// needs of it once answered (Apply, a project's XML, stopping a run): then
+/// the close stops, everything still open.
+fn bound_step(app: &mut Tern, id: u64) {
+	let by = app.ui.now + WAIT_MS;
+	if let Some(view) = app
+		.stage
+		.registered_mut::<crate::view::sqlite::SqliteView>(id)
+		.filter(|v| v.closing.is_some())
+	{
+		view.closing_by = by;
+		app.ui.after_for(view.root, WAIT_MS, move |doc| {
+			crate::view::defer(doc, move |app| step_late(app, id));
+		});
+	}
+}
+
+/// The time block `id`'s step had is up ([`bound_step`]).
+fn step_late(app: &mut Tern, id: u64) {
+	let late = !question_open(app)
+		&& app
+			.stage
+			.registered::<crate::view::sqlite::SqliteView>(id)
+			.is_some_and(|v| {
+				v.closing.is_some()
+					&& app.ui.now >= v.closing_by
+					&& (v.cell.resolves() || v.execute.runs() || v.structure.tools.busy())
+			});
+	if late {
+		tracing::warn!(id, "the engine is busy; close stopped");
+		execute::cancel_close(app, id);
+		stay(app, id);
+		app.render();
 	}
 }
 
@@ -3277,7 +3363,8 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 				.registered::<crate::view::sqlite::SqliteView>(id)?;
 			let block = app.session.pane(id)?.sqlite()?;
 			needs_asking(view, block).then(|| {
-				let dirty = view.status.dirty || view.changing();
+				// Nothing known of: a change out of reach.
+				let dirty = view.status.dirty || !holds_data(view, block);
 				(id, view.stamp(), block.name().to_owned(), dirty)
 			})
 		})
@@ -3391,22 +3478,12 @@ fn answer_close(app: &mut Tern, blocks: &[(u64, u64)], writes: bool, then: Then,
 		else {
 			continue;
 		};
-		if write_all && view.status.dirty && view.writable() {
-			view.then = Some(then);
+		if write_all && view.writable() && (view.status.dirty || view.changing()) {
+			view.submit(WROTE, false, Op::Write);
+			wait_for(app, id, then, true);
 			waiting = true;
-			continue;
-		}
-		view.let_go = Some(stamp);
-	}
-	if write_all {
-		for &(id, _) in blocks {
-			if app
-				.stage
-				.registered::<crate::view::sqlite::SqliteView>(id)
-				.is_some_and(|v| v.then.is_some())
-			{
-				write(app, id);
-			}
+		} else {
+			view.let_go = Some(stamp);
 		}
 	}
 	if !waiting {
@@ -3420,7 +3497,7 @@ fn continue_close(app: &mut Tern, then: Then) {
 	let waiting = app
 		.stage
 		.registered_views::<crate::view::sqlite::SqliteView>()
-		.any(|v| v.then == Some(then));
+		.any(|v| v.wait.is_some_and(|wait| wait.then == then));
 	if waiting {
 		return;
 	}
@@ -3518,6 +3595,9 @@ pub fn save_file_then(
 fn answered(app: &mut Tern, result: DialogResult, then: impl FnOnce(&mut Tern, DialogResult)) {
 	app.sqlite.asking -= 1;
 	then(app, result);
+	for id in all_blocks(app) {
+		bound_step(app, id);
+	}
 	app.render();
 }
 
@@ -4693,32 +4773,105 @@ mod access_tests {
 		assert!(!view.browse.look.borrow().writable, "nothing to write once it failed");
 	}
 
-	/// Two windows, the first with an in-memory database holding a table.
-	fn quitting_windows(dir: &tempfile::TempDir) -> (Tern, Tern, u64) {
-		let open = || {
-			let settings =
-				Settings { confirm_close: crate::settings::ConfirmClose::Never, ..Settings::default() };
-			let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
-			app.session.set_wake(stencil_thread::Wake::Noop);
-			windows::attach(&mut app, stencil_thread::Wake::Noop);
-			app
-		};
-		let (mut first, second) = (open(), open());
-		let id = first
-			.session
-			.new_sqlite(Target::Memory, Start::Open, Where::Beside);
-		first.render();
-		poll_until(&mut first, "the database", |app| {
+	/// A window that asks about no running programs.
+	fn open_window(dir: &tempfile::TempDir) -> Tern {
+		let settings =
+			Settings { confirm_close: crate::settings::ConfirmClose::Never, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		windows::attach(&mut app, stencil_thread::Wake::Noop);
+		app
+	}
+
+	/// A new, empty database file `name`, open in a tab of its own.
+	fn open_empty(app: &mut Tern, dir: &tempfile::TempDir, name: &str) -> u64 {
+		let file = Target::File { path: dir.path().join(name), read_only: false };
+		let id = app.session.new_sqlite(file, Start::Create, Where::Tab);
+		app.render();
+		poll_until(app, "the database", |app| {
 			app.stage
 				.registered::<SqliteView>(id)
-				.is_some_and(SqliteView::is_open)
+				.is_some_and(|view| view.is_open() && !view.changing())
 		});
-		add_table(&mut first, id, "t");
-		poll_until(&mut first, "its table", |app| {
-			let view = app.stage.registered::<SqliteView>(id).unwrap();
-			!view.schema.is_empty() && !view.changing()
-		});
-		(first, second, id)
+		id
+	}
+
+	/// Block `id` sent a change its engine never answers.
+	fn send_unanswered(app: &Tern, id: u64) {
+		let changes = &app.stage.registered::<SqliteView>(id).unwrap().changes;
+		changes.pending.borrow_mut().push(u64::MAX);
+		changes.sent.update(|sent| sent + 1);
+	}
+
+	/// Lets `ms` of the window's time pass.
+	fn pass(app: &mut Tern, ms: f64) {
+		app.ui.update(app.ui.now + ms);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+	}
+
+	/// Quitting asks about a change that never reports back once it waited a
+	/// second for it.
+	#[test]
+	fn a_change_that_never_reports_back_is_asked_about() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut app = open_window(&dir);
+		let id = open_empty(&mut app, &dir, "a.db");
+		send_unanswered(&app, id);
+		windows::quit::requested(&mut app);
+		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No));
+		pass(&mut app, super::WAIT_MS / 2.0);
+		assert_eq!(app.system.dialogs().count(), 0, "it may still report back");
+		pass(&mut app, super::WAIT_MS / 2.0);
+		assert_eq!(quit_turn(&mut app), (Turn::Asks, windows::Quit::No));
+		// Write Changes never ends either: it asks again.
+		press(&mut app, 0);
+		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No));
+		pass(&mut app, super::WAIT_MS);
+		// Discard.
+		press(&mut app, 1);
+		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::Last));
+	}
+
+	/// Closing two tabs together whose databases both have changes on their
+	/// way asks about each, and each answer closes its own.
+	#[test]
+	fn two_databases_waited_for_in_one_close_are_both_asked_about() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut app = open_window(&dir);
+		let ids = ["a.db", "b.db"].map(|name| open_empty(&mut app, &dir, name));
+		for id in ids {
+			send_unanswered(&app, id);
+		}
+		let tabs = ids.map(|id| app.session.tabs[app.session.tab_of(id).unwrap()].id);
+		assert_eq!(guard::close_tabs(&mut app, &tabs), guard::Closing::Asking);
+		pass(&mut app, super::WAIT_MS);
+		let questions: Vec<_> = app.system.dialogs().collect();
+		assert_eq!(questions.len(), 2);
+		for question in questions {
+			// Discard.
+			let result = DialogResult::Message { button: 1, checked: false };
+			stencil_window::system::answer_dialog(&mut app, question, result);
+		}
+		assert!(ids.iter().all(|&id| app.session.pane(id).is_none()));
+	}
+
+	/// A block closed under a quit that waits for its changes takes the wait
+	/// along: the quit is dropped, and nothing goes on with it later.
+	#[test]
+	fn a_block_closed_while_waited_for_leaves_nothing_behind() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut app = open_window(&dir);
+		let id = open_empty(&mut app, &dir, "a.db");
+		send_unanswered(&app, id);
+		windows::quit::requested(&mut app);
+		app.session.close_pane(id);
+		app.render();
+		assert_eq!(quit_turn(&mut app), (Turn::Declined, windows::Quit::No));
+		open_empty(&mut app, &dir, "b.db");
+		pass(&mut app, super::WAIT_MS);
+		assert_eq!(app.system.dialogs().count(), 0);
+		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No));
 	}
 
 	fn poll_until(app: &mut Tern, what: &str, done: impl Fn(&Tern) -> bool) {
@@ -4763,9 +4916,10 @@ mod access_tests {
 	#[test]
 	fn a_change_still_on_its_way_is_asked_about_before_quitting() {
 		let dir = tempfile::tempdir().unwrap();
-		let (mut app, mut beside, id) = quitting_windows(&dir);
+		let (mut app, mut beside) = (open_window(&dir), open_window(&dir));
+		let id = open_empty(&mut app, &dir, "a.db");
 		windows::quit::requested(&mut app);
-		press(&mut app, 0);
+		assert_eq!(app.system.dialogs().count(), 0, "nothing to lose yet");
 		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No), "it agreed");
 
 		add_table(&mut app, id, "u");
@@ -4775,7 +4929,7 @@ mod access_tests {
 		assert_eq!(app.system.dialogs().count(), 0);
 		poll_until(&mut app, "the question", |app| app.system.dialogs().count() == 1);
 		// Cancel.
-		press(&mut app, 1);
+		press(&mut app, 2);
 		assert_eq!(quit_turn(&mut app), (Turn::Declined, windows::Quit::No));
 		assert_eq!(quit_turn(&mut beside), (Turn::Idle, windows::Quit::No));
 	}
