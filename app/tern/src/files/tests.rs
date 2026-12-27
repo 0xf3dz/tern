@@ -574,6 +574,29 @@ fn a_buffer_that_followed_a_replacement_goes_back_to_its_file() {
 	}
 }
 
+/// The replacement holds just what the buffer has unsaved: clean by that,
+/// it still knows its own file, and is written to neither unasked.
+#[test]
+fn a_replacement_with_the_unsaved_text_is_not_taken_for_the_file() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut w = Window::open(&hub, &old);
+	let mut b = Window::open(&hub, &old);
+	b.type_at(0, "typed ");
+	b.until(|b| b.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+	w.files.disconnect(LOCAL);
+	rename(&mut w, &old, &new);
+	std::fs::write(&old, "typed text\n").unwrap();
+	b.until(|b| !b.files.dirty(b.doc));
+	w.files.in_process(LOCAL, &hub);
+	b.until(|b| is_named(b, "new.txt") && b.heard(in_conflict));
+	assert_eq!(b.text(), "typed text\n");
+	assert!(b.files.dirty(b.doc));
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "text\n");
+	assert_eq!(std::fs::read_to_string(&old).unwrap(), "typed text\n");
+}
+
 /// The same crossing save, the renamed file changed since: it stays where it
 /// is, and the window that renamed the file is told.
 #[test]
