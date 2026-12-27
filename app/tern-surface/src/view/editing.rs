@@ -7,7 +7,7 @@ use stencil_ui::ClipboardData;
 
 use super::*;
 use crate::kinds::{
-	editing::{EXPECT_MS, byte_to_utf16},
+	editing::byte_to_utf16,
 	editor::utf16_to_byte,
 };
 
@@ -1126,11 +1126,11 @@ pub(super) fn program_drew(cx: &mut Cx<'_>) {
 	let Some(m) = st.nodes.get_mut(id) else {
 		return;
 	};
-	if !kinds::editor::heard(m, now) {
+	let Some(wait) = kinds::editor::heard(m, now) else {
 		return;
-	}
+	};
 	let (rc, id, owner) = (Rc::clone(cx.rc), id.clone(), m.el);
-	cx.ui.after_for(owner, EXPECT_MS + 1.0, move |ui| {
+	cx.ui.after_for(owner, wait + 1.0, move |ui| {
 		let Ok(mut st) = rc.try_borrow_mut() else {
 			return;
 		};

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
+
 ## 1.0.5
 
 ### Changed

@@ -88,7 +88,9 @@
 //! The typing predicted draws at the composer's caret at once, so a
 //! program still starting or busy shows it before reading it, however long
 //! that takes; the keys still reach the program as they are typed, in order
-//! (a Return after the text it sends).
+//! (a Return after the text it sends). An arrow, a paste or another key
+//! only the program knows the effect of leaves it drawn until the program
+//! answers; Return, which sends it, does not.
 //!
 //! A hibernated pane's composer ([`Pane::hibernated`]) edits here with no
 //! program at all: typing, pastes, deletes, moves and undo apply to its
@@ -585,6 +587,15 @@ pub fn sending(app: &mut Tern, id: u64, input: Sending<'_>) {
 	let sent = match input {
 		Sending::Text(text) => EditSent::Text(text),
 		Sending::Key(TermKey::Backspace, Mods::EMPTY, _) => EditSent::Backspace,
+		Sending::Key(TermKey::Enter, Mods::EMPTY, _) => EditSent::Submit,
+		Sending::Key(key, mods, _)
+			if app
+				.session
+				.pane(id)
+				.is_some_and(|pane| submits_prompt(pane, key, mods)) =>
+		{
+			EditSent::Submit
+		},
 		Sending::Key(..) | Sending::Paste(_) => EditSent::Other,
 	};
 	self::sent(app, id, sent);
