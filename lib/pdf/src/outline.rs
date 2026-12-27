@@ -100,7 +100,7 @@ pub(crate) fn parse_destination(
 	named_dests: Option<&HashMap<String, Destination>>,
 ) -> Option<Destination> {
 	let mut resolved = xref.resolve(obj).ok()?;
-	for _ in 0..MAX_TREE_DEPTH {
+	for depth in 0..=MAX_TREE_DEPTH {
 		let inner = match resolved.as_ref() {
 			Object::Name(name) => return Some(resolve_named_dest(name.as_ref(), named_dests)),
 			Object::String(bytes) => {
@@ -108,7 +108,7 @@ pub(crate) fn parse_destination(
 				return Some(resolve_named_dest(&key, named_dests));
 			},
 			Object::Array(arr) => return parse_explicit_dest_array(arr, xref, page_refs),
-			Object::Dict(dict) => xref.resolve(dict.get("D")?).ok()?,
+			Object::Dict(dict) if depth < MAX_TREE_DEPTH => xref.resolve(dict.get("D")?).ok()?,
 			_ => return None,
 		};
 		resolved = inner;

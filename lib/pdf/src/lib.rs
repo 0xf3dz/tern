@@ -316,6 +316,27 @@ mod tests {
 	}
 
 	#[test]
+	fn destinations_nest_to_the_depth_limit_and_no_deeper() {
+		let nested =
+			|depth: usize| format!("{}[1 0 R /Fit]{}", "<< /D ".repeat(depth), " >>".repeat(depth));
+		let mut pdf = PdfBuilder::new();
+		pdf.add_object(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>");
+		pdf.add_object(b"<< /Type /Pages /Kids [1 0 R] /Count 1 >>");
+		let catalog = format!(
+			"<< /Type /Catalog /Pages 2 0 R /Dests << /deepest {} /deeper {} >> >>",
+			nested(64),
+			nested(65)
+		);
+		let catalog_id = pdf.add_object(catalog.as_bytes());
+		let doc =
+			get_document(pdf.finish(catalog_id, None), DocumentOptions::default()).expect("open PDF");
+
+		let dests = doc.destinations();
+		assert_eq!(dests["deepest"].page_index, Some(0));
+		assert!(!dests.contains_key("deeper"));
+	}
+
+	#[test]
 	fn cyclic_destinations_resolve_to_none() {
 		let mut pdf = PdfBuilder::new();
 		// 1: refers to itself; 2 and 3: refer to each other; 4: valid.
