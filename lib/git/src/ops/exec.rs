@@ -112,7 +112,7 @@ pub fn execute(repo: &Repo, op: &Op) -> Result<Outcome, GitError> {
 		Op::AddRemote { name, url, push_url } => add_remote(repo, name, url, push_url.as_deref()),
 		Op::RemoveRemote(name) => simple(
 			repo,
-			&["remote", "remove", "--", operand(name)?],
+			&["remote", "remove", operand(name)?],
 			tr!("outcome.removed-remote", name = name),
 		),
 		Op::SavePatch { id, dest } => save_patch(repo, id, dest),
@@ -438,16 +438,21 @@ fn discard(repo: &Repo, paths: &[String]) -> Result<Outcome, GitError> {
 		.iter()
 		.cloned()
 		.partition(|path| indexed.contains(path.trim_end_matches('/')));
-	// All resolved first: a refused path leaves every file as it was.
-	let untracked = untracked
-		.iter()
-		.map(|path| repo.abs(path))
-		.collect::<Result<Vec<_>, _>>()?;
+	// All checked first: a refused path leaves every file as it was.
+	for path in &untracked {
+		repo.abs(path)?;
+	}
 	if !tracked.is_empty() {
 		git(repo, &with_paths(&["checkout", "-q"], &tracked))?;
 	}
 	for path in &untracked {
-		remove_path(path)?;
+		// Checking out a symlink replaces the folder standing in its place,
+		// and the untracked files in it: what the link leads to stays.
+		match repo.abs(path) {
+			Ok(path) => remove_path(&path)?,
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+			Err(error) => return Err(error.into()),
+		}
 	}
 	Ok(toast(tr!("outcome.discarded-files", count = paths.len())))
 }
@@ -1931,6 +1936,36 @@ pub mod tests {
 		t.exec(Op::Discard(vec![String::from("link/")]));
 		assert!(link.symlink_metadata().is_err());
 		assert!(victim.exists());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn discarding_restores_a_symlink_a_folder_replaced_and_keeps_its_target() {
+		let t = TempRepo::with_commit();
+		let target = t.dir.join("target");
+		std::fs::create_dir_all(&target).unwrap();
+		let kept = target.join("notes.txt");
+		std::fs::write(&kept, "outside\n").unwrap();
+		let link = t.repo.root.join("link");
+		std::os::unix::fs::symlink(&target, &link).unwrap();
+		t.commit("link");
+		std::fs::remove_file(&link).unwrap();
+		std::fs::create_dir(&link).unwrap();
+		std::fs::write(link.join("notes.txt"), "inside\n").unwrap();
+
+		t.exec(Op::Discard(vec![String::from("link"), String::from("link/notes.txt")]));
+		assert!(link.symlink_metadata().unwrap().is_symlink());
+		assert_eq!(std::fs::read_to_string(&kept).unwrap(), "outside\n");
+	}
+
+	#[test]
+	fn a_path_with_a_dot_part_deletes_nothing() {
+		let t = TempRepo::with_commit();
+		for path in ["a.txt/.", "./a.txt"] {
+			let deleted = execute(&t.repo, &Op::DeleteFile(path.to_owned()));
+			assert!(deleted.is_err(), "{path}");
+		}
+		assert!(t.read("a.txt").is_some());
 	}
 
 	#[test]

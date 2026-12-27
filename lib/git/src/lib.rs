@@ -295,7 +295,8 @@ impl Repo {
 		};
 		let mut abs = self.root.clone();
 		let mut parts = Path::new(path).components().peekable();
-		if parts.peek().is_none() {
+		// `components` skips every `.` part but a leading one.
+		if parts.peek().is_none() || path.split(std::path::is_separator).any(|part| part == ".") {
 			return Err(outside(io::ErrorKind::InvalidInput));
 		}
 		while let Some(part) = parts.next() {
@@ -303,14 +304,14 @@ impl Repo {
 				return Err(outside(io::ErrorKind::InvalidInput));
 			};
 			abs.push(name);
+			// On Windows a later part can be a drive (`a/C:/b`), which `push`
+			// jumps to.
+			if !abs.starts_with(&self.root) {
+				return Err(outside(io::ErrorKind::InvalidInput));
+			}
 			if parts.peek().is_some() && abs.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
 				return Err(outside(io::ErrorKind::NotFound));
 			}
-		}
-		// On Windows a later part can be a drive (`a/C:/b`), which `push` jumps
-		// to.
-		if !abs.starts_with(&self.root) {
-			return Err(outside(io::ErrorKind::InvalidInput));
 		}
 		Ok(abs)
 	}
