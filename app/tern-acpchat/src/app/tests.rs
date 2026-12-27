@@ -1278,6 +1278,37 @@ fn a_steer_refused_for_a_sign_in_keeps_the_reply_and_asks_once_the_turn_settles(
 }
 
 #[test]
+fn a_long_new_prompt_leaves_antigravity_less_of_the_earlier_messages() {
+	let mut chat = Chat::agy();
+	for n in 0..40 {
+		let text = format!("message {n}. {}", "soil, water, light\n".repeat(500));
+		chat.app.transcript.submit(text, 0, 1_000);
+		let done = End::Response(json!({"stopReason": "end_turn"}));
+		chat.app.transcript.end_turn(done, 1_100);
+	}
+	let entries = chat.app.transcript.items().len();
+	chat.app.transcript.start_session(entries);
+	let mut earlier = |agent: &str, prompt: &str| {
+		chat.app.launch.agent.id = agent.to_owned();
+		let caps = acp::PromptCapabilities::new();
+		let new = crate::prompt::build(prompt, Path::new("."), Vec::new(), &caps);
+		match chat.app.earlier_messages(&new) {
+			Some(acp::ContentBlock::Text(history)) => history.text,
+			other => panic!("no text: {other:?}"),
+		}
+	};
+	let long = "a line of a log\n".repeat(5_000);
+	for prompt in ["Why?", &long] {
+		let agy = earlier("agy", prompt);
+		let size = agy.len() + prompt.len();
+		assert!((120_000..132_000).contains(&size), "{size} bytes");
+		assert!(agy.contains("message 39.") && !agy.contains("message 0."));
+		let other = earlier("other", prompt);
+		assert!((0..40).all(|n| other.contains(&format!("message {n}."))));
+	}
+}
+
+#[test]
 fn an_approval_names_the_subagent_that_asks() {
 	/// The text of the node with `role` in the sheet.
 	fn text_of(node: &Node<Msg>, role: &str) -> Option<String> {
@@ -1453,7 +1484,7 @@ fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
 		.filter_map(|i| chat.app.transcript.user_text(i))
 		.collect();
 	assert_eq!(texts, ["first"]);
-	assert!(chat.app.transcript.rewind_context().is_some());
+	assert!(chat.app.transcript.rewind_context(usize::MAX).is_some());
 	assert!(
 		!chat
 			.app
