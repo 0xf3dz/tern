@@ -2562,6 +2562,30 @@ fn closing_or_turning_the_look_ends_kills_wait() {
 }
 
 #[test]
+fn the_looks_kill_waits_only_while_the_same_action_is_available() {
+	let mut p = looking();
+	arm_look(&mut p);
+	p.frame(json!([["set", "look.kill", {"disabled": true}]]));
+	p.sync();
+	assert!(disarmed(&p));
+	p.frame(json!([["set", "look.kill", {"disabled": false}]]));
+	p.sync();
+	arm_look(&mut p);
+	p.frame(json!([["set", "look.kill", {
+		"text": "Dismiss", "actions": {"click": "tray.dismiss=a"}
+	}]]));
+	p.sync();
+	assert!(disarmed(&p));
+	assert_eq!(click(&mut p, "look.kill"), [look_act("kill", "tray.dismiss", "a")]);
+
+	let mut p = looking();
+	arm_look(&mut p);
+	p.frame(json!([["move", "look.kill", "main", null]]));
+	p.sync();
+	assert!(disarmed(&p));
+}
+
+#[test]
 fn viewing_another_agent_ends_the_looks_kill() {
 	let mut p = looking();
 	arm_look(&mut p);

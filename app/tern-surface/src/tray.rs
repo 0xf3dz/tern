@@ -982,7 +982,13 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		&& (t.open.is_none()
 			|| peek_el.as_ref().is_none_or(|(_, r)| *r != at.look)
 			|| doc.get(&at.node).is_none()
-			|| !ui.contains(k.el))
+			|| !ui.contains(k.el)
+			|| !ui.ancestors(k.el).any(|el| el == panel)
+			|| cx
+				.st
+				.click_act(&at.node)
+				.and_then(|act| act.strip_prefix("tray.kill="))
+				!= Some(k.value.as_str()))
 	{
 		disarm(ui, t);
 	}
