@@ -1040,7 +1040,10 @@ impl Surface {
 				Input::Button { x, y, button, pressed, buttons, clicks, held } => {
 					self.buttons.set(buttons);
 					let at = crate::DVec2::new(x / scale, y / scale);
-					self.pointer.set(Some(at));
+					// A capture-loss release must not shift the next move's origin.
+					if pressed || clicks != 0 {
+						self.pointer.set(Some(at));
+					}
 					let button = match button {
 						PointerButton::Primary => 1,
 						PointerButton::Auxiliary => 2,

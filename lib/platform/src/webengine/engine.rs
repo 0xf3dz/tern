@@ -196,7 +196,8 @@ pub enum Input {
 		pressed: bool,
 		/// Buttons held after this change.
 		buttons: Buttons,
-		/// Click count of a press (1, 2, 3, …).
+		/// Click count of a press (1, 2, 3, …). Zero on capture loss: the
+		/// release is off the page, not at the pointer's actual position.
 		clicks:  u32,
 		/// Modifiers held.
 		held:    Held,
