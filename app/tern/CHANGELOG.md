@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Hovering over a file path followed by a long run of punctuation in the terminal could make Tern pause
+
 ## 1.0.5
 
 ### Changed
