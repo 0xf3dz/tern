@@ -65,15 +65,14 @@ known! {
 	HASH "__hash__", NEG "__neg__", POS "__pos__", INVERT "__invert__", ABS "__abs__",
 	ROUND "__round__", INT "__int__", FLOAT "__float__", INDEX "__index__", REVERSED "__reversed__",
 	INIT_SUBCLASS "__init_subclass__", CLASS_GETITEM "__class_getitem__", SET_NAME "__set_name__",
-	GET "__get__", SET "__set__", ANNOTATIONS "__annotations__", WRAPPED "__wrapped__",
-	MATCH_ARGS "__match_args__", ARGS "args", VALUE "value", CODE "code", MAIN "__main__",
+	GET "__get__", SET "__set__", ANNOTATIONS "__annotations__",
+	MATCH_ARGS "__match_args__", ARGS "args", VALUE "value", CODE "code",
 	CLASS_ITER "__class_iter__", CLASS_LEN "__class_len__", CAUSE "__cause__",
-	CONTEXT "__context__", NOTES "__notes__", ALL_ "__all__", BUILTINS "builtins",
+	CONTEXT "__context__", NOTES "__notes__", ALL_ "__all__",
 	REPR_HTML "_repr_html_", REPR_SVG "_repr_svg_", REPR_PNG "_repr_png_",
-	REPR_MARKDOWN "_repr_markdown_", UNDERSCORE "_", ADD_NOTE "add_note", SLOTS "__slots__",
+	REPR_MARKDOWN "_repr_markdown_", UNDERSCORE "_", SLOTS "__slots__",
 	KEYS "keys", FSPATH "__fspath__", FUNC "__func__", SELF "__self__", FGET "fget",
-	LENGTH_HINT "__length_hint__", BYTES "__bytes__", TRACEBACK "__traceback__", MSG "msg",
-	MISSING_NAME "name",
+	TRACEBACK "__traceback__",
 }
 
 thread_local! {
@@ -106,11 +105,6 @@ impl Sym {
 		INTERNER.with_borrow(|interner| Rc::clone(&interner.names[self.0 as usize]))
 	}
 
-	/// Whether it reads `__so__`.
-	pub(super) fn is_dunder(self) -> bool {
-		let text = self.text();
-		text.len() > 4 && text.starts_with("__") && text.ends_with("__")
-	}
 }
 
 impl std::fmt::Display for Sym {
