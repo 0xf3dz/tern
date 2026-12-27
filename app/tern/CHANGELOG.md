@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- After an update, Tern could hold on to a second copy of terminal history until the programs it started ended
+
 ## 1.0.5
 
 ### Changed

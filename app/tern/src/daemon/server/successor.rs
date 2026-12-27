@@ -157,12 +157,12 @@ impl Daemon {
 				let reaper = Reaper::new(&self.socket, exe, &packed.handoff);
 				stencil_trace::flush();
 				match (&stream).write_all(&[GO]) {
-					// Nothing runs any more here: no destructor hangs up on a
-					// program, and no thread touches what the successor
-					// serves.
+					// Only now can we discard what a failed handoff needs back.
 					Ok(()) => {
 						#[cfg(target_os = "macos")]
 						if let Some(reaper) = reaper {
+							drop(packed.handoff);
+							self.release_reaper_memory();
 							reaper.run();
 						}
 						std::process::exit(0)
@@ -175,6 +175,23 @@ impl Daemon {
 		let _ = std::fs::remove_file(&path);
 		self.unpack(packed.children);
 		error
+	}
+
+	/// Keep the terminals themselves: dropping a local one hangs up on
+	/// its program. The reaper never needs the screens or replay buffers.
+	#[cfg(target_os = "macos")]
+	fn release_reaper_memory(&mut self) {
+		for pane in self.panes.values_mut() {
+			*pane.term.screen_mut() = stencil_term::Screen::new(1, 1);
+			pane.sent = super::Replay::default();
+		}
+		self.closed.clear();
+		self.saves.awaiting.clear();
+		self.windows.layouts.clear();
+		// SAFETY: collect this thread's free pages before Reaper::run
+		// suspends other threads that may hold allocator locks. There
+		// won't be another allocation to trigger a delayed purge.
+		unsafe { libmimalloc_sys::mi_collect(true) };
 	}
 }
 
@@ -881,6 +898,32 @@ mod tests {
 
 	use super::*;
 	use crate::daemon::wire::{HandoffChild, HandoffPane, State};
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn reaping_releases_scrollback_and_shared_frames_without_closing_the_terminal() {
+		use crate::daemon::server::{Store, channel, tests::fed_pane};
+
+		let (_wakeup, notes) = channel().expect("channel");
+		let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+		fed_pane(&mut daemon, 7, "");
+		let pane = daemon.panes.get_mut(&7).expect("pane");
+		pane
+			.term
+			.screen_mut()
+			.feed(b"history\r\n1\r\n2\r\n3\r\n4\r\n");
+		let frame = Bytes::from(vec![1; 4096]);
+		pane.sent.log(1, true, frame.clone().into());
+		assert!(!frame.is_unique());
+		assert!(pane.term.screen().scrollback_text().contains("history"));
+
+		daemon.release_reaper_memory();
+
+		assert!(frame.is_unique(), "no replay still holds the frame");
+		let pane = &daemon.panes[&7];
+		assert!(pane.term.screen().scrollback_text().trim().is_empty());
+		assert!(!pane.term.output_closed());
+	}
 
 	/// A handoff naming `lock`, `listener`, one pane's `master` and one
 	/// plugin child's `stdout`, with no state to speak of.
