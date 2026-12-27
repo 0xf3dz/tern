@@ -1157,7 +1157,24 @@ mod tests {
 		assert_eq!(wide.grid.iter().map(|line| line.cells().len()).max(), Some(1024));
 		let huge = blank_lines(4096, 4096);
 		assert_eq!(Screen::from_message(huge, Config::default()).err(), Some(Corrupt));
-		assert_eq!(Screen::restore(b"TSS5\x80\x20\x80\x20", Config::default()).err(), Some(Corrupt));
+	}
+
+	#[test]
+	fn a_small_legacy_snapshot_cannot_ask_for_a_huge_grid() {
+		let blank_lines = |cols| {
+			let mut bytes = snapshot_legacy::SCREEN_MAGIC.to_vec();
+			// Columns, rows, then the packed line count.
+			for size in [cols, 512, 512] {
+				encode_varint(size, &mut bytes);
+			}
+			// Two zero bytes per blank line, then the 50-byte TSS5 tail
+			// with no stash, cursor at home, empty strings and no surfaces.
+			bytes.resize(bytes.len() + 2 * 512 + 50, 0);
+			bytes
+		};
+		let small = Screen::restore(&blank_lines(20), Config::default()).expect("restores");
+		assert_eq!((small.cols(), small.rows()), (20, 512));
+		assert_eq!(Screen::restore(&blank_lines(8193), Config::default()).err(), Some(Corrupt));
 	}
 
 	#[test]
