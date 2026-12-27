@@ -3939,6 +3939,9 @@ impl Renderer {
 		let ended = self.ended?;
 		let left = spare_for(ended, now);
 		if left.is_none() {
+			// No later submission may poll the last frame's fence.
+			#[cfg(native)]
+			self.root.device.retire_completed();
 			self.ended = None;
 			self.multisampled = None;
 			if self.drawn.is_none() {
@@ -3981,6 +3984,8 @@ impl Renderer {
 	/// that frame's passes and clear the recycler next: its last pass keeps
 	/// what it copies, and nothing draws into it again.
 	fn release_pools(&mut self) {
+		#[cfg(native)]
+		self.root.device.retire_completed();
 		self.ended = None;
 		self.multisampled = None;
 		let now = web_time::Instant::now();

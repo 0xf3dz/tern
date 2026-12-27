@@ -128,10 +128,6 @@ impl<D: Doc> Extension<D> for WebViews {
 		self.views.stage(doc, Caps::of(host), now)
 	}
 
-	fn due(&self, now: f64) -> Option<f64> {
-		self.views.due(now)
-	}
-
 	fn present(&mut self, host: &mut Host, now: f64) {
 		self.views.push(host);
 		if self.views.overdue(now) {

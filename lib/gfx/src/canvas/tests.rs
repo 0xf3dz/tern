@@ -1286,7 +1286,11 @@ fn a_busy_courier_tells_when_it_landed_instead_of_blocking() {
 	assert!(!renderer.when_landed(|| panic!("it already landed")));
 	renderer.release_spares(&gpu);
 	assert!(renderer.ending.is_none());
-	assert!(woken.is_disconnected(), "told once");
+	assert_eq!(
+		woken.recv_timeout(Duration::from_secs(5)),
+		Err(flume::RecvTimeoutError::Disconnected),
+		"told once"
+	);
 }
 
 /// A flight's cargo runs once, whoever gets to it: taken back by the

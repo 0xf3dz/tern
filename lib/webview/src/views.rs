@@ -609,6 +609,11 @@ impl Views {
 				|| live.freeze != live.frozen
 				|| (live.show && live.next != live.look);
 		}
+		// A snapshot requested at the deadline needs the app's host sync,
+		// even when no native geometry changes and nothing paints.
+		if let Some(due) = self.due(now) {
+			doc.wake_at(due);
+		}
 		changed || self.next != self.order
 	}
 
@@ -968,18 +973,24 @@ mod tests {
 		assert_eq!(frame(&mut doc, &mut views, page, 30.0), (true, true));
 		assert_eq!(views.live[0].next.rect, Rect::new(0.0, 0.0, 200.0, 200.0), "where it was");
 
+		// Resize after the original cover timeout, with no animation left.
+		doc.update(300.0);
 		doc.set_style(page, "position:absolute;left:0;top:0;width:300px;height:200px");
-		assert_eq!(frame(&mut doc, &mut views, page, 40.0), (true, true), "still covered");
+		assert_eq!(frame(&mut doc, &mut views, page, 300.0), (true, true), "still covered");
 		assert_eq!(
 			views.live[0].next.rect,
 			Rect::new(0.0, 0.0, 300.0, 200.0),
 			"the page lays out at its new size out of sight"
 		);
 		assert!(!doc.take_web_requests(page).snapshot, "not before the size holds");
-		assert_eq!(views.due(40.0), Some(40.0 + RETAKE_MS));
-		frame(&mut doc, &mut views, page, 40.0 + RETAKE_MS);
+		let retake = 300.0 + RETAKE_MS;
+		assert_eq!(views.due(300.0), Some(retake));
+		doc.wake_at(310.0);
+		doc.update(310.0);
+		assert_eq!(doc.next_app_timer_due(), Some(retake), "the retake still gets a host sync");
+		frame(&mut doc, &mut views, page, retake);
 		assert!(doc.take_web_requests(page).snapshot, "then its still is taken again");
-		frame(&mut doc, &mut views, page, 50.0 + RETAKE_MS);
+		frame(&mut doc, &mut views, page, retake + 10.0);
 		assert!(!doc.take_web_requests(page).snapshot, "once");
 	}
 }
