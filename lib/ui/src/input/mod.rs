@@ -725,6 +725,9 @@ pub struct NodeInput {
 	/// Document time (ms) of the last scroll of this container (overlay
 	/// scrollbar fade).
 	pub last_scroll: f64,
+	/// An element stands in for this container's vertical overlay scrollbar
+	/// ([`Document::replace_vertical_scrollbar`]).
+	pub(crate) own_bar: bool,
 	/// Rubber-band displacement of a scroll container's content past its
 	/// scroll range `[x, y]` in CSS px, in scroll-offset terms (negative past
 	/// the start, positive past the end): a touch pan stretching past an edge,
@@ -776,6 +779,7 @@ crate::lazy::vacant!(NodeInput, NodeInput {
 	scroll_revision:     0,
 	scroll_x:            0.0,
 	last_scroll:         0.0,
+	own_bar:             false,
 	overscroll:          gfx::Vec2::ZERO,
 	ime_off:             false,
 	secret:              false,

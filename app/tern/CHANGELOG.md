@@ -42,7 +42,7 @@ versions (`src/changelog.rs`).
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
 - In many themes, running dots, timers and progress are blue or cyan instead of orange, so they no longer look like warnings
 - Terminals use less memory for their scrollback, most of all when it holds many links
-- **Unified overlay scrollbars**: PDFs, Git diffs, files, Markdown, notebooks, Preferences, GitHub views and disassembly share the chat scrollbar's floating glass hover platter, smooth click-and-drag, and right-edge grab, and Git diffs no longer bury the thumb under red/green bars
+- **Unified scrollbars**: lists and panes across Tern share the chat scrollbar, easier to see, grab and drag, and Git diffs no longer bury it under red and green bars
 - Tern takes about 22 MB less disk space
 
 #### iOS & Android
