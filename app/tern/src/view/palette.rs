@@ -3694,18 +3694,15 @@ mod tests {
 	/// leaves that terminal its focus.
 	#[test]
 	fn choosing_an_empty_session_leaves_the_focused_terminal() {
-		let settings = Settings {
-			shell: "/bin/sh".to_owned(),
-			close_empty_sessions: false,
-			..Settings::default()
-		};
+		let settings = Settings { close_empty_sessions: false, ..Settings::default() };
 		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
-		app.session.set_wake(stencil_thread::Wake::Noop);
 		app.ui.set_viewport(1280.0, 800.0, 1.0);
 		let home = app.session.space;
 		let empty = app.session.new_space(Some("empty".to_owned()));
 		app.session.close_tab(app.session.nav.active);
 		app.session.switch_space(home);
+		// A touch client only gives the grid the keys while the user is typing.
+		super::super::softkeys::resume(&mut app, true);
 		app.render();
 		let terminal = app.ui.focused().expect("the terminal has the keys");
 
