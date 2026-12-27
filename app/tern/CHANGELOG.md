@@ -55,6 +55,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- On a shared computer, another user could run code in your account when you opened a binary with IDA, Ghidra or Binary Ninja
 - Deleting or discarding files in a git block could remove files outside the repository through a folder that had become a symlink
 - Git branch names and revisions that start with a dash could be read as command options, and Git Undo accepted malformed branch records
 - Showing, hiding, resizing or sorting the Files sidebar in one window did the same in every other window; each window now keeps its own, also after a relaunch
