@@ -97,6 +97,7 @@ versions (`src/changelog.rs`).
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
+- A streaming SVG diagram with many unmatched closing tags could make the chat freeze
 - The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
 
 #### Plugins
