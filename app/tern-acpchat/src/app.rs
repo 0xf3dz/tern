@@ -6,8 +6,8 @@
 //! composer, and renders the whole view once per batch of input; the SDK
 //! diffs it into frame ops.
 //!
-//! The loop blocks in [`Session::next`] with no timeout: the agent's
-//! threads and the install thread wake it through the session's
+//! Unless another render is due, the loop blocks in [`Session::next`]:
+//! the agent's threads and the install thread wake it through the session's
 //! [`Waker`], and Tern animates spinners and timers itself.
 //!
 //! A closing pane (SIGHUP; SIGTERM too, and the console's close event on
@@ -131,7 +131,10 @@ fn chat(launch: Launch) -> Exit {
 		// together and drawn once: a long transcript makes a render cost more
 		// than the gap between keys, and drawing after every key left typing
 		// further and further behind.
-		if read(&mut app, &mut ui, None) {
+		// Poll between picture batches. Waking ourselves instead would make
+		// `next` return before reading any keys waiting at the terminal.
+		let timeout = app.screen.dirty.then_some(Duration::ZERO);
+		if read(&mut app, &mut ui, timeout) {
 			while app.leave.exit.is_none()
 				&& app.sign_in.login.is_none()
 				&& read(&mut app, &mut ui, Some(Duration::ZERO))

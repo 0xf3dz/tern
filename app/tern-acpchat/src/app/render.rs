@@ -46,7 +46,6 @@ impl App {
 				.show_pictures(call, &mut |bytes, mime| ui.blob(bytes, mime))
 		{
 			self.screen.dirty = true;
-			self.wake().wake();
 		}
 	}
 
