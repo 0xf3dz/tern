@@ -9,6 +9,63 @@ fn run(session: &mut Session<Tern>, line: &str) -> Option<Json> {
 	result.unwrap_or_else(|e| panic!("{line}: {e}"))
 }
 
+/// Boots Tern on `dir` with `path` open in a tab.
+fn open(dir: &tempfile::TempDir, path: &std::path::Path) -> Session<Tern> {
+	let mut session =
+		Session::<Tern>::new(vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()])
+			.expect("headless Tern");
+	session
+		.open(
+			"markdown-contents",
+			dir.path().join("shots"),
+			Viewport { width: 1100.0, height: 800.0, scale: 1.0 },
+			false,
+			"",
+		)
+		.expect("tern boots");
+	let open = format!("file open {:?} tab", path.to_string_lossy());
+	for command in ["ready", &open, "file wait"] {
+		run(&mut session, command);
+	}
+	session
+}
+
+#[test]
+fn the_keyboard_moves_through_contents_and_returns_to_the_text() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join("long.md");
+	let source: String = (1..=500)
+		.map(|i| format!("# Section {i}\n\nBody.\n\n"))
+		.collect();
+	std::fs::write(&path, source).expect("write Markdown");
+	let mut session = open(&dir, &path);
+	for command in [
+		"file mode source",
+		"file wait",
+		"file goto 1:1",
+		"click .ed-contents-toggle",
+		"expect-node .ed-contents-row.cur",
+		"a11y focus .ed-contents-list",
+		"key End",
+		"expect-node .ed-contents-list:focus",
+		"key Enter",
+		"expect-node .ed-contents-list:not(:focus)",
+	] {
+		run(&mut session, command);
+	}
+	let state = run(&mut session, "state").expect("editor state");
+	assert_eq!(state["file_blocks"][0]["caret"][0].as_u64(), Some(499 * 4 + 1));
+	for command in ["a11y focus .ed-contents-list", "key Escape", "type \"typed\""] {
+		run(&mut session, command);
+	}
+	let rows = run(&mut session, "dump .ed-contents").expect("outline");
+	assert!(rows["elements"].as_array().expect("elements").is_empty(), "Escape closes Contents");
+	run(&mut session, "file save");
+	run(&mut session, "file wait saved");
+	let saved = std::fs::read_to_string(&path).expect("saved Markdown");
+	assert!(saved.contains("typed"), "typing after Escape reaches the text");
+}
+
 #[test]
 fn markdown_contents_jumps_and_tracks_edits_in_both_modes() {
 	let dir = tempfile::tempdir().expect("tempdir");
@@ -27,26 +84,8 @@ fn markdown_contents_jumps_and_tracks_edits_in_both_modes() {
 		.lines()
 		.count()
 		+ 1;
-	let mut session =
-		Session::<Tern>::new(vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()])
-			.expect("headless Tern");
-	session
-		.open(
-			"markdown-contents",
-			dir.path().join("shots"),
-			Viewport { width: 1100.0, height: 800.0, scale: 1.0 },
-			false,
-			"",
-		)
-		.expect("tern boots");
-	let open = format!("file open {:?} tab", path.to_string_lossy());
-	for command in [
-		"ready",
-		&open,
-		"file wait",
-		"click .ed-contents-toggle",
-		"expect-node .ed-contents-row:nth-child(4)",
-	] {
+	let mut session = open(&dir, &path);
+	for command in ["click .ed-contents-toggle", "expect-node .ed-contents-row:nth-child(4)"] {
 		run(&mut session, command);
 	}
 	let rows = run(&mut session, "dump .ed-contents-row").expect("heading rows");

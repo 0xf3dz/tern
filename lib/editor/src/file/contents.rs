@@ -233,12 +233,7 @@ fn list_key(ui: &mut UiDocument, file: NodeId, list: NodeId, rows: VirtualList, 
 		return;
 	}
 	if key == Key::Escape {
-		FileHandle::from_root(file).with_view(ui, |ui, view| {
-			view.close_contents(ui);
-			if let Some(button) = view.head.contents {
-				ui.focus(button);
-			}
-		});
+		FileHandle::from_root(file).with_view(ui, |ui, view| view.dismiss_contents(ui));
 	} else {
 		let Some(state) = ui.state_mut::<List>(list) else {
 			return;
@@ -331,7 +326,7 @@ impl FileView {
 			ui.on(button, EventKind::Click, move |ui, _| {
 				FileHandle::from_root(file).with_view(ui, |ui, view| {
 					if view.contents.is_some() {
-						view.close_contents(ui);
+						view.dismiss_contents(ui);
 					} else {
 						let row_height = if view.touch.on { 44.0 } else { ROW };
 						view.contents = Some(Pane::mount(ui, view.frame.body, file, row_height));
@@ -343,6 +338,24 @@ impl FileView {
 			button
 		});
 		ui.set_attr(node, "hidden", false);
+	}
+
+	/// Whether the keyboard is in the outline's list.
+	pub(super) fn contents_focused(&self, ui: &UiDocument) -> bool {
+		self
+			.contents
+			.as_ref()
+			.is_some_and(|pane| ui.focused() == Some(pane.list))
+	}
+
+	/// Closes the outline, handing the keyboard back to the text if the list
+	/// had it.
+	fn dismiss_contents(&mut self, ui: &mut UiDocument) {
+		let focused = self.contents_focused(ui);
+		self.close_contents(ui);
+		if focused {
+			self.focus(ui);
+		}
 	}
 
 	/// Dismisses the outline and drops its pending snapshot when switching
