@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Turn off bold and italics**: switches beside the Bold, Italic and Bold italic fonts draw that terminal text in the regular font (Settings › Appearance › Text)
+- Settings › Appearance › Text › Synthetic italics: turn off to keep italic terminal text upright when its font has no italic
+
 ## 1.0.5
 
 ### Changed
