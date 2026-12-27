@@ -311,6 +311,8 @@ pub(crate) struct State {
 	starting:      Cell<bool>,
 	/// When a timed frame is due ([`now`]'s clock).
 	due:           Cell<Option<f64>>,
+	/// The activity is started: visible, whether or not it is resumed.
+	visible:       Cell<bool>,
 	/// The activity's window has input focus.
 	focused:       Cell<bool>,
 	/// The app owns this Back press; repeats and its release stay consumed.
@@ -383,6 +385,7 @@ impl State {
 			frame_gate: crate::FrameGate::default(),
 			starting: Cell::new(true),
 			due: Cell::new(None),
+			visible: Cell::new(false),
 			focused: Cell::new(false),
 			back_taken: Cell::new(false),
 			edge_touch: RefCell::new(None),
@@ -461,6 +464,11 @@ impl State {
 		}
 	}
 
+	/// Only a visible activity with visible content runs animation frames.
+	fn drawable(&self) -> bool {
+		self.visible.get() && self.window.borrow().is_some() && !self.content.get()[2..].contains(&0)
+	}
+
 	/// Publishes content and surface geometry before app callbacks. A raw
 	/// resize can arrive before the matching content rectangle: wait for
 	/// that callback rather than showing the old viewport at the new size.
@@ -524,8 +532,6 @@ struct Looper {
 	/// The main thread's performance hint session, where the system has
 	/// hints.
 	hints:    Option<hint::Hints>,
-	/// The activity is started: visible, whether or not it is resumed.
-	visible:  bool,
 	/// The app's handle.
 	host:     Host,
 	/// [`App::attached`] ran.
@@ -555,7 +561,6 @@ pub fn run(options: WindowOptions, app: Box<dyn App>) -> ! {
 		state,
 		app,
 		hints,
-		visible: false,
 		attached: false,
 		phase: None,
 		reported: None,
@@ -655,12 +660,10 @@ impl Looper {
 		self.state.event_time.set(None);
 	}
 
-	/// Only a visible activity with visible content runs animation frames.
+	/// Whether animation frames run ([`State::drawable`]) for an app attached
+	/// to its window.
 	fn drawable(&self) -> bool {
-		self.visible
-			&& self.attached
-			&& self.state.window.borrow().is_some()
-			&& !self.state.content.get()[2..].contains(&0)
+		self.attached && self.state.drawable()
 	}
 
 	/// Handles one event of the activity's looper.
@@ -715,13 +718,13 @@ impl Looper {
 			MainEvent::LowMemory => self.low_memory(),
 			MainEvent::Start => {
 				tracing::debug!("activity started");
-				self.visible = true;
+				self.state.visible.set(true);
 				self.state.frames.read_refresh(&self.state.activity);
 				self.host.request_frame();
 			},
 			MainEvent::Stop => {
 				tracing::debug!("activity stopped");
-				self.visible = false;
+				self.state.visible.set(false);
 				self.state.frames.take();
 				self.app_phase(AppPhase::Background);
 			},

@@ -320,6 +320,8 @@ define_class!(
 				#[cfg(feature = "webview")]
 				super::wpe::retry_display_link(self.mtm());
 				view.request_frame();
+			} else {
+				view.dispatch(Event::OutOfSight);
 			}
 		}
 
