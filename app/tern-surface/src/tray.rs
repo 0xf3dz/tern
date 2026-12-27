@@ -2427,9 +2427,9 @@ fn first_shown(ui: &UiDocument, t: &Tray) -> usize {
 
 /// How far a vertical wheel event of `d` px goes towards the next card: a
 /// mouse notch the whole [`WHEEL_STEP`], as its px differ by platform and
-/// system setting; a trackpad its own travel.
+/// system setting; a trackpad its own travel; an event without travel nowhere.
 const fn wheel_travel(ev: &Event, d: f32) -> f32 {
-	if ev.precise {
+	if ev.precise || d == 0.0 {
 		d
 	} else {
 		WHEEL_STEP.copysign(d)
