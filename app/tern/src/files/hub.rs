@@ -57,6 +57,19 @@
 //! with [`Request::Watch`]: the watching window gets the file's stat, then
 //! a fresh one after every event on it, and reads it again itself.
 //!
+//! # Renames
+//!
+//! A window that renamed or moved a file or folder says so
+//! ([`Request::Moved`]), and every buffer there follows: its path, watch,
+//! journal, language server and later saves. One rename is taken at a time,
+//! once no load or save of a file it concerns runs; opens and new saves wait
+//! for it. A worker looks at both paths first ([`land`]): a rename undone
+//! since moves nothing, and a save that ran across it and wrote the old name
+//! again is carried over to the new one. Where another buffer has the new
+//! path, a clean one gives way (its windows open the path again) and unsaved
+//! text goes on as a new file beside it (`name copy.ext`). A file someone
+//! else removed is no rename: it is reported deleted.
+//!
 //! # Git
 //!
 //! A loaded file in a git checkout gets its stored versions (index and
@@ -97,7 +110,15 @@
 //! `note:` path. The hub saves a note itself, [`AUTOSAVE`] after its last
 //! edit (and when its last window closes it, and before it stops), with
 //! no check against the disk and no journal (the save is as frequent and
-//! as atomic): a note is never dirty. [`Request::DeleteNote`] removes one;
+//! as atomic): a note is never dirty. A hub that goes away before that save
+//! leaves the text with the windows showing the note, which give it back to
+//! the hub after it ([`Request::Recover`]). It goes on top of the file's
+//! when it is the newer one for sure: the file is still the one it grew
+//! from, or it is a later revision of a text given back before. When the
+//! two differ and neither is, the note is in conflict as a file changed
+//! under unsaved text is: the file keeps its text and the buffer holds the
+//! window's, journaled and not saved, until a window saves or reverts it.
+//! [`Request::DeleteNote`] removes a note;
 //! Save As turns one into an ordinary file (the note file goes). A note
 //! whose deletion never arrived (its window's link was down and the window
 //! went away) is found once per hub lifetime by [`Hub::reconcile_notes`]:
@@ -106,6 +127,7 @@
 //! [`ORPHAN_AGE`], go.
 
 use std::{
+	borrow::Cow,
 	collections::{HashMap, VecDeque},
 	io,
 	path::{Path, PathBuf},
@@ -172,6 +194,13 @@ pub const WATCH_SETTLE: Duration = Duration::from_millis(400);
 /// How long a file that never rests keeps its buffer waiting at most.
 const WATCH_SETTLE_MAX: Duration = Duration::from_secs(2);
 
+/// Disk states a buffer's own saves replaced that are remembered: a file
+/// renamed under them still holds one.
+const PAST: usize = 16;
+
+/// Renames remembered for windows still asking for an old path.
+const RENAMES: usize = 64;
+
 /// Changes kept per buffer for transforming late edits and resuming
 /// windows.
 const KEEP: usize = 4096;
@@ -182,6 +211,24 @@ const WORKERS: usize = 4;
 /// The first connection id [`Hub::attach`] hands out (daemon connections
 /// count up from 1).
 const IN_PROCESS: u64 = 1 << 62;
+
+/// Where the part of a handle that names its hub starts
+/// ([`first_handle`]).
+const HUB_BITS: u32 = 32;
+
+/// The first handle of a hub: its upper half is the hub's own, so a handle
+/// a window had from a hub before never names a buffer of this one, and
+/// tells which buffer a text comes from ([`Request::Recover`]). Hubs of
+/// older builds count from 1.
+fn first_handle() -> u64 {
+	let mut bytes = [0; 4];
+	if let Err(error) = getrandom::fill(&mut bytes) {
+		tracing::warn!(error = %error, "cannot name the file hub");
+		return 1;
+	}
+	let hub = (u32::from_le_bytes(bytes) >> 1) | 1;
+	(u64::from(hub) << HUB_BITS) | 1
+}
 
 /// How a hub reaches one window.
 #[derive(Clone)]
@@ -844,6 +891,22 @@ enum Msg {
 		result: Result<(PathBuf, bool), Error>,
 		/// The note it is (its id), for a `note:` path.
 		note:   Option<String>,
+		/// A missing file was looked for where renames put it.
+		looked: bool,
+	},
+	/// The first rename waiting names these paths, their folders canonical.
+	Placed {
+		/// The old path.
+		from: PathBuf,
+		/// The new one.
+		to:   PathBuf,
+	},
+	/// What a worker found of the first rename waiting.
+	Landed {
+		/// Its new path is there, and the old one is not.
+		happened: bool,
+		/// The buffers it concerns.
+		buffers:  Vec<Landed>,
 	},
 	/// Write what is not on disk yet, then say so.
 	Flush(Sender<()>),
@@ -866,6 +929,8 @@ enum Msg {
 		replica: u64,
 		/// The snapshot's version.
 		version: u64,
+		/// The path the window was told.
+		path:    String,
 	},
 	/// A save finished.
 	Saved {
@@ -875,6 +940,8 @@ enum Msg {
 		version: u64,
 		/// The connection that saved.
 		conn:    u64,
+		/// It wrote the buffer's own file (not Save As).
+		own:     bool,
 		/// Save As: the new path.
 		to:      Option<PathBuf>,
 		/// What happened.
@@ -915,6 +982,10 @@ enum Msg {
 		handle:  u64,
 		/// The version compared.
 		version: u64,
+		/// The path of the file compared.
+		path:    PathBuf,
+		/// Why.
+		kind:    CheckKind,
 		/// What was found.
 		check:   Check,
 	},
@@ -977,6 +1048,61 @@ enum Check {
 	},
 	/// The file could not be read.
 	Failed(Error),
+}
+
+/// A rename a window made ([`Request::Moved`]), waiting for the buffers it
+/// concerns to follow.
+struct Rename {
+	/// The connection.
+	conn:   u64,
+	/// Its request id.
+	id:     u64,
+	/// The old path.
+	from:   PathBuf,
+	/// The new one.
+	to:     PathBuf,
+	/// Their folders are canonical ([`placed`]).
+	placed: bool,
+}
+
+/// A buffer a rename concerns, as a worker looks at its file ([`land`]).
+struct Moving {
+	/// The buffer.
+	handle: u64,
+	/// Its path.
+	from:   PathBuf,
+	/// Where the rename puts it.
+	to:     PathBuf,
+	/// Another buffer has that path.
+	shared: bool,
+	/// The disk the buffer last matched.
+	disk:   Option<Disk>,
+	/// The ones its own saves replaced.
+	past:   Vec<Disk>,
+}
+
+/// What [`land`] found.
+struct Landed {
+	/// The buffer.
+	handle: u64,
+	/// Where the rename puts it.
+	to:     PathBuf,
+	/// A free path beside that for the unsaved text another buffer has
+	/// there.
+	aside:  Option<PathBuf>,
+	/// How it goes there (`None`: it stays, the rename was undone).
+	going:  Option<Going>,
+}
+
+/// How a buffer goes to its new path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Going {
+	/// The file there (`None`: gone again).
+	stat:    Option<disk::Stat>,
+	/// What the buffer matches there now, when that changed.
+	disk:    Option<Disk>,
+	/// The text it had saved is not in that file.
+	unsaved: bool,
 }
 
 /// A change of a buffer's file on disk its windows were told of and that
@@ -1047,6 +1173,54 @@ struct SaveRequest {
 	create_dirs: bool,
 }
 
+/// A note's text a window gave back ([`Request::Recover`]), not settled
+/// yet.
+struct Given {
+	/// The connection.
+	conn:    u64,
+	/// Its request id.
+	id:      u64,
+	/// The content hash of the disk text it grew from.
+	base:    Option<u64>,
+	/// The handle of the lost buffer it comes from.
+	was:     u64,
+	/// The window's replica of that buffer.
+	replica: u64,
+	/// The revision of that buffer it holds.
+	version: u64,
+	/// It holds changes past that revision.
+	pending: bool,
+	/// The text.
+	text:    Rope,
+}
+
+/// A text a window gave back that is settled.
+struct Settled {
+	/// The handle of the lost buffer it comes from.
+	was:     u64,
+	/// The window's replica of that buffer.
+	replica: u64,
+	/// The revision of that buffer it held.
+	version: u64,
+	/// The version of this buffer that is that very revision.
+	at:      Option<u64>,
+}
+
+/// What a text given back ([`Given`]) is to its note ([`Entry::weigh`]).
+enum Verdict {
+	/// The buffer has all of it.
+	Held,
+	/// It is the buffer's text further on.
+	Newer,
+	/// Both differ from what they had in common, and the file holds this
+	/// one of the buffer.
+	Conflict(Disk),
+	/// Three texts differ: the buffer takes the lines it lacks.
+	Merge,
+	/// The buffer's own text goes to the file first.
+	Wait,
+}
+
 /// The connection a note's own saves run as (failures go to every window
 /// showing it).
 const AUTO: u64 = 0;
@@ -1066,6 +1240,10 @@ struct Entry {
 	note:       Option<String>,
 	/// When a note's own save is due.
 	save_at:    Option<Instant>,
+	/// A note's texts given back by windows, waiting to be settled.
+	given:      Vec<Given>,
+	/// The ones settled.
+	settled:    Vec<Settled>,
 	/// Its last window closed it: it goes once its save is written.
 	closing:    bool,
 	/// A note deleted while loading or saving: it goes (with its file)
@@ -1112,6 +1290,11 @@ struct Entry {
 	journaling: bool,
 	/// The version the journal on disk holds.
 	journaled:  Option<u64>,
+	/// Journals it wrote under paths it had before, to go once the one of its
+	/// path is written or it needs none.
+	left:       Vec<PathBuf>,
+	/// The disk states its own saves replaced, oldest first.
+	past:       VecDeque<Disk>,
 	/// Since when nobody shows it.
 	idle_since: Option<Instant>,
 	/// Its stored versions as last read (`None`: in no repository, or not
@@ -1136,6 +1319,8 @@ impl Entry {
 			path,
 			note: None,
 			save_at: None,
+			given: Vec::new(),
+			settled: Vec::new(),
 			closing: false,
 			delete: false,
 			loading: None,
@@ -1158,6 +1343,8 @@ impl Entry {
 			journal_at: None,
 			journaling: false,
 			journaled: None,
+			left: Vec::new(),
+			past: VecDeque::new(),
 			idle_since: None,
 			git: None,
 			git_known: false,
@@ -1201,6 +1388,49 @@ impl Entry {
 		match &self.note {
 			Some(id) => format!("{NOTE_PREFIX}{id}"),
 			None => self.path.to_string_lossy().into_owned(),
+		}
+	}
+
+	/// The path its journal goes by.
+	fn journal_path(&self) -> PathBuf {
+		PathBuf::from(self.public())
+	}
+
+	/// Whether it is a note in conflict with its file: journaled, not saved
+	/// by itself.
+	const fn disputed(&self) -> bool {
+		self.note.is_some() && matches!(self.seen, Some(Outside::Modified(_)))
+	}
+
+	/// What `given` is to this note, open as `handle`.
+	fn weigh(&self, handle: u64, given: &Given) -> Verdict {
+		// Revisions compare only within one buffer.
+		let known = given.was >> HUB_BITS != 0;
+		// This hub had every change it acknowledged.
+		let mut held = known && !given.pending && given.was >> HUB_BITS == handle >> HUB_BITS;
+		// Nothing was written since the text it grew from.
+		let mut newer =
+			self.is_clean() && given.base.is_some() && self.disk.map(|disk| disk.hash) == given.base;
+		for s in &self.settled {
+			if known && s.was == given.was {
+				held |= s.replica == given.replica || (!given.pending && given.version <= s.version);
+				newer |= s.at == Some(self.version()) && s.version <= given.version;
+			}
+		}
+		if held || given.text == self.rope {
+			return Verdict::Held;
+		}
+		if newer {
+			return Verdict::Newer;
+		}
+		if diff::missing_lines(&self.rope, &given.text).is_empty() {
+			return Verdict::Held;
+		}
+		match self.disk {
+			_ if self.disputed() => Verdict::Merge,
+			_ if self.saving || !self.is_clean() => Verdict::Wait,
+			Some(disk) => Verdict::Conflict(disk),
+			None => Verdict::Merge,
 		}
 	}
 
@@ -1294,6 +1524,16 @@ struct State {
 	searches:       HashMap<u64, (u64, Arc<AtomicBool>)>,
 	/// Each connection's running workspace symbol query.
 	symbol_queries: HashMap<u64, (u64, Arc<AtomicBool>)>,
+	/// Who waits for everything to be on disk ([`Hub::flush`]).
+	flushes:        Vec<Sender<()>>,
+	/// Renames whose buffers have not followed yet, in order.
+	renames:        VecDeque<Rename>,
+	/// A worker looks at the first of them.
+	probing:        bool,
+	/// Opens resolved meanwhile ([`Msg::Resolved`]).
+	waiting:        Vec<(u64, u64, Result<(PathBuf, bool), Error>, bool)>,
+	/// The last [`RENAMES`] renames taken, oldest first.
+	renamed:        VecDeque<(PathBuf, PathBuf)>,
 	/// Daemon-side language server manager (default disabled).
 	lsp:            super::lsp::HubLsp,
 }
@@ -1353,13 +1593,18 @@ impl State {
 			conns: HashMap::new(),
 			files: HashMap::new(),
 			paths: HashMap::new(),
-			next_handle: 1,
+			next_handle: first_handle(),
 			next_replica: 1,
 			reconciled: false,
 			git_watch: HashMap::new(),
 			watched: HashMap::new(),
 			searches: HashMap::new(),
 			symbol_queries: HashMap::new(),
+			flushes: Vec::new(),
+			renames: VecDeque::new(),
+			probing: false,
+			waiting: Vec::new(),
+			renamed: VecDeque::new(),
 			lsp: super::lsp::HubLsp::new(),
 		}
 	}
@@ -1372,7 +1617,20 @@ impl State {
 			return;
 		};
 		for journal::Journal { meta, rope } in journal::load(dir) {
-			let path = PathBuf::from(&meta.path);
+			let note = note_id(&meta.path).map(str::to_owned);
+			let path = if let Some(id) = &note {
+				let file = self.notes.file(id);
+				match create_note(&file).and_then(|()| dunce::canonicalize(&file)) {
+					Ok(path) => path,
+					Err(error) => {
+						tracing::warn!(path = %file.display(), error = %error,
+							"cannot restore a note's journal");
+						continue;
+					},
+				}
+			} else {
+				PathBuf::from(&meta.path)
+			};
 			if self.paths.contains_key(&path) {
 				continue;
 			}
@@ -1381,6 +1639,11 @@ impl State {
 			let mut entry = Entry::new(path.clone(), rope, meta.text);
 			entry.lossy = meta.lossy;
 			entry.disk = meta.disk;
+			if note.is_some() {
+				// Only a note in conflict is journaled.
+				entry.seen = meta.disk.map(Outside::Modified);
+				entry.note = note;
+			}
 			entry.clean = None;
 			entry.restored = true;
 			entry.journaled = Some(0);
@@ -1512,6 +1775,31 @@ impl State {
 		for handle in expired {
 			self.drop_entry(handle);
 		}
+		self.clear_left();
+	}
+
+	/// Deletes the journals buffers left under paths they had before, once
+	/// each has the one it needs.
+	fn clear_left(&mut self) {
+		let Some(dir) = &self.journals else {
+			return;
+		};
+		let mut gone = Vec::new();
+		for entry in self.files.values_mut() {
+			if !entry.left.is_empty()
+				&& !entry.journaling
+				&& (entry.is_clean() || entry.journaled.is_some())
+			{
+				gone.append(&mut entry.left);
+			}
+		}
+		for path in gone {
+			// Another buffer has the path now, and may have written its own.
+			let owner = self.paths.get(&path).and_then(|h| self.files.get(h));
+			if owner.is_none_or(|e| e.journaled.is_none() && !e.journaling) {
+				journal::remove(dir, &path);
+			}
+		}
 	}
 
 	/// Applies one message.
@@ -1526,18 +1814,38 @@ impl State {
 			Msg::QuerySnapshot(path, tx) => {
 				let _ = tx.send(self.query_snapshot(&path));
 			},
-			Msg::Resolved { conn, id, result, note } => self.resolved(conn, id, result, note),
+			Msg::Resolved { conn, id, result, note, looked } => {
+				self.resolved(conn, id, result, note, looked);
+			},
+			Msg::Placed { from, to } => {
+				self.probing = false;
+				if let Some(rename) = self.renames.front_mut() {
+					rename.from = from;
+					rename.to = to;
+					rename.placed = true;
+				}
+				self.next_rename();
+			},
+			Msg::Landed { happened, buffers } => self.landed(happened, buffers),
 			Msg::Reconcile(keep) => self.reconcile(keep),
 			Msg::Flush(done) => {
+				// What a running save writes would land over what is written
+				// here: that buffer waits for it.
 				self.flush();
-				let _ = done.send(());
+				self.flushes.push(done);
+				self.end_flushes();
 			},
-			Msg::Loaded { handle, result } => self.loaded(handle, result),
-			Msg::Attached { handle, conn, replica, version } => {
-				self.attached(handle, conn, replica, version);
+			Msg::Loaded { handle, result } => {
+				self.loaded(handle, result);
+				self.next_rename();
 			},
-			Msg::Saved { handle, version, conn, to, result } => {
-				self.saved(handle, version, conn, to, result);
+			Msg::Attached { handle, conn, replica, version, path } => {
+				self.attached(handle, conn, replica, version, &path);
+			},
+			Msg::Saved { handle, version, conn, own, to, result } => {
+				self.saved(handle, version, conn, own, to, result);
+				self.next_rename();
+				self.end_flushes();
 			},
 			Msg::Watch(paths) => {
 				tracing::debug!(count = paths.len(), "file watcher batch received");
@@ -1590,7 +1898,23 @@ impl State {
 				}
 				self.tell_stat(conn, id, &path);
 			},
-			Msg::Checked { handle, version, check } => self.checked(handle, version, check),
+			Msg::Checked { handle, version, path, kind, check } => {
+				let Some(entry) = self.files.get_mut(&handle) else {
+					return;
+				};
+				if entry.path == path {
+					return self.checked(handle, version, check);
+				}
+				// Of the path it had before: only what a window asked for is
+				// looked at again.
+				entry.checking = false;
+				let recheck = std::mem::take(&mut entry.recheck);
+				if matches!(kind, CheckKind::Revert(_)) {
+					self.check(handle, kind);
+				} else if recheck {
+					self.check(handle, CheckKind::Watch);
+				}
+			},
 			Msg::Journaled { handle, path, version } => self.journaled(handle, &path, version),
 			Msg::Stop => {},
 		}
@@ -1681,21 +2005,24 @@ impl State {
 			return;
 		};
 		for replica in &entry.replicas {
-			let Some(conn) = replica
-				.conn
-				.and_then(|c| self.conns.get(&c).map(|x| (c, x)))
-			else {
-				continue;
-			};
-			conn.1.sink.send(Reply::Meta {
-				id: 0,
-				handle,
-				replica: replica.id,
-				meta: entry.meta(conn.1.access),
-				version: entry.version(),
-				size: entry.rope.len() as u64,
-			});
+			self.tell_meta(handle, entry, replica);
 		}
+	}
+
+	/// Sends the window of `replica`, one of `entry`'s, open as `handle`, its
+	/// metadata again.
+	fn tell_meta(&self, handle: u64, entry: &Entry, replica: &Replica) {
+		let Some(conn) = replica.conn.and_then(|c| self.conns.get(&c)) else {
+			return;
+		};
+		conn.sink.send(Reply::Meta {
+			id: 0,
+			handle,
+			replica: replica.id,
+			meta: entry.meta(conn.access),
+			version: entry.version(),
+			size: entry.rope.len() as u64,
+		});
 	}
 
 	/// Whether `conn` may change files; tells it no when not.
@@ -1728,9 +2055,22 @@ impl State {
 			Request::Resume { id, path, handle, replica, version } => {
 				self.resume(conn, id, &path, handle, replica, version);
 			},
+			Request::Recover { id, handle, base, was, replica, version, pending, text } => {
+				if !self.may_edit(conn, handle) {
+					return;
+				}
+				let entry = self.files.get_mut(&handle);
+				if let Some(entry) = entry.filter(|e| e.note.is_some() && e.loading.is_none()) {
+					entry
+						.given
+						.push(Given { conn, id, base, was, replica, version, pending, text });
+					self.settle(handle, false);
+				}
+			},
 			Request::Bytes { id, path, offset, len } => {
+				let note = note_id(&path).map(|id| self.notes.file(id));
 				self.pool.run(move || {
-					let path = expand_home(&path);
+					let path = note.unwrap_or_else(|| expand_home(&path));
 					let result =
 						disk::read_range(&path, offset, len, CHUNK, |offset, bytes, size, last| {
 							sink.send(Reply::Bytes { id, offset, bytes: bytes.into(), size, last });
@@ -1775,7 +2115,8 @@ impl State {
 					return;
 				};
 				let save = SaveRequest { conn, to, over, create_dirs };
-				if entry.saving || entry.loading.is_some() {
+				// After a rename under way the file is elsewhere.
+				if entry.saving || entry.loading.is_some() || !self.renames.is_empty() {
 					entry.save_next = Some(save);
 				} else {
 					self.start_save(handle, save);
@@ -2064,6 +2405,25 @@ impl State {
 					stop.store(true, Ordering::Relaxed);
 				}
 			},
+			Request::Moved { id, from, to } => {
+				// A viewer moves no one's buffers.
+				if self
+					.conns
+					.get(&conn)
+					.is_some_and(|c| c.access == Access::Edit)
+				{
+					self.renames.push_back(Rename {
+						conn,
+						id,
+						from: expand_home(&from),
+						to: expand_home(&to),
+						placed: false,
+					});
+					self.next_rename();
+				} else {
+					sink.send(Reply::Moved { id });
+				}
+			},
 			Request::DeleteNote { path } => {
 				// A viewer may not delete what it cannot change.
 				if self
@@ -2236,7 +2596,7 @@ impl State {
 				if let Err(error) = &result {
 					tracing::warn!(id, path = %file.display(), error = %error, "cannot resolve file to open");
 				}
-				let _ = tx.send(Msg::Resolved { conn, id, result, note: Some(note) });
+				let _ = tx.send(Msg::Resolved { conn, id, result, note: Some(note), looked: true });
 			});
 			return;
 		}
@@ -2246,7 +2606,7 @@ impl State {
 			if let Err(error) = &result {
 				tracing::warn!(id, path = %path.display(), error = %error, "cannot resolve file to open");
 			}
-			let _ = tx.send(Msg::Resolved { conn, id, result, note: None });
+			let _ = tx.send(Msg::Resolved { conn, id, result, note: None, looked: false });
 		});
 	}
 
@@ -2265,10 +2625,30 @@ impl State {
 		id: u64,
 		result: Result<(PathBuf, bool), Error>,
 		note: Option<String>,
+		looked: bool,
 	) {
 		let Some(access) = self.conns.get(&conn).map(|c| c.access) else {
 			return;
 		};
+		if note.is_none() && !self.renames.is_empty() {
+			// A rename under way may put a buffer at this path, or this file
+			// at another.
+			self.waiting.push((conn, id, result, looked));
+			return;
+		}
+		if !looked
+			&& let Ok((path, _)) = &result
+			&& let Some(now) = self.renamed_path(path)
+		{
+			// Asked by the name it had: a new, empty file would open there.
+			let (tx, path) = (self.tx.clone(), path.clone());
+			self.pool.run(move || {
+				let found = resolve(&path, false).or_else(|_| resolve(&now, false));
+				let result = Ok(found.unwrap_or((path, false)));
+				let _ = tx.send(Msg::Resolved { conn, id, result, note: None, looked: true });
+			});
+			return;
+		}
 		let (path, exists) = match result {
 			Ok(resolved) => resolved,
 			Err(error) => {
@@ -2385,7 +2765,9 @@ impl State {
 		if self.files.get(&handle).is_some_and(|e| e.delete) {
 			return self.delete_now(handle);
 		}
-		if let Some(save) = self.files.get_mut(&handle).and_then(|e| e.save_next.take()) {
+		if self.renames.is_empty()
+			&& let Some(save) = self.files.get_mut(&handle).and_then(|e| e.save_next.take())
+		{
 			self.start_save(handle, save);
 		}
 		if recheck {
@@ -2505,17 +2887,24 @@ impl State {
 		let meta = entry.meta(c.access);
 		let (rope, version, sink, tx) =
 			(entry.rope.snapshot(), entry.version(), c.sink.clone(), self.tx.clone());
+		// Told before the text: a window that lost its link right after it
+		// must not take a note in conflict for one its file is behind on.
+		let outside = entry.seen.filter(|_| entry.disputed());
+		let path = meta.path.clone();
 		self.pool.run(move || {
 			let size = rope.len() as u64;
 			sink.send(Reply::Meta { id, handle, replica, meta, version, size });
+			if let Some(outside) = outside {
+				sink.send(outside.reply(handle, version));
+			}
 			stream(&rope, handle, &sink);
-			let _ = tx.send(Msg::Attached { handle, conn, replica, version });
+			let _ = tx.send(Msg::Attached { handle, conn, replica, version, path });
 		});
 	}
 
-	/// Connection `conn` has the snapshot at `version`: the changes since,
-	/// then it is live.
-	fn attached(&mut self, handle: u64, conn: u64, replica: u64, version: u64) {
+	/// Connection `conn` has the snapshot at `version`, of the buffer as
+	/// `path`: the changes since, then it is live.
+	fn attached(&mut self, handle: u64, conn: u64, replica: u64, version: u64, path: &str) {
 		if !self.conns.contains_key(&conn) {
 			// It left meanwhile: the replica waits for it detached.
 			return;
@@ -2536,6 +2925,12 @@ impl State {
 		let entry = &self.files[&handle];
 		for logged in entry.log.iter().filter(|l| l.version > version) {
 			self.send(conn, edited(handle, logged));
+		}
+		// Renamed while the text went out.
+		if entry.public() != path
+			&& let Some(replica) = entry.replicas.iter().find(|r| r.id == replica)
+		{
+			self.tell_meta(handle, entry, replica);
 		}
 		if let Some(outside) = entry.seen {
 			self.send(conn, outside.reply(handle, entry.version()));
@@ -2559,7 +2954,9 @@ impl State {
 	fn resume(&mut self, conn: u64, id: u64, path: &str, handle: u64, replica: u64, version: u64) {
 		let live = self.files.get(&handle).is_some_and(|e| {
 			e.loading.is_none()
-				&& e.path.as_os_str() == path
+				// A handle of this hub's names the buffer whatever its path is by
+				// now.
+				&& (handle >> HUB_BITS != 0 || e.public() == path)
 				&& version >= e.log_base()
 				&& version <= e.version()
 				&& e
@@ -2579,6 +2976,18 @@ impl State {
 		let entry = &self.files[&handle];
 		for logged in entry.log.iter().filter(|l| l.version > version) {
 			self.send(conn, edited(handle, logged));
+		}
+		if entry.public() != path
+			&& let Some(replica) = entry.replicas.iter().find(|r| r.id == replica)
+		{
+			self.tell_meta(handle, entry, replica);
+		}
+		// A note saved meanwhile: the window's text grew from that file.
+		if entry.note.is_some()
+			&& !entry.disputed()
+			&& let (Some(version), Some(disk)) = (entry.clean, entry.disk)
+		{
+			self.send(conn, Reply::Saved { handle, version, disk });
 		}
 		self.send(conn, Reply::Resumed { id, handle, version: entry.version() });
 		if let Some(outside) = entry.seen {
@@ -2638,13 +3047,73 @@ impl State {
 		self.broadcast(handle, &Reply::Edited { handle, version, origin, seq, changes });
 	}
 
+	/// Settles the texts windows gave back for note `handle`, in order: one
+	/// waiting for the buffer's own text to be saved starts that save, or is
+	/// merged when it cannot be written now (`unsaved`).
+	fn settle(&mut self, handle: u64, unsaved: bool) {
+		loop {
+			let Some(entry) = self.files.get(&handle) else {
+				return;
+			};
+			let Some(given) = entry.given.first() else {
+				return;
+			};
+			let verdict = match entry.weigh(handle, given) {
+				Verdict::Wait if unsaved => Verdict::Merge,
+				Verdict::Wait => {
+					if !entry.saving {
+						self.start_save(handle, SaveRequest::auto());
+					}
+					return;
+				},
+				verdict => verdict,
+			};
+			// Every window takes it as another's change: no window has this id.
+			let origin = self.replica();
+			let entry = self.files.get_mut(&handle).expect("looked up above");
+			let given = entry.given.remove(0);
+			let changes = match verdict {
+				Verdict::Held | Verdict::Wait => ChangeSet::new(entry.rope.len()),
+				Verdict::Newer | Verdict::Conflict(_) => diff::line_changes(&entry.rope, &given.text),
+				Verdict::Merge => diff::missing_lines(&entry.rope, &given.text),
+			};
+			let changed = !changes.is_empty();
+			if changed {
+				let version = entry.server.commit(changes.clone());
+				entry.apply(&self.lsp, version, origin, 0, changes.clone());
+			}
+			let version = entry.version();
+			let mut conflict = None;
+			if let Verdict::Conflict(disk) = verdict {
+				tracing::info!(id = handle, path = %entry.path.display(),
+					"a note's recovered text is in conflict with its file");
+				conflict = Some(Outside::Modified(disk));
+				entry.seen = conflict;
+			}
+			entry.settled.push(Settled {
+				was:     given.was,
+				replica: given.replica,
+				version: given.version,
+				at:      (!given.pending && entry.rope == given.text).then_some(version),
+			});
+			if changed {
+				self.after_edit(handle);
+				self.broadcast(handle, &Reply::Edited { handle, version, origin, seq: 0, changes });
+			}
+			if let Some(outside) = conflict {
+				self.broadcast(handle, &outside.reply(handle, version));
+			}
+			self.send(given.conn, Reply::Resumed { id: given.id, handle, version });
+		}
+	}
+
 	/// Schedules the save of a note that changed, or the journal of
-	/// another buffer.
+	/// another buffer (a note in conflict is one).
 	fn after_edit(&mut self, handle: u64) {
 		let Some(entry) = self.files.get_mut(&handle) else {
 			return;
 		};
-		if entry.note.is_some() {
+		if entry.note.is_some() && !entry.disputed() {
 			entry.save_at = (!entry.is_clean()).then(|| Instant::now() + AUTOSAVE);
 			return;
 		}
@@ -2670,7 +3139,7 @@ impl State {
 		entry.journaling = true;
 		let (meta, rope, version) =
 			(entry.meta(Access::Edit), entry.rope.snapshot(), entry.version());
-		let (tx, path) = (self.tx.clone(), entry.path.clone());
+		let (tx, path) = (self.tx.clone(), entry.journal_path());
 		self.pool.run(move || {
 			// A journal that cannot be written is retried after the next
 			// edit; the buffer itself is unaffected.
@@ -2687,12 +3156,25 @@ impl State {
 		let Some(dir) = self.journals.clone() else {
 			return;
 		};
-		let current = self.files.get_mut(&handle).filter(|e| e.path == path);
+		let current = self
+			.files
+			.get_mut(&handle)
+			.filter(|e| e.journal_path() == path);
 		let Some(entry) = current else {
 			// Dropped or moved (Save As) meanwhile: that journal is stale.
 			journal::remove(&dir, path);
 			if let Some(entry) = self.files.get_mut(&handle) {
 				entry.journaling = false;
+			}
+			// It may have written over the one of the buffer there now.
+			if let Some(entry) = self
+				.paths
+				.get(path)
+				.and_then(|other| self.files.get_mut(other))
+				&& !entry.is_clean()
+			{
+				entry.journaled = None;
+				entry.journal_at = Some(Instant::now());
 			}
 			return;
 		};
@@ -2701,7 +3183,7 @@ impl State {
 			entry.journaled = version;
 		}
 		if entry.is_clean() {
-			journal::remove(&dir, &entry.path);
+			journal::remove(&dir, path);
 			entry.journaled = None;
 		}
 	}
@@ -2745,7 +3227,7 @@ impl State {
 					(None, Err(error))
 				},
 			};
-			let _ = tx.send(Msg::Saved { handle, version, conn, to, result });
+			let _ = tx.send(Msg::Saved { handle, version, conn, own: job.same, to, result });
 		});
 	}
 
@@ -2756,6 +3238,7 @@ impl State {
 		handle: u64,
 		version: u64,
 		conn: u64,
+		own: bool,
 		to: Option<PathBuf>,
 		result: Result<disk::Written, SaveFailure>,
 	) {
@@ -2763,10 +3246,21 @@ impl State {
 			return;
 		};
 		entry.saving = false;
+		let failed = result.is_err();
 		match result {
 			Ok(written) => {
 				tracing::debug!(id = handle, path = %to.as_ref().unwrap_or(&entry.path).display(),
 					bytes = written.disk.size, "file saved");
+				let disputed = entry.disputed();
+				let journal = entry.journal_path();
+				if to.is_some() {
+					entry.past.clear();
+				} else if let Some(before) = entry.disk {
+					entry.past.push_back(before);
+					if entry.past.len() > PAST {
+						entry.past.pop_front();
+					}
+				}
 				entry.disk = Some(written.disk);
 				entry.clean = Some(version);
 				entry.restored = false;
@@ -2774,16 +3268,23 @@ impl State {
 				if entry.is_clean() {
 					entry.journal_at = None;
 					if let Some(dir) = &self.journals {
-						journal::remove(dir, &entry.path);
+						journal::remove(dir, &journal);
 					}
 					entry.journaled = None;
+				} else if entry.note.is_some() && entry.save_at.is_none() {
+					// Typed while a conflict was being saved away.
+					entry.save_at = Some(Instant::now() + AUTOSAVE);
 				}
 				let moved = to.filter(|to| *to != entry.path);
 				if let Some(to) = moved {
 					let from = std::mem::replace(&mut entry.path, to.clone());
-					if entry.note.take().is_some() {
-						// Saved As a file of its own: the note is gone.
+					let note = entry.note.take().is_some();
+					if note {
 						entry.save_at = None;
+					}
+					// Saved As a file of its own: the note is gone, except the
+					// other text of a conflict.
+					if note && !disputed {
 						let note = from.clone();
 						self.pool.run(move || {
 							if let Err(error) = std::fs::remove_file(&note)
@@ -2797,7 +3298,7 @@ impl State {
 					if let Some(dir) = &self.journals
 						&& entry.journaled.is_some()
 					{
-						journal::remove(dir, &from);
+						journal::remove(dir, &journal);
 						entry.journaled = None;
 						entry.journal_at = Some(Instant::now());
 					}
@@ -2821,6 +3322,13 @@ impl State {
 					self.lsp.did_save(&entry.path, Some(&snap));
 				}
 			},
+			// Its folder may be gone with a rename under way: tried again after
+			// that, where the file is then.
+			Err(SaveFailure::Error(_))
+				if own && conn != AUTO && !self.renames.is_empty() && entry.save_next.is_none() =>
+			{
+				entry.save_next = Some(SaveRequest { conn, to: None, over: None, create_dirs: false });
+			},
 			Err(failure) if conn == AUTO => {
 				self.broadcast(handle, &Reply::SaveFailed { handle, failure });
 			},
@@ -2832,16 +3340,248 @@ impl State {
 		if entry.delete {
 			return self.delete_now(handle);
 		}
-		if entry.closing && entry.replicas.is_empty() && entry.save_next.is_none() {
+		if entry.closing
+			&& entry.replicas.is_empty()
+			&& entry.save_next.is_none()
+			&& entry.given.is_empty()
+		{
 			return self.drop_entry(handle);
 		}
 		if entry.recheck && !entry.checking {
 			entry.recheck = false;
 			self.check(handle, CheckKind::Watch);
 		}
-		if let Some(save) = self.files.get_mut(&handle).and_then(|e| e.save_next.take()) {
+		if self.renames.is_empty()
+			&& let Some(save) = self.files.get_mut(&handle).and_then(|e| e.save_next.take())
+		{
 			self.start_save(handle, save);
 		}
+		self.settle(handle, failed);
+	}
+
+	/// Where the renames taken put `path`, when elsewhere.
+	fn renamed_path(&self, path: &Path) -> Option<PathBuf> {
+		let mut at: Option<PathBuf> = None;
+		for (from, to) in &self.renamed {
+			if let Some(now) = below(at.as_deref().unwrap_or(path), from, to) {
+				at = Some(now);
+			}
+		}
+		at.filter(|at| at != path)
+	}
+
+	/// Goes on with the first rename waiting, unless a worker looks at it or
+	/// a file it concerns still loads or saves; without one, with what waited
+	/// for the renames.
+	fn next_rename(&mut self) {
+		if self.probing {
+			return;
+		}
+		let Some(rename) = self.renames.front() else {
+			for (conn, id, result, looked) in std::mem::take(&mut self.waiting) {
+				self.resolved(conn, id, result, None, looked);
+			}
+			let due: Vec<u64> = self
+				.files
+				.iter()
+				.filter(|(_, e)| e.save_next.is_some() && !e.saving && e.loading.is_none())
+				.map(|(&h, _)| h)
+				.collect();
+			for handle in due {
+				if let Some(save) = self.files.get_mut(&handle).and_then(|e| e.save_next.take()) {
+					self.start_save(handle, save);
+				}
+			}
+			return;
+		};
+		let (from, to, tx) = (rename.from.clone(), rename.to.clone(), self.tx.clone());
+		if !rename.placed {
+			self.probing = true;
+			self.pool.run(move || {
+				let _ = tx.send(Msg::Placed { from: placed(&from), to: placed(&to) });
+			});
+			return;
+		}
+		let busy = |e: &Entry| e.saving || e.loading.is_some();
+		let mut moving = Vec::new();
+		for (&handle, entry) in &self.files {
+			let Some(to) = below(&entry.path, &from, &to).filter(|_| entry.note.is_none()) else {
+				continue;
+			};
+			let other = self
+				.paths
+				.get(&to)
+				.filter(|&&h| h != handle)
+				.and_then(|h| self.files.get(h));
+			if busy(entry) || other.is_some_and(busy) {
+				// Gone on with once that is done.
+				return;
+			}
+			moving.push(Moving {
+				handle,
+				from: entry.path.clone(),
+				to,
+				shared: other.is_some(),
+				disk: entry.disk,
+				past: entry.past.iter().copied().collect(),
+			});
+		}
+		let open: Vec<PathBuf> = if moving.iter().any(|m| m.shared) {
+			self.paths.keys().cloned().collect()
+		} else {
+			Vec::new()
+		};
+		self.probing = true;
+		self.pool.run(move || {
+			let buffers: Vec<Landed> = moving
+				.into_iter()
+				.map(|m| {
+					let going = land(&m);
+					let aside = m.shared.then(|| free_beside(&m.to, &open));
+					Landed { handle: m.handle, to: m.to, aside, going }
+				})
+				.collect();
+			let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+			let happened = buffers.iter().any(|b| b.going.is_some())
+				|| there(&to) && !there(&from)
+				|| one_file(&from, &to);
+			let _ = tx.send(Msg::Landed { happened, buffers });
+		});
+	}
+
+	/// The first rename waiting was looked at: its buffers and the files
+	/// followed without one go to their new paths, and its window is told.
+	fn landed(&mut self, happened: bool, buffers: Vec<Landed>) {
+		self.probing = false;
+		let Some(Rename { conn, id, from, to, .. }) = self.renames.pop_front() else {
+			return;
+		};
+		tracing::debug!(id, path = %to.display(), happened, count = buffers.len(),
+			"open files follow a rename");
+		if happened {
+			let watched: Vec<((u64, u64), PathBuf, PathBuf)> = self
+				.watched
+				.iter()
+				.filter_map(|(&key, path)| Some((key, path.clone(), below(path, &from, &to)?)))
+				.collect();
+			for (key, old, new) in watched {
+				if let Some(watch) = &self.watch {
+					watch.add(&new);
+				}
+				self.watched.insert(key, new.clone());
+				self.unwatch(&old);
+				self.tell_stat(key.0, key.1, &new);
+			}
+			self.renamed.push_back((from, to));
+			if self.renamed.len() > RENAMES {
+				self.renamed.pop_front();
+			}
+		}
+		for Landed { handle, to, aside, going } in buffers {
+			if let Some(going) = going {
+				self.go(handle, to, aside, going);
+			}
+		}
+		self.send(conn, Reply::Moved { id });
+		self.next_rename();
+	}
+
+	/// Buffer `handle` follows its file to `to`. Another buffer there goes on
+	/// as `aside` when it holds unsaved text, else one of the two gives way.
+	fn go(&mut self, handle: u64, to: PathBuf, aside: Option<PathBuf>, going: Going) {
+		let Some(entry) = self.files.get(&handle) else {
+			return;
+		};
+		let clean = entry.is_clean();
+		let mut gives_way = None;
+		if let Some(&other) = self.paths.get(&to).filter(|&&h| h != handle)
+			&& let Some(there) = self.files.get_mut(&other)
+		{
+			let read = there
+				.disk
+				.is_some_and(|disk| going.stat.is_some_and(|stat| stat.same(&disk)));
+			if clean && going.disk.is_none() && read {
+				// The renamed file, opened again by its new name: one buffer.
+				let from = std::mem::replace(
+					&mut self.files.get_mut(&handle).expect("looked up above").path,
+					to,
+				);
+				self.broadcast_meta(handle);
+				self.files.get_mut(&handle).expect("looked up above").path = from;
+				return self.give_way(handle);
+			}
+			if let Some(aside) = aside.filter(|_| !there.is_clean()) {
+				there.disk = None;
+				there.clean = None;
+				there.seen = None;
+				there.past.clear();
+				self.rekey(other, aside, None);
+			} else {
+				gives_way = Some(other);
+			}
+		}
+		let entry = self.files.get_mut(&handle).expect("looked up above");
+		if going.disk.is_some() {
+			entry.disk = going.disk;
+		}
+		if going.unsaved {
+			entry.clean = None;
+		}
+		self.rekey(handle, to, gives_way);
+		// The file may hold something else by now, and what was heard of the
+		// old path meant this rename.
+		self.check(handle, CheckKind::Watch);
+	}
+
+	/// Buffer `handle` is of the file `to` from now on, in place of the
+	/// buffer `gives_way`.
+	fn rekey(&mut self, handle: u64, to: PathBuf, gives_way: Option<u64>) {
+		let Some(entry) = self.files.get_mut(&handle) else {
+			return;
+		};
+		let from = std::mem::replace(&mut entry.path, to.clone());
+		entry.settling = None;
+		if entry.seen == Some(Outside::Deleted) {
+			entry.seen = None;
+		}
+		if entry.journaled.take().is_some() || entry.journaling {
+			entry.left.push(from.clone());
+		}
+		entry.left.retain(|path| *path != to);
+		if self.journals.is_some() && !entry.is_clean() {
+			entry.journal_at = Some(Instant::now());
+		}
+		if self.paths.get(&from) == Some(&handle) {
+			self.paths.remove(&from);
+		}
+		self.paths.insert(to.clone(), handle);
+		self.unwatch(&from);
+		if let Some(watch) = &self.watch {
+			watch.add(&to);
+		}
+		self.lsp.did_close(&from);
+		// First, so a window showing both finds this one open there.
+		self.broadcast_meta(handle);
+		if let Some(other) = gives_way {
+			self.give_way(other);
+		}
+		let entry = &self.files[&handle];
+		self
+			.lsp
+			.did_open(to, entry.version(), entry.rope.snapshot());
+		self.read_git([handle]);
+	}
+
+	/// Clean buffer `handle` goes: its windows open the file by its path
+	/// again, and find the buffer that has it.
+	fn give_way(&mut self, handle: u64) {
+		let Some(entry) = self.files.get(&handle) else {
+			return;
+		};
+		let reply =
+			Reply::Changed { handle, version: entry.version(), disk: None, kind: DiskChange::Binary };
+		self.broadcast(handle, &reply);
+		self.drop_entry(handle);
 	}
 
 	/// `handle`'s file changed on disk and has rested
@@ -2878,7 +3618,7 @@ impl State {
 		let (version, tx) = (entry.version(), self.tx.clone());
 		self.pool.run(move || {
 			let check = job.run();
-			let _ = tx.send(Msg::Checked { handle, version, check });
+			let _ = tx.send(Msg::Checked { handle, version, path: job.path, kind, check });
 		});
 	}
 
@@ -2907,10 +3647,15 @@ impl State {
 					if entry.journaled.take().is_some()
 						&& let Some(dir) = &self.journals
 					{
-						journal::remove(dir, &entry.path);
+						journal::remove(dir, &entry.journal_path());
 					}
 					self.broadcast_meta(handle);
 				}
+			},
+			Check::Deleted if !self.renames.is_empty() => {
+				// Gone, or one of these: looked at again after them.
+				let now = Instant::now();
+				entry.settling = Some((now, now));
 			},
 			Check::Deleted => self.report(handle, Outside::Deleted),
 			Check::Binary => {
@@ -2952,7 +3697,10 @@ impl State {
 		let Some(entry) = self.files.get_mut(&handle) else {
 			return;
 		};
-		if entry.seen == Some(outside) {
+		// A note's next save writes over what else changed its file.
+		let unasked =
+			entry.note.is_some() && !entry.disputed() && matches!(outside, Outside::Modified(_));
+		if entry.seen == Some(outside) || unasked {
 			return;
 		}
 		tracing::debug!(id = handle, path = %entry.path.display(), "file has an outside conflict");
@@ -2993,7 +3741,7 @@ impl State {
 		if entry.journaled.take().is_some()
 			&& let Some(dir) = &self.journals
 		{
-			journal::remove(dir, &entry.path);
+			journal::remove(dir, &entry.journal_path());
 		}
 		if meta_changed {
 			self.broadcast_meta(handle);
@@ -3019,7 +3767,8 @@ impl State {
 		if let Some(waiters) = &mut entry.loading {
 			waiters.retain(|w| w.conn != conn);
 		}
-		let last = entry.replicas.is_empty() && entry.loading.is_none();
+		// A note in conflict stays, in both texts, for the next window.
+		let last = entry.replicas.is_empty() && entry.loading.is_none() && !entry.disputed();
 		if last && entry.note.is_some() && (entry.saving || !entry.is_clean()) {
 			// A note keeps its last words: saved now, dropped once written.
 			entry.closing = true;
@@ -3085,7 +3834,7 @@ impl State {
 		let file = entry.path.clone();
 		let reply = Outside::Deleted.reply(handle, entry.version());
 		self.broadcast(handle, &reply);
-		self.forget(handle);
+		self.drop_entry(handle);
 		self.pool.run(move || {
 			if let Err(error) = std::fs::remove_file(&file)
 				&& error.kind() != io::ErrorKind::NotFound
@@ -3101,8 +3850,14 @@ impl State {
 			&& let Some(dir) = &self.journals
 			&& (entry.journaled.is_some() || entry.journaling)
 		{
-			journal::remove(dir, &entry.path);
+			journal::remove(dir, &entry.journal_path());
 		}
+		if let Some(entry) = self.files.get_mut(&handle) {
+			// No journal of it is needed any more: those left go too.
+			entry.clean = Some(entry.version());
+			entry.journaling = false;
+		}
+		self.clear_left();
 		self.forget(handle);
 	}
 
@@ -3132,7 +3887,12 @@ impl State {
 				_ => {},
 			}
 		}
+		// The workers are done: a save asked since never ran.
+		for entry in self.files.values_mut() {
+			entry.saving = false;
+		}
 		self.flush();
+		self.clear_left();
 		if self.notes.temporary
 			&& let Err(error) = std::fs::remove_dir_all(&self.notes.dir)
 			&& error.kind() != io::ErrorKind::NotFound
@@ -3142,20 +3902,49 @@ impl State {
 		}
 	}
 
-	/// Writes, here and now, what is not on disk yet: notes with changes
-	/// are saved, other unsaved buffers journaled (a process quitting, the
-	/// hub stopping).
+	/// Answers the flushes waiting once no save runs, having written what
+	/// changed during those.
+	fn end_flushes(&mut self) {
+		if self.flushes.is_empty() || self.files.values().any(|e| e.saving) {
+			return;
+		}
+		self.flush();
+		for done in self.flushes.drain(..) {
+			let _ = done.send(());
+		}
+	}
+
+	/// Writes, here and now, what is not on disk yet (a process quitting,
+	/// the hub stopping or being replaced), except buffers a worker saves.
 	fn flush(&mut self) {
+		self.write_out();
+		let given: Vec<u64> = self
+			.files
+			.iter()
+			.filter(|(_, e)| !e.given.is_empty() && !e.saving)
+			.map(|(&h, _)| h)
+			.collect();
+		if given.is_empty() {
+			return;
+		}
+		for handle in given {
+			self.settle(handle, true);
+		}
+		self.write_out();
+	}
+
+	/// Saves the notes with changes and journals the other unsaved buffers.
+	fn write_out(&mut self) {
 		let _span = tracing::debug_span!("file_hub_flush", count = self.files.len()).entered();
 		let handles: Vec<u64> = self
 			.files
 			.iter()
-			.filter(|(_, e)| e.loading.is_none() && !e.is_clean())
+			.filter(|(_, e)| e.loading.is_none() && !e.saving && !e.is_clean())
 			.map(|(&h, _)| h)
 			.collect();
 		for handle in handles {
 			let entry = &self.files[&handle];
-			if entry.note.is_some() {
+			if entry.note.is_some() && !entry.disputed() {
 				let version = entry.version();
 				let written = disk::save(&entry.path, encoding::encode(&entry.rope, &entry.text))
 					.inspect_err(|error| {
@@ -3184,6 +3973,111 @@ impl State {
 			}
 		}
 	}
+}
+
+/// `path` with its folder canonical: the renamed file itself may be gone,
+/// and a link renamed is not the file it names.
+fn placed(path: &Path) -> PathBuf {
+	match (path.parent(), path.file_name()) {
+		(Some(dir), Some(name)) => {
+			dunce::canonicalize(dir).map_or_else(|_| path.to_path_buf(), |dir| dir.join(name))
+		},
+		_ => path.to_path_buf(),
+	}
+}
+
+/// Where `path` is once `from`, itself or a folder holding it, is `to`.
+fn below(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+	let rest = path.strip_prefix(from).ok()?;
+	Some(if rest.as_os_str().is_empty() {
+		to.to_path_buf()
+	} else {
+		to.join(rest)
+	})
+}
+
+/// Whether `a` and `b` spell the path of one file (a rename that changed
+/// only case, where case names no other file).
+fn one_file(a: &Path, b: &Path) -> bool {
+	dunce::canonicalize(a).is_ok_and(|a| dunce::canonicalize(b).is_ok_and(|b| a == b))
+}
+
+/// A path beside `path` that no file and none of `open` has.
+fn free_beside(path: &Path, open: &[PathBuf]) -> PathBuf {
+	let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+	let ext = path
+		.extension()
+		.map_or_else(String::new, |ext| format!(".{}", ext.to_string_lossy()));
+	let mut n = 1u32;
+	loop {
+		let name = if n == 1 {
+			format!("{stem} copy{ext}")
+		} else {
+			format!("{stem} copy {n}{ext}")
+		};
+		let free = path.with_file_name(name);
+		if !open.contains(&free) && std::fs::symlink_metadata(&free).is_err() {
+			return free;
+		}
+		n += 1;
+	}
+}
+
+/// How a buffer goes where a rename puts it, from what is at both paths:
+/// `None` when the file is back at the old one.
+fn land(moving: &Moving) -> Option<Going> {
+	let stat = disk::stat(&moving.to).ok();
+	let Ok(here) = disk::stat(&moving.from) else {
+		return Some(Going { stat, ..Going::default() });
+	};
+	let there = stat?;
+	let ours = moving.disk.filter(|disk| here.same(disk));
+	let (Some(last), false) = (ours, one_file(&moving.from, &moving.to)) else {
+		// One file by two spellings, or someone else's new one at the old path.
+		return Some(Going { stat, ..Going::default() });
+	};
+	if there.same(&last) {
+		return Some(Going { stat, ..Going::default() });
+	}
+	// The old path holds what this buffer wrote last. The rename took the file
+	// that save was to replace only if the new path has one it replaced.
+	let past = |disk: &&Disk| there.same(disk);
+	let replaced = moving.past.iter().rev().find(past).copied().or_else(|| {
+		// Moved to another volume, it is a copy.
+		if !moving.past.iter().any(|disk| disk.size == there.size) {
+			return None;
+		}
+		let (_, hash) = disk::hash(&moving.to).ok()?;
+		moving
+			.past
+			.iter()
+			.find(|disk| disk.hash == hash)
+			.map(|_| there.disk(hash))
+	})?;
+	match carry(&moving.from, &moving.to, &last) {
+		Ok(written) => Some(Going { stat, disk: Some(written), unsaved: false }),
+		Err(error) => {
+			tracing::warn!(path = %moving.to.display(), error = %error,
+				"cannot bring a save to the renamed file");
+			Some(Going { stat, disk: Some(replaced), unsaved: true })
+		},
+	}
+}
+
+/// Writes what is at `from`, the save `last`, into `to` as a save does, and
+/// removes `from`: the disk state of `to`.
+fn carry(from: &Path, to: &Path, last: &Disk) -> io::Result<Disk> {
+	let bytes = std::fs::read(from)?;
+	if disk::hash_pieces([Cow::Borrowed(bytes.as_slice())]).1 != last.hash {
+		return Err(io::ErrorKind::InvalidData.into());
+	}
+	let written = disk::save(to, [Cow::Borrowed(bytes.as_slice())])?;
+	if disk::stat(from).is_ok_and(|stat| stat.same(last))
+		&& let Err(error) = std::fs::remove_file(from)
+	{
+		tracing::warn!(path = %from.display(), error = %error, "cannot remove a renamed file's old name");
+	}
+	Ok(written.disk)
 }
 
 /// `logged` as the reply that relays it.

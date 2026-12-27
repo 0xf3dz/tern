@@ -81,6 +81,28 @@ pub fn line_changes(old: &Rope, new: &Rope) -> ChangeSet {
 	builder.finish()
 }
 
+/// The change that gives `ours` the lines of `theirs` it lacks, each after
+/// the lines it would have replaced: nothing of `ours` goes, and no change
+/// means `ours` holds every line of `theirs`.
+pub fn missing_lines(ours: &Rope, theirs: &Rope) -> ChangeSet {
+	let len = ours.len();
+	let mut builder = ChangeSet::builder(len);
+	for edit in line_changes(ours, theirs).edits() {
+		if edit.text.is_empty() {
+			continue;
+		}
+		let at = edit.range.end;
+		// Only the end of the text can be inside a line.
+		let text: Arc<str> = if at == len && len > 0 && ours.byte(len - 1) != b'\n' {
+			Arc::from(format!("\n{}", edit.text))
+		} else {
+			Arc::clone(&edit.text)
+		};
+		builder.replace(at..at, text);
+	}
+	builder.finish()
+}
+
 /// `rope`'s text in `range`.
 fn text(rope: &Rope, range: Range<usize>) -> String {
 	let mut text = String::with_capacity(range.len());
@@ -247,6 +269,20 @@ mod tests {
 			let moved = changes.map(at, Bias::After);
 			assert_eq!(&new[moved..moved + 7], "keep me");
 		}
+	}
+
+	#[test]
+	fn missing_lines_keep_every_line_of_both_texts() {
+		let merged = |ours: &str, theirs: &str| {
+			let mut rope = Rope::from(ours);
+			missing_lines(&rope, &Rope::from(theirs)).apply(&mut rope);
+			rope.to_string()
+		};
+		assert_eq!(merged("a\nb\nc\n", "a\nB\nc\n"), "a\nb\nB\nc\n");
+		assert_eq!(merged("a\nb\nc\n", "a\nc\n"), "a\nb\nc\n", "a line only here stays");
+		assert_eq!(merged("mine", "theirs"), "mine\ntheirs");
+		assert_eq!(merged("", "theirs"), "theirs");
+		assert_eq!(merged("mine", ""), "mine");
 	}
 
 	#[test]
