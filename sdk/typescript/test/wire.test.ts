@@ -1,5 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import { encodeBlob, encodeMessage, splitMessage, type Param } from '../src/wire.js';
+import {
+   chunks,
+   DEFAULT_APC,
+   DEFAULT_CREDITS,
+   decodeReply,
+   encodeBlob,
+   encodeMessage,
+   splitMessage,
+   type Param,
+} from '../src/wire.js';
 
 const bytes = new TextEncoder().encode('hi');
 const BAD_VALUES = [
@@ -24,6 +33,14 @@ describe('framing', () => {
 
    test.each(['', 'a=b', 'a.b', 'a\x1b'])('refuses the parameter key %j', key => {
       expect(() => encodeMessage('b', '', { params: [[key, 'v']] })).toThrow(RangeError);
+   });
+
+   test.each([0, -1, 1.5])('a hello with a limit of %d keeps the defaults', bad => {
+      expect(decodeReply({ r: 'hello', apc: bad, credits: bad })).toMatchObject({
+         apc: DEFAULT_APC,
+         credits: DEFAULT_CREDITS,
+      });
+      expect(decodeReply({ r: 'hello', apc: 1, credits: 1 })).toMatchObject({ apc: 1, credits: 1 });
    });
 
    test('refuses an empty verb', () => {

@@ -784,6 +784,12 @@ function num(raw: JsonObject, key: string): number | undefined {
    return typeof v === 'number' ? v : undefined;
 }
 
+/** A whole number of at least 1. */
+function count(raw: JsonObject, key: string): number | undefined {
+   const v = num(raw, key);
+   return v !== undefined && v >= 1 && Number.isInteger(v) ? v : undefined;
+}
+
 function bool(raw: JsonObject, key: string): boolean | undefined {
    const v = raw[key];
    return typeof v === 'boolean' ? v : undefined;
@@ -1011,8 +1017,8 @@ export function decodeReply(raw: JsonObject): Reply {
             ver: str(raw, 'ver') ?? '',
             kinds: strings(raw, 'kinds') ?? [...KINDS],
             features: strings(raw, 'features') ?? [],
-            apc: num(raw, 'apc') ?? DEFAULT_APC,
-            credits: num(raw, 'credits') ?? DEFAULT_CREDITS,
+            apc: count(raw, 'apc') ?? DEFAULT_APC,
+            credits: count(raw, 'credits') ?? DEFAULT_CREDITS,
             cols: num(raw, 'cols') ?? 80,
             cell: cell(raw) ?? { w: 8, h: 16 },
             dark: bool(raw, 'dark') ?? true,
