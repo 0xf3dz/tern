@@ -376,8 +376,6 @@ pub struct SqliteView {
 	/// The project file's path and XML as last read or written (what
 	/// [`project::unsaved`] compares with).
 	project_disk:     Option<(PathBuf, String)>,
-	/// Statuses the connection reported.
-	statuses:         u64,
 	/// The ops sent to [`SqliteView::db`] that may change the database.
 	changes:          Rc<Changes>,
 	/// Closing it was settled (written, or its loss accepted) at this
@@ -470,10 +468,10 @@ impl SqliteView {
 			|| self.dialogs.busy()
 	}
 
-	/// Counts what may have changed its database: another op sent, another
-	/// status reported.
+	/// Counts the ops that may have changed its database. An answer covers
+	/// those sent before it asked, reported back or not.
 	fn stamp(&self) -> u64 {
-		self.statuses + self.changes.sent.get()
+		self.changes.sent.get()
 	}
 
 	/// Whether a change to its database has yet to report back: its status
@@ -498,7 +496,6 @@ impl SqliteView {
 	/// Takes the connection's `status`; the grids' sources decide edits
 	/// and drops with the access it gives from now on.
 	pub(crate) fn set_status(&mut self, status: Status) {
-		self.statuses += 1;
 		self.status = status;
 		self.note_access();
 	}
@@ -1273,7 +1270,6 @@ fn mount(
 		project_io: None,
 		project_disk: None,
 		startup: None,
-		statuses: 0,
 		changes: Rc::default(),
 		let_go: None,
 		project_let_go: None,
@@ -2997,25 +2993,29 @@ pub fn toggle_read_only(app: &mut Tern, id: u64) {
 	reopen(app, id);
 }
 
-/// Whether block `id` needs asking before it closes: unwritten changes,
-/// or an in-memory database with something in it. A change that has yet to
-/// report back counts as unwritten (its host is out of reach: any other is
-/// waited for, [`settles`]).
-fn needs_asking(view: &SqliteView, block: &SqliteBlock) -> bool {
-	if view.let_go == Some(view.stamp()) || !view.is_open() {
-		return false;
-	}
-	view.status.dirty
-		|| view.changing()
-		|| (matches!(block.target, Target::Memory) && !view.schema.is_empty())
+/// Whether closing the block loses data already known of: unwritten
+/// changes, or what an in-memory database has in it.
+fn holds_data(view: &SqliteView, block: &SqliteBlock) -> bool {
+	view.status.dirty || (matches!(block.target, Target::Memory) && !view.schema.is_empty())
 }
 
-/// Whether a change to block `id`'s database is about to report back.
+/// Whether block `id` needs asking before it closes: it holds data its user
+/// did not let go of. A change that has yet to report back counts (its host
+/// is out of reach: any other is waited for, [`settles`]).
+fn needs_asking(view: &SqliteView, block: &SqliteBlock) -> bool {
+	view.is_open()
+		&& view.let_go != Some(view.stamp())
+		&& (holds_data(view, block) || view.changing())
+}
+
+/// Whether only a change about to report back tells if block `id` needs
+/// asking: nothing to wait for where it does anyway, or was let go of.
 fn settles(app: &Tern, id: u64) -> bool {
-	app.stage
-		.registered::<crate::view::sqlite::SqliteView>(id)
-		.is_some_and(SqliteView::changing)
-		&& app.session.reaches(hosts::host_of(id))
+	let view = app.stage.registered::<crate::view::sqlite::SqliteView>(id);
+	let block = app.session.pane(id).and_then(Pane::sqlite);
+	view.zip(block).is_some_and(|(view, block)| {
+		view.changing() && view.let_go != Some(view.stamp()) && !holds_data(view, block)
+	}) && app.session.reaches(hosts::host_of(id))
 }
 
 /// Goes on with the close waiting for its blocks' changes once they reported
@@ -3277,7 +3277,8 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 				.registered::<crate::view::sqlite::SqliteView>(id)?;
 			let block = app.session.pane(id)?.sqlite()?;
 			needs_asking(view, block).then(|| {
-				let dirty = view.status.dirty || view.changing();
+				// Nothing known of: a change out of reach.
+				let dirty = view.status.dirty || !holds_data(view, block);
 				(id, view.stamp(), block.name().to_owned(), dirty)
 			})
 		})
@@ -4693,7 +4694,7 @@ mod access_tests {
 		assert!(!view.browse.look.borrow().writable, "nothing to write once it failed");
 	}
 
-	/// Two windows, the first with an in-memory database holding a table.
+	/// Two windows, the first with a new, empty database file open.
 	fn quitting_windows(dir: &tempfile::TempDir) -> (Tern, Tern, u64) {
 		let open = || {
 			let settings =
@@ -4704,19 +4705,13 @@ mod access_tests {
 			app
 		};
 		let (mut first, second) = (open(), open());
-		let id = first
-			.session
-			.new_sqlite(Target::Memory, Start::Open, Where::Beside);
+		let file = Target::File { path: dir.path().join("a.db"), read_only: false };
+		let id = first.session.new_sqlite(file, Start::Create, Where::Beside);
 		first.render();
 		poll_until(&mut first, "the database", |app| {
 			app.stage
 				.registered::<SqliteView>(id)
-				.is_some_and(SqliteView::is_open)
-		});
-		add_table(&mut first, id, "t");
-		poll_until(&mut first, "its table", |app| {
-			let view = app.stage.registered::<SqliteView>(id).unwrap();
-			!view.schema.is_empty() && !view.changing()
+				.is_some_and(|view| view.is_open() && !view.changing())
 		});
 		(first, second, id)
 	}
@@ -4765,7 +4760,7 @@ mod access_tests {
 		let dir = tempfile::tempdir().unwrap();
 		let (mut app, mut beside, id) = quitting_windows(&dir);
 		windows::quit::requested(&mut app);
-		press(&mut app, 0);
+		assert_eq!(app.system.dialogs().count(), 0, "nothing to lose yet");
 		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No), "it agreed");
 
 		add_table(&mut app, id, "u");
@@ -4775,7 +4770,7 @@ mod access_tests {
 		assert_eq!(app.system.dialogs().count(), 0);
 		poll_until(&mut app, "the question", |app| app.system.dialogs().count() == 1);
 		// Cancel.
-		press(&mut app, 1);
+		press(&mut app, 2);
 		assert_eq!(quit_turn(&mut app), (Turn::Declined, windows::Quit::No));
 		assert_eq!(quit_turn(&mut beside), (Turn::Idle, windows::Quit::No));
 	}

@@ -877,8 +877,7 @@ pub trait Engine {
 impl Op {
 	/// Whether this op may change the database, or reports what others
 	/// changed ([`Self::Refresh`]): until its reply nobody knows what closing
-	/// the connection loses. An Execute SQL run's ops are not among them:
-	/// its asker follows the run.
+	/// the connection loses.
 	pub const fn may_change(&self) -> bool {
 		!matches!(
 			self,
@@ -900,10 +899,6 @@ impl Op {
 				| Self::Inserts { .. }
 				| Self::TableProbe
 				| Self::DataCheck { .. }
-				| Self::RunStart { .. }
-				| Self::RunContinue
-				| Self::RunCommit { .. }
-				| Self::RunStop
 				| Self::ProjectXml { .. }
 				| Self::CsvPreview { .. }
 				| Self::CsvSimilar { .. }
