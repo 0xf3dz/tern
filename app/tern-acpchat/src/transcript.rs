@@ -172,15 +172,13 @@ pub struct Cost {
 	pub currency: String,
 }
 
-/// The session's context window and spend (`usage_update`).
+/// The session's context window (`usage_update`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
 	/// Tokens in context.
 	pub used: u64,
 	/// The context window.
 	pub size: u64,
-	/// What the session cost so far, when reported.
-	pub cost: Option<Cost>,
 }
 
 /// Session-level state the updates carry.
@@ -194,6 +192,8 @@ pub struct Session {
 	pub config:   Vec<acp::SessionConfigOption>,
 	/// `usage_update`.
 	pub usage:    Option<Usage>,
+	/// A result can report the total before the first context reading.
+	pub cost:     Option<Cost>,
 	/// `session_info_update.title`.
 	pub title:    Option<String>,
 	/// Plan windows arrive one at a time, independently of context usage.
@@ -612,6 +612,7 @@ impl Transcript {
 		self.reset(keep);
 		self.session.title = None;
 		self.session.usage = None;
+		self.session.cost = None;
 		if keep == 0 {
 			self.push(Entry::Welcome);
 		}
@@ -798,12 +799,7 @@ impl Transcript {
 
 	/// The session's cost so far, when reported.
 	fn session_cost(&self) -> Option<f64> {
-		self
-			.session
-			.usage
-			.as_ref()
-			.and_then(|u| u.cost.as_ref())
-			.map(|c| c.amount)
+		self.session.cost.as_ref().map(|c| c.amount)
 	}
 
 	/// The agent started a turn of its own (Qwen's `_qwencode/start_turn`):
@@ -837,13 +833,13 @@ impl Transcript {
 	/// What the session cost so far, as the live agent-initiated turn ends:
 	/// that turn takes its share and the next one counts from there.
 	pub fn agent_turn_cost(&mut self, cost: Cost) {
-		if !self.agent_live {
-			return;
+		if self.agent_live {
+			self.charge(&cost);
+		} else {
+			// Stop already released a prompt. Its cycle hasn't started yet.
+			self.cost_at_start = Some(cost.amount);
 		}
-		self.charge(&cost);
-		if let Some(usage) = &mut self.session.usage {
-			usage.cost = Some(cost);
-		}
+		self.session.cost = Some(cost);
 	}
 
 	/// The live turn cost what the session's `cost` grew by since it started.
@@ -1225,12 +1221,11 @@ impl Transcript {
 				for limit in RateLimit::from_meta(u.meta.as_ref()) {
 					self.session.limits.update(limit);
 				}
-				if let Some(cost) = &cost {
-					self.charge(cost);
+				if let Some(cost) = cost {
+					self.charge(&cost);
+					self.session.cost = Some(cost);
 				}
-				// Claude's updates within a turn leave the cost out; it stands.
-				let cost = cost.or_else(|| self.session.usage.take()?.cost);
-				self.session.usage = Some(Usage { used: u.used, size: u.size, cost });
+				self.session.usage = Some(Usage { used: u.used, size: u.size });
 				return Effect::Usage;
 			},
 			_ => {},

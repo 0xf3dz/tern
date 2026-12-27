@@ -400,10 +400,12 @@ struct Prompts {
 struct ClaudeCycle {
 	/// A cycle started with no turn running and showed no output yet. Its first
 	/// output opens a turn: many cycles end without any.
-	begun:     bool,
-	/// A result came since Claude Code last changed state, so the next idle
-	/// follows that result and ends no later cycle.
-	owes_idle: bool,
+	begun:      bool,
+	/// The cycle opened a background turn. Its final cost still belongs to
+	/// it if Stop lets the next prompt go before the result arrives.
+	background: bool,
+	/// Each result can have a trailing idle, even past the next output.
+	owed_idles: usize,
 }
 
 /// The program status (OSC 7501): what was last reported and what it

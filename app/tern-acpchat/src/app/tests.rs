@@ -1469,6 +1469,47 @@ fn claudes_own_turns_run_from_their_first_output_to_their_result() {
 }
 
 #[test]
+fn a_prompt_never_pays_for_a_background_result_before_the_first_usage_update() {
+	for stop in [false, true] {
+		let mut chat = Chat::with(json!({"protocolVersion": 1}));
+		chat.claude_init();
+		chat.stream("background");
+		chat.submit("next", Delivery::FollowUp);
+		if stop {
+			chat.app.cancel_turn(&mut chat.ui);
+			chat.claude_message(
+				"s1",
+				json!({"type": "result", "is_error": true, "terminal_reason": "aborted_streaming",
+					"total_cost_usd": 0.10}),
+			);
+			chat.usage(Some(0.10));
+		} else {
+			chat.claude_result(1, 0.10);
+		}
+		assert_eq!(chat.running(), Some(false));
+		chat.claude_init();
+		chat.stream("answer");
+		chat.claude_result(1, 0.13);
+		chat.answer(Some("next"), Ok(json!({"stopReason": "end_turn"})));
+		assert_eq!(chat.turns().last(), Some(&(None, Some(3.0))));
+	}
+}
+
+#[test]
+fn a_fork_does_not_inherit_the_parents_late_background_turn() {
+	let mut chat =
+		Chat::with(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}));
+	chat.app.fork_session(acp::SessionId::new("s1"), None);
+	chat.claude_init();
+	chat.stream("late output");
+	chat.submit("continue", Delivery::FollowUp);
+	chat.reply(|p| matches!(p, Pending::Fork(_)), Ok(json!({"sessionId": "s2"})));
+	chat.reply(|p| matches!(p, Pending::Load(_)), Ok(json!({})));
+	assert_eq!(chat.running(), Some(false));
+	assert_eq!(chat.wire(3)[2]["params"]["sessionId"], "s2");
+}
+
+#[test]
 fn a_placeholder_result_leaves_claudes_own_turn_and_the_queue_waiting() {
 	let mut chat = Chat::with(json!({"protocolVersion": 1}));
 	chat.claude_init();
@@ -1496,6 +1537,18 @@ fn an_idle_ends_claudes_own_turn_only_when_no_result_explains_it() {
 	chat.claude_state("idle");
 	assert_eq!(chat.running(), Some(true));
 	chat.claude_result(1, 0.15);
+	assert_eq!(chat.running(), None);
+
+	// Two independent results can both have an idle still on its way.
+	chat.claude_init();
+	chat.stream("another");
+	chat.claude_result(1, 0.16);
+	chat.claude_init();
+	chat.stream("still working");
+	chat.claude_state("idle");
+	chat.claude_state("idle");
+	assert_eq!(chat.running(), Some(true));
+	chat.claude_result(1, 0.17);
 	assert_eq!(chat.running(), None);
 
 	// Claude Code goes idle without ever sending the result.

@@ -467,11 +467,17 @@ impl App {
 		let own = self.prompts.turn.as_ref().is_some_and(|t| t.agent);
 		let cycle = &mut self.prompts.claude;
 		match *message {
-			ext::ClaudeMessage::Init => cycle.begun = self.prompts.turn.is_none(),
-			ext::ClaudeMessage::Running => cycle.owes_idle = false,
+			ext::ClaudeMessage::Init => {
+				cycle.begun = self.prompts.turn.is_none();
+				cycle.background = own;
+			},
+			ext::ClaudeMessage::Running => cycle.owed_idles = 0,
 			ext::ClaudeMessage::Idle => {
-				if !std::mem::take(&mut cycle.owes_idle) {
+				if cycle.owed_idles > 0 {
+					cycle.owed_idles -= 1;
+				} else {
 					cycle.begun = false;
+					cycle.background = false;
 					if own {
 						self.end_agent_turn(ui, (osc::State::Done, None));
 					}
@@ -479,19 +485,20 @@ impl App {
 			},
 			ext::ClaudeMessage::Placeholder => {
 				cycle.begun = false;
-				cycle.owes_idle = true;
+				cycle.owed_idles += 1;
 			},
 			ext::ClaudeMessage::Result { reason, cost } => {
 				cycle.begun = false;
-				cycle.owes_idle = true;
-				if !own {
-					return;
-				}
-				// Before a queued prompt starts: its cost counts from here.
-				if let Some(amount) = cost {
+				cycle.owed_idles += 1;
+				if std::mem::take(&mut cycle.background)
+					&& let Some(amount) = cost
+				{
 					self
 						.transcript
 						.agent_turn_cost(Cost { amount, currency: "USD".to_owned() });
+				}
+				if !own {
+					return;
 				}
 				let state = match reason {
 					"cancelled" => osc::State::Idle,
@@ -508,7 +515,7 @@ impl App {
 	fn claude_output(&mut self, ui: &mut Ui, note: &acp::SessionNotification) {
 		if self.prompts.claude.begun
 			&& self.prompts.turn.is_none()
-			&& self.session.opening.is_none()
+			&& !self.opening_session()
 			&& self.session.id.as_ref() == Some(&note.session_id)
 			&& matches!(
 				note.update,
@@ -518,6 +525,7 @@ impl App {
 					| acp::SessionUpdate::UsageUpdate(_)
 			) {
 			self.prompts.claude.begun = false;
+			self.prompts.claude.background = true;
 			self.start_agent_turn(ui, "background_notification");
 		}
 	}
