@@ -101,6 +101,7 @@ versions (`src/changelog.rs`).
 - An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
 - A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
+- Closing a remote host's last tab could leave it in other windows, where selecting it brought it back without a shell
 
 ## 1.0.5
 
