@@ -78,6 +78,7 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Prompts queued by plugins could reach a different chat or the shell after a chat closed, and Needs you cards could offer a text reply instead of Allow and Deny
+- After signing in to an agent in its pane, its chat could stop updating and hide approvals until you switched panes
 - Codex could treat commands such as `/status` as messages while working, and Enter on a blank ACP draft could erase it or stop the reply with a follow-up queued
 - Clicking a file path on a folded tool call could do nothing or open the output, and files in grouped reads could open without jumping to the lines shown
 - Subagent cards could cover a Workplane's main sheet, and one mouse wheel notch could jump to the first or last agent above the composer
