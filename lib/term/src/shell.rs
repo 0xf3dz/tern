@@ -2498,13 +2498,11 @@ exit
 	#[cfg(unix)]
 	#[test]
 	fn bash_finds_the_native_prompt_beside_a_path_with_a_backslash() {
-		// A Unix directory name may hold a literal `\`: only a
-		// `BASH_SOURCE` with no `/` at all is the Windows spelling whose
-		// backslashes separate, and this path keeps its own.
+		// A Unix directory name may hold a literal `\`, even alongside spaces.
 		if !Path::new("/bin/bash").exists() {
 			return;
 		}
-		let integration = scratch("bash-backslash").join("cache\\dir").join("shell");
+		let integration = scratch("bash-cache\\dir with spaces");
 		install(&integration).expect("install");
 		let home = home("bash-backslash-home", ".bashrc");
 		let output =
@@ -2522,12 +2520,25 @@ exit
 		let Some(bash) = git_bash() else {
 			return;
 		};
-		let integration = scratch("bash-windows-path").join("shell");
+		let integration = scratch("bash-windows-path with spaces");
 		install(&integration).expect("install");
 		let home = home("bash-windows-path-home", ".bashrc");
-		let output =
-			run_shell(&bash, &[], &home, &home, &integration, "exit\n", "native-prompt=rainbow");
-		assert_native_prompt(&output);
+		let mut env = base_env(&home);
+		env.set(FLAGS, "native-prompt=rainbow");
+		let mut args = vec!["--noprofile".to_owned(), "-il".to_owned()];
+		assert!(inject(&bash, &mut args, &mut env, &integration));
+		// Run the final prompt hook after login startup, routing its bytes to
+		// stdout instead of /dev/tty: the system ConPTY can swallow APCs.
+		let probe = r#"_ksi_emit() { builtin printf '%s' "$1"; }; _ksi_arm"#;
+		let output = std::process::Command::new(bash)
+			.args(args)
+			.args(["-c", probe])
+			.env_clear()
+			.envs(env.entries().iter().map(|(name, value)| (name, value)))
+			.current_dir(&home)
+			.output()
+			.expect("run Git Bash");
+		assert_native_prompt(&String::from_utf8_lossy(&output.stdout));
 		let _ = fs::remove_dir_all(&home);
 		let _ = fs::remove_dir_all(&integration);
 	}
