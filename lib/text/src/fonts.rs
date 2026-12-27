@@ -2555,8 +2555,7 @@ impl FontSystem {
 				let Some(axis) = axes.get_by_tag(tag) else {
 					continue;
 				};
-				let Some((lo, hi)) = normalize_axis_bounds(axis.min_value(), axis.max_value())
-				else {
+				let Some((lo, hi)) = normalize_axis_bounds(axis.min_value(), axis.max_value()) else {
 					continue;
 				};
 				let value = value.clamp(lo, hi);

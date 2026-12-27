@@ -19,15 +19,14 @@
 //!   connections go over the link to the host's `localhost:N`
 //!   ([`super::tunnel`], as the host's access policy forwards and Settings ›
 //!   Hosts sends `localhost` there: `Settings::remote_localhost`). Each
-//!   connection carries one request and its streamed response, or traffic
-//!   both ways after a confirmed upgrade (WebSocket). Only connections
-//!   from a page the app loaded get through: the address the web view loads
-//!   first passes the link's secret ([`GATE`]) to the files server, answered
-//!   with a cookie holding it and a redirect to the page on its port; a
-//!   connection there whose first request carries no cookie is refused, so
-//!   another program or user on this machine cannot reach the host's
-//!   `localhost` through it. Neither the gate address nor its cookie is
-//!   sent to the page's server.
+//!   connection carries one request and its streamed response, or traffic both
+//!   ways after a confirmed upgrade (WebSocket). Only connections from a page
+//!   the app loaded get through: the address the web view loads first passes
+//!   the link's secret ([`GATE`]) to the files server, answered with a cookie
+//!   holding it and a redirect to the page on its port; a connection there
+//!   whose first request carries no cookie is refused, so another program or
+//!   user on this machine cannot reach the host's `localhost` through it.
+//!   Neither the gate address nor its cookie is sent to the page's server.
 //!
 //! As the app comes back to the front, every one of these servers listens on
 //! its port again ([`Origin::relisten`]): iOS reclaims a suspended app's

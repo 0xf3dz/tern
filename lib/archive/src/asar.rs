@@ -568,11 +568,8 @@ impl JsonParser<'_> {
 					let window = &self.bytes[start..(start + 4).min(self.bytes.len())];
 					let valid = match std::str::from_utf8(window) {
 						Ok(s) => s,
-						Err(e) if e.valid_up_to() > 0 => {
-							std::str::from_utf8(&window[..e.valid_up_to()]).map_err(|_| {
-								Error::Malformed("invalid UTF-8 in ASAR JSON".into())
-							})?
-						},
+						Err(e) if e.valid_up_to() > 0 => std::str::from_utf8(&window[..e.valid_up_to()])
+							.map_err(|_| Error::Malformed("invalid UTF-8 in ASAR JSON".into()))?,
 						Err(_) => {
 							return Err(Error::Malformed("invalid UTF-8 in ASAR JSON".into()));
 						},

@@ -722,7 +722,9 @@ impl RelayLink {
 	/// ended, even if its replacement is already up.
 	pub async fn wait_down(&self, number: u64) {
 		let mut up = self.shared.up.subscribe();
-		let _ = up.wait_for(|state| !state.up || state.links != number).await;
+		let _ = up
+			.wait_for(|state| !state.up || state.links != number)
+			.await;
 	}
 
 	/// Sends `payload` to `peer` as a signal; whether it was queued: not

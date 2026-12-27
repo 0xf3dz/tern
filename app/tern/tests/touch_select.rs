@@ -766,7 +766,15 @@ fn docked_find_takes_the_file_bars_place_in_markdown_and_hex() {
 		keyboard_up(&mut session);
 		assert_tappable(&mut session, ".find-bar.dock.on .find-button.down");
 		tap(&mut session, ".find-bar.dock.on .find-done");
-		assert!(session.app().ui.query_all(".find-bar.dock.on").unwrap().is_empty(), "{name}");
+		assert!(
+			session
+				.app()
+				.ui
+				.query_all(".find-bar.dock.on")
+				.unwrap()
+				.is_empty(),
+			"{name}"
+		);
 	}
 }
 

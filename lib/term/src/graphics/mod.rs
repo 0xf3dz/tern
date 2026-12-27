@@ -1532,7 +1532,8 @@ impl Graphics {
 		let cmd = if continuation {
 			let mut start = self.loading.start_command.clone();
 			start.more = cmd.more;
-			// Even an error for a removed image inherits the upload's suppression level.
+			// Even an error for a removed image inherits the upload's suppression
+			// level.
 			if cmd.quiet != 0 {
 				start.quiet = cmd.quiet;
 			}

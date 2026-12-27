@@ -330,7 +330,8 @@ fn a_repositorys_git_settings_stay_inside_their_cards() {
 		let setup =
 			["ready", "ui-font-size 20", &locale, "git open fixture", "git wait", "prefs git"];
 		let (mut session, _dir) = booted(&name, 440.0, 560.0, &setup);
-		// Opening Settings starts a real Git worker; `wait` advances only the app clock.
+		// Opening Settings starts a real Git worker; `wait` advances only the app
+		// clock.
 		let deadline = Instant::now() + Duration::from_secs(10);
 		loop {
 			run(&mut session, "wait 100");

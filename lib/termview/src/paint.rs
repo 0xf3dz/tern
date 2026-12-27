@@ -1214,7 +1214,8 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			let rect = shape.of(cell, THIN);
 			cx.scene
 				.fill(rect, shape.radii(rect), &gfx::Paint::Solid(fill));
-			// A joined word or sized block: recolor only the ink inside the cursor.
+			// A joined word or sized block: recolor only the ink inside the
+			// cursor.
 			if shape.covers()
 				&& (under_cursor.is_some_and(|((run, _), _)| sized_ink(run)) || in_word(runs, col))
 			{

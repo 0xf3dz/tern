@@ -1099,7 +1099,8 @@ fn nurbs_surfaces_tessellate() {
 #[test]
 fn nurbs_curve_sampling_at_and_beyond_the_limit() {
 	// A corner halfway through the first unit must survive when every span fits.
-	// Beyond the limit, even a large finite knot domain must give finite positions.
+	// Beyond the limit, even a large finite knot domain must give finite
+	// positions.
 	for (spans, scale) in [(1024, 1.0), (1025, 1e303)] {
 		let mut points = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0];
 		let mut knots = vec![0.0, 0.0, 0.5 * scale];
@@ -1369,10 +1370,15 @@ fn malformed_and_truncated_input() {
 
 #[test]
 fn oversized_compressed_vertices_are_skipped() {
-	// Only the declared double count exceeds 64 MiB. Keep the valid zlib stream tiny.
+	// Only the declared double count exceeds 64 MiB. Keep the valid zlib stream
+	// tiny.
 	let mut bytes =
 		binary(&single(geometry(2, TRIANGLE.to_vec(), vec![0, 1, -3], vec![])), 7400, true);
-	let at = bytes.array_windows().position(|w| w == b"Verticesd").unwrap() + 9;
+	let at = bytes
+		.array_windows()
+		.position(|w| w == b"Verticesd")
+		.unwrap()
+		+ 9;
 	bytes[at..at + 4].copy_from_slice(&8_388_609u32.to_le_bytes());
 	assert!(matches!(parse_bytes(&bytes), Err(Error::Empty)));
 }

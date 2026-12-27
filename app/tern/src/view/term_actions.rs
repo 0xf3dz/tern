@@ -177,7 +177,11 @@ fn restart_name(app: &Tern, pane: Option<&crate::session::Pane>) -> String {
 	}
 	if pane.is_some_and(|p| hosts::on_this_machine(hosts::host_of(p.id))) {
 		let shell = app.session.settings.shell_program();
-		return shell.rsplit(['/', '\\']).next().unwrap_or(&shell).to_owned();
+		return shell
+			.rsplit(['/', '\\'])
+			.next()
+			.unwrap_or(&shell)
+			.to_owned();
 	}
 	tr!("phone.term_actions.shell_fallback").into_owned()
 }
@@ -198,7 +202,10 @@ pub(super) fn restart(app: &mut Tern, id: u64) {
 	let running = asleep
 		|| pane.commands.running.is_some()
 		|| pane.agent.command.is_some()
-		|| pane.term.as_ref().is_some_and(|t| t.screen().command_running())
+		|| pane
+			.term
+			.as_ref()
+			.is_some_and(|t| t.screen().command_running())
 		|| pane.runs_program();
 	if !pane.alive() || !running {
 		Command::Restart.run(app);
@@ -220,7 +227,11 @@ pub(super) fn restart(app: &mut Tern, id: u64) {
 		tr!("phone.term_actions.restart_shell_question"),
 		tr!("phone.term_actions.restart", name = &name),
 		move |app: &mut Tern| {
-			if app.session.focused().is_some_and(|p| p.restart_target() == target) {
+			if app
+				.session
+				.focused()
+				.is_some_and(|p| p.restart_target() == target)
+			{
 				Command::Restart.run(app);
 			}
 		},

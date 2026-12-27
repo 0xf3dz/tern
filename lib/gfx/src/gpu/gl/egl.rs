@@ -351,7 +351,9 @@ impl Display {
 			];
 			// Only a fixed window config also has to receive the frame blit.
 			// Keep EGL's alpha-first fallback if there is no exact fit.
-			if windows && !self.no_config && alpha == 8
+			if windows
+				&& !self.no_config
+				&& alpha == 8
 				&& let Ok(config) = self.choose_config(&attributes, ConfigUse::Fixed)
 			{
 				return config;

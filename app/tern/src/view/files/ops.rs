@@ -447,7 +447,11 @@ pub(super) fn follow(app: &mut Tern) {
 		Edit::New { parent, dir, name } => {
 			let view = filetree::view_of(&app.session.settings.file_tree);
 			let at = node(parent).and_then(|n| {
-				let folder = if n == tree.root() { None } else { Some(flat.find(tree, n)?) };
+				let folder = if n == tree.root() {
+					None
+				} else {
+					Some(flat.find(tree, n)?)
+				};
 				Some(new_place(tree, flat, view, folder, *dir, name))
 			});
 			(at, true)
@@ -489,7 +493,11 @@ fn reveal(app: &mut Tern) {
 		let scroll = doc.node(body).scroll[1];
 		let top = row as f32 * stride;
 		let height = doc.client_size(body).h;
-		let inset = doc.node(body).style().computed.px(P::ScrollPaddingBottom, height);
+		let inset = doc
+			.node(body)
+			.style()
+			.computed
+			.px(P::ScrollPaddingBottom, height);
 		let to = scroll.max(top + stride + inset - height).min(top);
 		doc.scroll_to(body, 0.0, to, ScrollBehavior::Instant);
 		doc.emit(items, TreeAction::RevealDone { row, focus: false });

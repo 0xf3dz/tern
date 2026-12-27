@@ -1478,8 +1478,14 @@ fn a_remote_pages_localhost_loads_from_the_host_only_through_its_gate() {
 			while let Ok((mut socket, _)) = echo.accept().await {
 				tokio::spawn(async move {
 					let request = head(&mut socket).await;
-					socket.write_all(SWITCHING.as_bytes()).await.expect("upgrade");
-					socket.write_all(request.as_bytes()).await.expect("echo request");
+					socket
+						.write_all(SWITCHING.as_bytes())
+						.await
+						.expect("upgrade");
+					socket
+						.write_all(request.as_bytes())
+						.await
+						.expect("echo request");
 					let (mut from, mut to) = socket.split();
 					let _ = tokio::io::copy(&mut from, &mut to).await;
 				});

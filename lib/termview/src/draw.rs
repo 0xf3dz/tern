@@ -797,7 +797,10 @@ impl Grid {
 		let (slot, col, cols) = cells.frame.hit?;
 		// The find bar must clear the full plate, including any visible
 		// part of a block whose origin has already scrolled off the top.
-		let rows = cells.frame.rows.get(usize::from(slot))?
+		let rows = cells
+			.frame
+			.rows
+			.get(usize::from(slot))?
 			.runs
 			.iter()
 			.flatten()

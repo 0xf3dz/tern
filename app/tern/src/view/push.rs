@@ -533,7 +533,10 @@ fn watch(app: &mut Tern) {
 			let answers = app.session.hosts().iter().any(|h| {
 				h.address() == address
 					&& h.link.state == HostState::Connected
-					&& h.link.client().is_none_or(crate::daemon::client::Client::shows_every)
+					&& h
+						.link
+						.client()
+						.is_none_or(crate::daemon::client::Client::shows_every)
 			});
 			if answers {
 				grants.push(grant.clone());
@@ -1041,20 +1044,25 @@ mod tests {
 		let mut app = phone();
 		let version = wire::EVERY_LEVEL - 1;
 		let welcome = client::Welcome {
-			ids:      1 << 20,
-			layout:   None,
+			ids: 1 << 20,
+			layout: None,
 			identity: Identity::local(),
-			conn:     1,
-			build:    None,
+			conn: 1,
+			build: None,
 			version,
-			plugins:  None,
-			window:   Some(String::from("2")),
+			plugins: None,
+			window: Some(String::from("2")),
 		};
 		let host = app
 			.session
 			.attach_client("me@devbox", client::Client::replaying(version), welcome)
 			.expect("a host");
-		let address = app.session.host(host).expect("attached").address().to_owned();
+		let address = app
+			.session
+			.host(host)
+			.expect("attached")
+			.address()
+			.to_owned();
 		app.push.held = Some(vec![(String::from("g1"), address)]);
 		presence(&mut app, true);
 		assert_eq!(app.system.json()["watchedGrants"], serde_json::json!([]));

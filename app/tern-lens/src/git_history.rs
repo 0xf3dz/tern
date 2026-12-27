@@ -378,7 +378,10 @@ pub fn open(cmd: &Command<'_>) -> Option<Box<dyn Lens>> {
 			}
 			let date_gaps = cmd
 				.value(&["--date"])
-				.and_then(|s| s.strip_prefix("format:").or_else(|| s.strip_prefix("format-local:")))
+				.and_then(|s| {
+					s.strip_prefix("format:")
+						.or_else(|| s.strip_prefix("format-local:"))
+				})
 				.map_or(0, |fmt| fmt.split_whitespace().count().saturating_sub(1));
 			("git.blame", HistoryState::Blame { rows: Vec::new(), valid: true, date_gaps })
 		},

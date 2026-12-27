@@ -298,9 +298,9 @@ fn response_heads_replace_keep_alive_with_close_except_informational_and_upgrade
 }
 
 /// A `localhost` address loads through the gate on the files server, never
-/// on its forwarded port, which sends requests on to the host. The gate sets the cookie
-/// and sends the page on to its port (never to another site), and what the
-/// web view reports at either maps back to the host's address. A gate
+/// on its forwarded port, which sends requests on to the host. The gate sets
+/// the cookie and sends the page on to its port (never to another site), and
+/// what the web view reports at either maps back to the host's address. A gate
 /// address with another secret, or of a port not forwarded, opens nothing.
 #[test]
 fn localhost_addresses_open_through_the_files_server() {
@@ -501,14 +501,24 @@ fn a_refused_upload_still_delivers_the_response_body() {
 			.write_all(b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 3\r\n\r\n")
 			.await
 			.expect("refused");
-		let (head, _) = timed("refusal", pages::read_head(&mut client)).await.expect("head");
+		let (head, _) = timed("refusal", pages::read_head(&mut client))
+			.await
+			.expect("head");
 		assert!(head.starts_with(b"HTTP/1.1 413 "));
 		client.shutdown().await.expect("no upload");
 		let mut byte = [0];
-		assert_eq!(timed("end of upload", host.read(&mut byte)).await.expect("read"), 0);
+		assert_eq!(
+			timed("end of upload", host.read(&mut byte))
+				.await
+				.expect("read"),
+			0
+		);
 		host.write_all(b"big").await.expect("explanation");
 		assert_eq!(answer_timed(&mut client).await, "big");
-		timed("proxy", proxy).await.expect("proxy task").expect("ok");
+		timed("proxy", proxy)
+			.await
+			.expect("proxy task")
+			.expect("ok");
 	});
 }
 

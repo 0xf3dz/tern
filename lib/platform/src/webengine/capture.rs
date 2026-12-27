@@ -54,7 +54,8 @@ struct Still {
 	scale: f64,
 }
 
-/// Whether the rounded output and `resample`'s output-width × source-height rows fit.
+/// Whether the rounded output and `resample`'s output-width × source-height
+/// rows fit.
 fn capture_fits(width: f64, height: f64, source_height: u32) -> bool {
 	// Bound both weights tables, but allow a document at 1× even when
 	// WPE draws its frame at the lowest scale.

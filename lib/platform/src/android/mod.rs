@@ -71,9 +71,9 @@ mod live;
 #[cfg(feature = "notifications")]
 mod notify;
 mod picker;
-mod refresh;
 #[cfg(feature = "notifications")]
 mod push;
+mod refresh;
 #[cfg(feature = "secrets")]
 pub mod secrets;
 #[cfg(feature = "share")]
@@ -686,10 +686,11 @@ impl Looper {
 				self.state.read_config();
 				// Folding or another resolution may keep the surface.
 				if let Some(window) = self.state.window.borrow().as_ref() {
-					self
-						.state
-						.frames
-						.configure(&self.state.activity, window, self.state.frame_gate.limit());
+					self.state.frames.configure(
+						&self.state.activity,
+						window,
+						self.state.frame_gate.limit(),
+					);
 				}
 				if self.attached && self.state.dark.get() != dark {
 					let dark = self.state.dark.get();

@@ -3045,7 +3045,9 @@ mod tests {
 		let names = |line: &str, output: &str| texts(&view_in(&dir, line, output).expect("view"));
 		assert_eq!(names("ls", "Waypoint Demo Vault\n"), ["Waypoint Demo Vault"]);
 		assert_eq!(names("ls -F", "Waypoint Demo Vault/\n"), ["Waypoint Demo Vault"]);
-		assert_eq!(names("ls -dF 'Application Support'", "Application Support/\n"), ["Application Support"]);
+		assert_eq!(names("ls -dF 'Application Support'", "Application Support/\n"), [
+			"Application Support"
+		]);
 		assert_eq!(names("ls -d App*", "Application Support\n"), ["Application Support"]);
 		assert_eq!(names("ls -G", "Application Support\n"), ["Application Support"]);
 		assert_eq!(names("ls -G", concat!("hello world", "          ", "Waypoint Demo Vault\n"),), [
@@ -3085,10 +3087,9 @@ mod tests {
 		// One entry disappeared before the command finished. Neither the
 		// surviving directory nor the stale name is a single spaced name.
 		std::fs::remove_dir(sub.join("Research")).expect("remove entry");
-		assert_eq!(
-			texts(&view_in(&sub, "ls -G", "projects Research\n").expect("view")),
-			["projects", "Research"]
-		);
+		assert_eq!(texts(&view_in(&sub, "ls -G", "projects Research\n").expect("view")), [
+			"projects", "Research"
+		]);
 		std::fs::remove_dir_all(&dir).expect("cleanup");
 	}
 

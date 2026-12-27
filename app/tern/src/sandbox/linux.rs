@@ -301,7 +301,9 @@ mod tests {
 		let other = super::super::lock(&dir.path().join("other")).expect("other lock");
 		assert!(close_lock_on_exec(dir.path(), i32::MAX).is_err());
 		assert_eq!(
-			close_lock_on_exec(dir.path(), other.as_raw_fd()).unwrap_err().kind(),
+			close_lock_on_exec(dir.path(), other.as_raw_fd())
+				.unwrap_err()
+				.kind(),
 			io::ErrorKind::InvalidInput,
 		);
 		close_lock_on_exec(dir.path(), lock.as_raw_fd()).expect("the launcher's lock");

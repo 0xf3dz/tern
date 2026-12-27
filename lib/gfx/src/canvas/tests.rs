@@ -1432,12 +1432,7 @@ fn aligned_fade_copies_the_opaque_rows_up_to_the_blur_band() {
 		(None, tilted, vec![(669.0 / 1024.0, 1.0), (671.0 / 1024.0, 0.0)], false),
 	] {
 		let mut layer = Layer::new(rect);
-		layer.mask = Some(crate::Mask::Linear {
-			start,
-			end,
-			stops,
-			repeating: false,
-		});
+		layer.mask = Some(crate::Mask::Linear { start, end, stops, repeating: false });
 		let area = [0.0, 300.25, rect.w, 64.0];
 		layer.filters.push(crate::Filter::Custom {
 			kind,

@@ -46,7 +46,8 @@ impl TrackList {
 		let repetition: f32 = repeated.iter().map(|t| fixed(t).max(1.0) + gap).sum();
 		let fit = (space + gap - others) / repetition;
 		let count = if at_most { fit.floor() } else { fit.ceil() };
-		// Even a pattern wider than the grid repeats once, then explicit_len clips it.
+		// Even a pattern wider than the grid repeats once, then explicit_len
+		// clips it.
 		let limit = (MAX_GRID_TRACKS / (end - start).max(1)).max(1);
 		(count as u16).clamp(1, limit)
 	}
