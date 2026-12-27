@@ -96,6 +96,7 @@ versions (`src/changelog.rs`).
 - **Hibernate idle panes** could put an omp pane to sleep and stop its background jobs after the chat turn ended
 - Images in messages from an agent on a remote host could stay stuck on their placeholder text until you opened a file
 - `tern agents wait` could miss a reply that was ready just before the timeout, and installed agents could stay missing after refreshing the agent list
+- After signing in to an agent in its pane, its chat could stop updating and hide approvals until you switched panes
 
 #### Tabs
 
