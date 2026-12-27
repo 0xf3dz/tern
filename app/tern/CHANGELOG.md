@@ -60,6 +60,7 @@ versions (`src/changelog.rs`).
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open
 - Opening a malformed PDF whose bookmarks or links point back at themselves crashed Tern
 - Edit Cell crashed Tern on deeply nested XML instead of reporting an error
+- Opening Word documents with oversized tables or too much content could run Tern out of memory instead of showing an error
 - Opening an email with thousands of forwarded messages nested inside each other crashed Tern
 - In SQLite, declining a commit could mark a comment instead of the SQL keyword or crash on non-ASCII text
 - Some damaged RAR files could not be listed, or failed to open without saying what was wrong
