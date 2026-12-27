@@ -88,10 +88,11 @@ fn spline(
 		.filter(|&k| knots[k + 1] > knots[k])
 		.count()
 		.max(1);
-	let mut params = if spans >= MAX_SAMPLES {
+	let mut params = if spans > MAX_SAMPLES {
 		let mut out = Vec::with_capacity(MAX_SAMPLES + 1);
 		for s in 0..MAX_SAMPLES {
-			out.push(lo + (hi - lo) * s as f64 / MAX_SAMPLES as f64);
+			let t = s as f64 / MAX_SAMPLES as f64;
+			out.push(lo * (1.0 - t) + hi * t);
 		}
 		out
 	} else {
