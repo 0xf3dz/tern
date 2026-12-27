@@ -73,7 +73,7 @@ impl Eq for FiniteF32 {}
 impl Ord for FiniteF32 {
 	#[inline]
 	fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-		self.0.total_cmp(&other.0)
+		self.0.partial_cmp(&other.0).expect("finite")
 	}
 }
 
@@ -93,6 +93,15 @@ impl fmt::Display for FiniteF32 {
 #[cfg(test)]
 mod tests {
 	use super::{FiniteF32, NotFinite};
+
+	#[test]
+	fn signed_zeros_compare_equal() {
+		let negative = FiniteF32::new(-0.0).unwrap();
+		let positive = FiniteF32::ZERO;
+		assert_eq!(negative, positive);
+		assert_eq!(negative.cmp(&positive), std::cmp::Ordering::Equal);
+		assert_eq!(negative.partial_cmp(&positive), Some(std::cmp::Ordering::Equal));
+	}
 
 	#[test]
 	fn rejects_nan_and_infinities_and_keeps_zero_and_extremes() {
