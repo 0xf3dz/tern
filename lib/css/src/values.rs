@@ -1886,7 +1886,7 @@ fn length_token<'i>(
 
 /// Parses the arguments of `calc()` / `min()` / `max()` / `clamp()`.
 pub fn math_fn<'i>(name: String, input: &mut Parser<'i>) -> ResultAt<'i, Calc> {
-	math_fn_known(&name, input, 96.0)
+	math_fn_known(&name, input, &mut CalcContext { dpi: 96.0, operators: 0 })
 		.unwrap_or_else(|| reject!("error.unsupported_math_function", name = name))
 }
 
@@ -1901,28 +1901,61 @@ fn math_fn_token_with_dpi<'i>(
 	input: &mut Parser<'i>,
 	dpi: f32,
 ) -> ResultAt<'i, Calc> {
-	math_fn_known(&name, input, dpi)
+	calc_function(name, input, &mut CalcContext { dpi, operators: 0 })
+}
+
+/// A chain of 512 terms has 511 binary operators. Nested functions, groups
+/// and products all contribute to the same recursively processed tree.
+const MAX_CALC_OPERATORS: usize = 511;
+
+/// State shared by one whole math expression, however it nests.
+struct CalcContext {
+	dpi:       f32,
+	operators: usize,
+}
+
+impl CalcContext {
+	/// Counts one binary operator, failing past [`MAX_CALC_OPERATORS`].
+	fn operator<'i>(&mut self) -> ResultAt<'i, ()> {
+		self.operators += 1;
+		if self.operators > MAX_CALC_OPERATORS {
+			return Err(CssError::custom(Cause::Literal("too many operators in calculation")));
+		}
+		Ok(())
+	}
+}
+
+fn calc_function<'i>(
+	name: CowRcStr<'i>,
+	input: &mut Parser<'i>,
+	cx: &mut CalcContext,
+) -> ResultAt<'i, Calc> {
+	math_fn_known(&name, input, cx)
 		.unwrap_or_else(|| reject!("error.unsupported_math_function", name = Text::Lowercase(name)))
 }
 
-fn math_fn_known<'i>(name: &str, input: &mut Parser<'i>, dpi: f32) -> Option<ResultAt<'i, Calc>> {
+fn math_fn_known<'i>(
+	name: &str,
+	input: &mut Parser<'i>,
+	cx: &mut CalcContext,
+) -> Option<ResultAt<'i, Calc>> {
 	if name.eq_ignore_ascii_case("calc") {
-		Some(calc_sum(input, dpi))
+		Some(calc_sum(input, cx))
 	} else if name.eq_ignore_ascii_case("min") {
 		Some(
 			input
-				.parse_comma_separated(|i| calc_sum(i, dpi))
+				.parse_comma_separated(|i| calc_sum(i, cx))
 				.map(|items| Calc::Min(items.into())),
 		)
 	} else if name.eq_ignore_ascii_case("max") {
 		Some(
 			input
-				.parse_comma_separated(|i| calc_sum(i, dpi))
+				.parse_comma_separated(|i| calc_sum(i, cx))
 				.map(|items| Calc::Max(items.into())),
 		)
 	} else if name.eq_ignore_ascii_case("clamp") {
 		Some((|| {
-			let mut items = input.parse_comma_separated(|i| calc_sum(i, dpi))?;
+			let mut items = input.parse_comma_separated(|i| calc_sum(i, cx))?;
 			if items.len() != 3 {
 				return reject!("error.clamp_takes_three_arguments");
 			}
@@ -1937,17 +1970,19 @@ fn math_fn_known<'i>(name: &str, input: &mut Parser<'i>, dpi: f32) -> Option<Res
 }
 
 /// `<calc-sum>`.
-fn calc_sum<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
-	let mut acc = calc_product(input, dpi)?;
+fn calc_sum<'i>(input: &mut Parser<'i>, cx: &mut CalcContext) -> ResultAt<'i, Calc> {
+	let mut acc = calc_product(input, cx)?;
 	loop {
 		let state = input.state();
 		let token = input.next().ok().cloned();
 		match token {
 			Some(Token::Delim('+')) => {
-				acc = Calc::Sum(CssBox::new(acc), CssBox::new(calc_product(input, dpi)?));
+				cx.operator()?;
+				acc = Calc::Sum(CssBox::new(acc), CssBox::new(calc_product(input, cx)?));
 			},
 			Some(Token::Delim('-')) => {
-				acc = Calc::Difference(CssBox::new(acc), CssBox::new(calc_product(input, dpi)?));
+				cx.operator()?;
+				acc = Calc::Difference(CssBox::new(acc), CssBox::new(calc_product(input, cx)?));
 			},
 			_ => {
 				input.reset(&state);
@@ -1958,17 +1993,19 @@ fn calc_sum<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
 }
 
 /// `<calc-product>`.
-fn calc_product<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
-	let mut acc = calc_value(input, dpi)?;
+fn calc_product<'i>(input: &mut Parser<'i>, cx: &mut CalcContext) -> ResultAt<'i, Calc> {
+	let mut acc = calc_value(input, cx)?;
 	loop {
 		let state = input.state();
 		let token = input.next().ok().cloned();
 		match token {
 			Some(Token::Delim('*')) => {
-				acc = Calc::Product(CssBox::new(acc), CssBox::new(calc_value(input, dpi)?));
+				cx.operator()?;
+				acc = Calc::Product(CssBox::new(acc), CssBox::new(calc_value(input, cx)?));
 			},
 			Some(Token::Delim('/')) => {
-				acc = Calc::Quotient(CssBox::new(acc), CssBox::new(calc_value(input, dpi)?));
+				cx.operator()?;
+				acc = Calc::Quotient(CssBox::new(acc), CssBox::new(calc_value(input, cx)?));
 			},
 			_ => {
 				input.reset(&state);
@@ -1979,18 +2016,18 @@ fn calc_product<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
 }
 
 /// `<calc-value>`.
-fn calc_value<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
+fn calc_value<'i>(input: &mut Parser<'i>, cx: &mut CalcContext) -> ResultAt<'i, Calc> {
 	let token = input.next()?.clone();
 	match token {
 		Token::Number { value, .. } => Ok(Calc::Number(value)),
-		Token::Dimension { value, unit, .. } => match length_from_unit(value, &unit, dpi) {
+		Token::Dimension { value, unit, .. } => match length_from_unit(value, &unit, cx.dpi) {
 			Some(l) => Ok(Calc::Leaf(l)),
 			None => reject!("error.unsupported_length_unit_in_calc", unit = unit),
 		},
 		Token::Percentage { unit_value, .. } => Ok(Calc::Leaf(Length::Percent(unit_value * 100.0))),
-		Token::ParenthesisBlock => input.parse_nested_block(|i| calc_sum(i, dpi)),
+		Token::ParenthesisBlock => input.parse_nested_block(|i| calc_sum(i, cx)),
 		Token::Function(name) if is_math_fn(&name) => {
-			input.parse_nested_block(|i| math_fn_token_with_dpi(name, i, dpi))
+			input.parse_nested_block(|i| calc_function(name, i, cx))
 		},
 		t => unexpected(t),
 	}

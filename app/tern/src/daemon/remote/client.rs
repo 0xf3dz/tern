@@ -1876,7 +1876,8 @@ impl Link {
 				state.push(Update::Link(LinkState::Reconnecting { attempt, error: error.clone() }));
 				state.wake();
 			}
-			if wait_out(live::backoff(attempt), retry).await {
+			let backoff = live::backoff(attempt);
+			if wait_out(backoff, retry).await {
 				retries.restart();
 				continue;
 			}
@@ -1893,6 +1894,7 @@ impl Link {
 				.options
 				.timeout
 				.min(live::reconnect_deadline(attempt, measured));
+			let started = Instant::now();
 			let outcome = tokio::select! {
 				outcome = self.establish(dialer, shared, deadline, measured) => outcome,
 				() = came_back(retry, &mut retries) => continue,
@@ -1926,7 +1928,16 @@ impl Link {
 					state.wake();
 					return None;
 				},
-				Err(failure) => error = failure.to_string(),
+				Err(failure) => {
+					error = failure.to_string();
+					tracing::info!(
+						attempt,
+						backoff_ms = backoff.as_millis(),
+						took_ms = started.elapsed().as_millis(),
+						%error,
+						"remote reconnect attempt failed"
+					);
+				},
 			}
 		}
 	}
@@ -1959,6 +1970,7 @@ impl Link {
 				window:   self.window.lock().clone(),
 				fresh:    false,
 				every:    self.options.every,
+				native:   false,
 			}
 			.encode();
 			let Login { conn, mut send, recv, greeted, service, codec, timing, .. } = self

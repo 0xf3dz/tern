@@ -56,6 +56,7 @@ pub(in crate::daemon::server) fn phone(daemon: &mut Daemon, conn: u64, who: &str
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&rx);
 	rx

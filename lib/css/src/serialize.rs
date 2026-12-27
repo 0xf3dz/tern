@@ -1672,6 +1672,24 @@ mod tests {
 	}
 
 	#[test]
+	fn calc_limits_arithmetic_across_groups_and_precedence() {
+		for step in [" + 1%", " - 1%", " * 1", " / 1"] {
+			let text = format!("calc(1px{})", step.repeat(512));
+			assert!(parse_value(Property::Width, &text).is_err(), "{step}");
+		}
+
+		let tail = " + 1%".repeat(511);
+		round_trip(Property::Width, &format!("calc(1px{tail})"));
+		for text in [
+			format!("calc((1px{tail}) + 1%)"),
+			format!("calc(calc(1px{tail}) + 1%)"),
+			format!("calc(1px * 1{tail})"),
+		] {
+			assert!(parse_value(Property::Width, &text).is_err(), "{text}");
+		}
+	}
+
+	#[test]
 	fn numbers_integers_and_coercion() {
 		all(Property::Opacity, &["0.5", "50%", "1", "0"]);
 		all(Property::FlexGrow, &["2", "0.25"]);
