@@ -1485,7 +1485,7 @@ impl Files {
 	/// The window no longer shows `doc`: the last window closing a file
 	/// drops its buffer, saved or not (ask before closing a dirty one).
 	pub fn close(&mut self, doc: u64) {
-		if let Some(Ticket::Watch(host, _)) = self.tickets.get(&doc) {
+		if let Some(Ticket::Watch(host, ..)) = self.tickets.get(&doc) {
 			if let Some(link) = self.links.get(host) {
 				link.send(Request::Unwatch { id: doc });
 			}
