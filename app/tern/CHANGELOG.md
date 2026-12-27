@@ -47,6 +47,9 @@ versions (`src/changelog.rs`).
 #### Plugins
 
 - Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
+### Fixed
+
+- Deleting a file from a git block's changes could remove one outside the repository when its folder had become a symlink
 
 ## 1.0.5
 
