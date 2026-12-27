@@ -1119,11 +1119,15 @@ too_many_lines = "allow"     # Arbitrary limits don't account for necessary comp
 # `release-profiling` when you need line info in a profiler. Disable LTO for
 # the whole dev graph: rustc otherwise runs crate-local ThinLTO at opt-level
 # above 0, even across unchanged codegen units in an incremental rebuild.
+# Through `rustflags`, not `lto = "off"`: cargo passes that on to proc macros'
+# dependencies only when it also builds a proc-macro crate itself, so `-p` and
+# `--workspace` builds would compile all that uses them separately.
 # Mirrored in .cargo/config.toml so user-global config cannot override it.
 [profile.dev]
 opt-level = 1
 debug = false
-lto = "off"
+lto = false
+rustflags = ["-Clto=off"]
 
 # Dependencies build at opt-level 1 in dev: avoids opt-level 0 slowdowns without
 # paying opt-level 3 LLVM time on 600+ cold crates; hot render/text/codec crates
@@ -1205,7 +1209,7 @@ opt-level = 3
 # 12 s (the whole unit 158 s -> 62 s) and those tests run no slower.
 [profile.dev.package.tern]
 opt-level = 0
-rustflags = ["-Zthreads=8"]
+rustflags = ["-Clto=off", "-Zthreads=8"]
 
 # Keep codegen cheap in the app and plugin consumers while optimizing the
 # engines they call. Canvas recognition and Lens output parsing also benefit
