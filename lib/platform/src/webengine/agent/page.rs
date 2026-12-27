@@ -230,6 +230,16 @@ fn gone() -> Fault {
 	Fault::failed("the page is gone")
 }
 
+/// Logs a refusal of op `name`, whose answer says nothing more than that it
+/// took effect. That its block is gone is no news.
+fn told(name: &str, answer: &Answer) {
+	if let Err(fault) = answer
+		&& fault.kind != FaultKind::NotFound
+	{
+		tracing::debug!(op = name, error = %fault.message, "the web host refused an op");
+	}
+}
+
 impl Page {
 	/// Opens a block of `host` keeping its data in `profile` (`None`: a
 	/// store of its own), drawn at `scale` until its host lays it out, as
@@ -766,7 +776,7 @@ impl Inner {
 		#[cfg(target_os = "macos")]
 		match event {
 			WebViewEvent::Url(_) => self.offstage.invalidate(),
-			WebViewEvent::Gone(_) | WebViewEvent::Failed(_) => self.offstage.cancel(),
+			WebViewEvent::Gone(_) | WebViewEvent::Failed(_) => self.drop_still(),
 			_ => {},
 		}
 		match event {
@@ -805,14 +815,7 @@ impl Inner {
 	/// Asks the block for op `name` with `fields`, whose answer says
 	/// nothing more than that it took effect.
 	fn tell(&self, name: &'static str, fields: Json) {
-		let told: Answered = Box::new(move |answer: Answer| {
-			if let Err(fault) = answer
-				&& fault.kind != FaultKind::NotFound
-			{
-				tracing::debug!(op = name, error = %fault.message, "the web host refused an op");
-			}
-		});
-		self.send(name, fields, Some(told));
+		self.send(name, fields, Some(Box::new(move |answer: Answer| told(name, &answer))));
 	}
 
 	/// The host answered the page's `open`.
@@ -960,21 +963,84 @@ impl Inner {
 		self.host.showing(shown);
 		#[cfg(target_os = "macos")]
 		self.frames.set_shown(shown);
-		if !shown {
-			self.tell("present", json!({ "to": null }));
-			#[cfg(target_os = "macos")]
-			self.forget();
+		if shown {
+			self.present();
+		} else {
+			self.stop();
+		}
+	}
+
+	/// Has the host stop presenting the page.
+	#[cfg(windows)]
+	fn stop(&self) {
+		self.tell("present", json!({ "to": null }));
+	}
+
+	/// Has the host stop presenting the page, and lets go of the
+	/// presentation's buffers. Its last frames are still on their way: the
+	/// page is presented again only once it ended ([`ended`](Self::ended)).
+	#[cfg(target_os = "macos")]
+	fn stop(self: &Rc<Self>) {
+		let Some(stop) = self.frames.stop() else {
+			return;
+		};
+		tracing::debug!(block = self.block(), stop, "web page no longer presented");
+		self.forget();
+		let this = Rc::downgrade(self);
+		let stopped: Answered = Box::new(move |answer: Answer| {
+			told("present", &answer);
+			if let Some(inner) = this.upgrade() {
+				inner.stopped(stop);
+			}
+		});
+		self.send("present", json!({ "to": null }), Some(stopped));
+	}
+
+	/// The host answered stop `stop`. It says `bye` before it answers, but
+	/// none for a presentation that never started or whose channel it lost.
+	/// Either way all it sent of that presentation is in the channel by now:
+	/// a fence behind it ends the presentation if no `bye` does.
+	#[cfg(target_os = "macos")]
+	fn stopped(self: &Rc<Self>, stop: u32) {
+		let Some(block) = self.block() else {
+			return;
+		};
+		// A host that is gone takes its pages with it.
+		if self.host.ended() || !self.frames.ending(stop) {
 			return;
 		}
-		self.present();
+		if !self.host.fence(block as u32, stop) && self.frames.end(stop) {
+			tracing::warn!(block, "the web host's frame channel takes no fence");
+			self.ended();
+		}
+	}
+
+	/// The presentation the host was told to end did, and nothing of it is
+	/// still to arrive: a page shown again meanwhile is presented now.
+	#[cfg(target_os = "macos")]
+	pub(super) fn ended(self: &Rc<Self>) {
+		tracing::debug!(
+			block = self.block(),
+			again = self.shown.get(),
+			"a web page's presentation ended"
+		);
+		if self.shown.get() {
+			self.present();
+		}
 	}
 
 	/// Asks the host to present the page: to its Mach service (macOS), or
 	/// into the page's window once it has one (Windows). A host that cannot
 	/// present that way (it answers `unsupported`: an `ABHost` that
 	/// predates this system's presentation) is outdated; any other refusal
-	/// fails the page.
+	/// fails the page. macOS: waits for the presentation before to end.
 	fn present(self: &Rc<Self>) {
+		#[cfg(target_os = "macos")]
+		if !self.frames.start() {
+			return;
+		}
+		#[cfg(target_os = "macos")]
+		tracing::debug!(block = self.block(), "web page presented");
 		#[cfg(target_os = "macos")]
 		let to = self.host.target();
 		#[cfg(windows)]
@@ -1051,7 +1117,7 @@ impl Inner {
 	/// The host is gone: the page reports `why` and does nothing more.
 	pub(super) fn lost(&self, why: &str) {
 		#[cfg(target_os = "macos")]
-		self.offstage.cancel();
+		self.drop_still();
 		#[cfg(target_os = "macos")]
 		self.forget();
 		let block = self.block.replace(Block::Closed);

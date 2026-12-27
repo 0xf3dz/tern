@@ -1067,8 +1067,17 @@ fn freeze_page(app: &mut Tern, id: u64) -> bool {
 		return false;
 	};
 	let frozen = web.with(ui, |ui, view| {
-		if view.frozen() || ui.web_slot(view.page()).is_none_or(|s| s.url.is_empty()) {
+		let page = view.page();
+		let Some(slot) = ui
+			.web_slot(page)
+			.filter(|s| !s.url.is_empty() && !view.frozen())
+		else {
 			return false;
+		};
+		// One that came too late for the last opening may be of a page left
+		// since: if this capture fails it must not pass for its result.
+		if slot.in_scene {
+			ui.release_web_still(page);
 		}
 		view.prepare(ui);
 		view.freeze(ui);
@@ -1084,7 +1093,8 @@ fn freeze_page(app: &mut Tern, id: u64) -> bool {
 }
 
 /// Even a reload at the same address invalidates a retained preview. If
-/// the overview is already waiting, replace the old document's request.
+/// the overview shows the page, replace the old document's still or its
+/// request.
 #[cfg(target_os = "macos")]
 pub(super) fn page_committed(app: &mut Tern, id: u64, node: NodeId) {
 	use stencil_webview::WebDocument as _;
@@ -1100,10 +1110,14 @@ pub(super) fn page_committed(app: &mut Tern, id: u64, node: NodeId) {
 	{
 		job.native_stale = true;
 	}
-	app.ui.release_web_still(node);
 	if let Some(page) = app.thumbs.frozen.iter_mut().find(|p| p.pane == id) {
 		page.waiting = true;
 		page.asked = app.ui.now;
+		// A page in a native view has nothing else to show while it is out
+		// of sight: its still stays until the next one replaces it.
+		if app.ui.web_slot(node).is_some_and(|s| s.in_scene) {
+			app.ui.release_web_still(node);
+		}
 		app.ui.web_snapshot(node);
 	}
 }
@@ -1116,20 +1130,21 @@ pub fn page_still(app: &mut Tern, id: u64) {
 	};
 	page.waiting = false;
 	// A driven page still waiting (or one whose capture failed) must not
-	// keep the whole tab's old image over a sibling's new still.
+	// keep the whole tab's old image over the new still of another page,
+	// driven or not.
 	#[cfg(target_os = "macos")]
-	let sibling = {
+	let refreshed = {
 		use stencil_webview::WebDocument as _;
 
 		super::browser::web(app, id)
 			.and_then(|web| web.page(&app.ui))
 			.and_then(|node| app.ui.web_slot(node))
-			.is_some_and(|slot| slot.offstage.is_none() && slot.still.is_some())
+			.is_some_and(|slot| slot.still.is_some())
 	};
 	for f in &mut app.thumbs.frames {
 		if f.panes.iter().any(|(pane, _)| *pane == id) {
 			#[cfg(target_os = "macos")]
-			if sibling {
+			if refreshed {
 				f.preview = None;
 			}
 			f.native_revision = f.native_revision.wrapping_add(1);
@@ -1499,9 +1514,92 @@ mod tests {
 		assert_eq!(current(&app).1, Preview::Ask, "a later opening can retry");
 	}
 
+	/// A still of web page `node` arrives.
+	#[cfg(target_os = "macos")]
+	fn still(app: &mut Tern, node: NodeId) {
+		use stencil_webview::{WebEvent, deliver};
+
+		let image = app.ui.add_image_for(node, gfx::ImageData {
+			width:  1,
+			height: 1,
+			format: gfx::ImageFormat::Rgba8Premul,
+			bytes:  vec![255; 4],
+		});
+		deliver(&mut app.ui, node, WebEvent::Snapshot { key: image, size: [1, 1] });
+		app.ui.update(0.0);
+		app.drain_deferred();
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_navigation_drops_only_an_in_scene_still_that_is_asked_for_again() {
+		use stencil_webview::WebDocument as _;
+
+		use crate::session::{Session, file::Where};
+
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let id = app.session.new_browser("https://example.com/", Where::Tab);
+		app.render();
+		sync(&mut app);
+		let node = super::super::browser::web(&app, id)
+			.unwrap()
+			.page(&app.ui)
+			.unwrap();
+		let shown = |app: &Tern| app.ui.web_slot(node).unwrap().still;
+
+		// A menu covers the page in its native view, which draws its still.
+		app.ui.set_web_covered(node, true);
+		still(&mut app, node);
+		let covering = shown(&app);
+		assert!(covering.is_some());
+		app.ui.take_web_requests(node);
+		page_committed(&mut app, id, node);
+		assert_eq!(shown(&app), covering);
+		assert!(!app.ui.take_web_requests(node).snapshot);
+
+		assert!(freeze_page(&mut app, id));
+		app.ui.take_web_requests(node);
+		page_committed(&mut app, id, node);
+		assert_eq!(shown(&app), covering, "until the one asked for replaces it");
+		assert!(app.ui.take_web_requests(node).snapshot);
+
+		app.ui.set_web_in_scene(node, true);
+		page_committed(&mut app, id, node);
+		assert_eq!(shown(&app), None);
+		assert!(app.ui.take_web_requests(node).snapshot);
+
+		// The capture lands after the overview closed.
+		close(&mut app);
+		still(&mut app, node);
+		let late = shown(&app);
+		assert!(late.is_some());
+		app.ui.take_web_requests(node);
+		page_committed(&mut app, id, node);
+		assert_eq!(shown(&app), late, "nothing asks for another");
+		assert!(freeze_page(&mut app, id));
+		assert_eq!(shown(&app), None, "the page left is no preview of this one");
+		assert!(app.ui.take_web_requests(node).snapshot);
+	}
+
 	#[cfg(target_os = "macos")]
 	#[test]
 	fn a_waiting_driven_page_does_not_hold_back_its_neighbors_still() {
+		refresh_beside_a_driven_page(false, false);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_waiting_or_failed_driven_page_does_not_hold_back_another_driven_one() {
+		refresh_beside_a_driven_page(true, false);
+		refresh_beside_a_driven_page(true, true);
+	}
+
+	/// A still of one page reaches its tab's image while the driven page
+	/// beside it waits for its own, or (`failed`) got none. `both`: the
+	/// refreshed page is driven too.
+	#[cfg(target_os = "macos")]
+	fn refresh_beside_a_driven_page(both: bool, failed: bool) {
 		use stencil_webview::{WebDocument as _, WebEvent, deliver};
 
 		use crate::session::{Session, file::Where};
@@ -1520,8 +1618,10 @@ mod tests {
 				.page(&app.ui)
 				.unwrap()
 		});
-		app.ui.set_web_in_scene(page, true);
-		app.ui.set_web_offstage(page, Some(Size::new(640.0, 480.0)));
+		for node in [Some(page), both.then_some(neighbor)].into_iter().flatten() {
+			app.ui.set_web_in_scene(node, true);
+			app.ui.set_web_offstage(node, Some(Size::new(640.0, 480.0)));
+		}
 		let at = app
 			.thumbs
 			.frames
@@ -1550,19 +1650,14 @@ mod tests {
 		assert!(freeze_page(&mut app, driven));
 		assert!(freeze_page(&mut app, normal));
 		assert_eq!(current(&app), (key, Preview::Waiting));
-		assert!(!needs_capture(&app, &app.thumbs.frames[at]));
-
-		let still = |app: &mut Tern, node| {
-			let image = app.ui.add_image_for(node, gfx::ImageData {
-				width:  1,
-				height: 1,
-				format: gfx::ImageFormat::Rgba8Premul,
-				bytes:  vec![255; 4],
-			});
-			deliver(&mut app.ui, node, WebEvent::Snapshot { key: image, size: [1, 1] });
+		if failed {
+			deliver(&mut app.ui, page, WebEvent::SnapshotFailed);
 			app.ui.update(0.0);
 			app.drain_deferred();
-		};
+			assert_eq!(current(&app), (key, Preview::Waiting));
+		}
+		assert!(!needs_capture(&app, &app.thumbs.frames[at]));
+
 		still(&mut app, neighbor);
 		assert!(!freeze_page(&mut app, normal));
 		assert_eq!(current(&app), (key, Preview::Waiting));

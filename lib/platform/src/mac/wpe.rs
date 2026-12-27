@@ -2105,12 +2105,15 @@ impl Entry {
 			let mut present = self.web.present.borrow_mut();
 			let clear = offstage && present.shown.take().is_some();
 			present.forget_gone();
-			page.offstage(offstage, self.web.visible.get(), present.out.is_empty());
+			let unanswered = page.offstage(offstage, self.web.visible.get(), present.out.is_empty());
 			drop(present);
 			if clear {
 				self
 					.target
 					.report(WebViewEvent::Frame(crate::WebFrame::new(WebPixels::Clear)));
+			}
+			if unanswered {
+				self.target.report(WebViewEvent::SnapshotFailed);
 			}
 		}
 	}
@@ -2198,6 +2201,13 @@ impl Views {
 	/// Whether web view `id` is one of these.
 	pub fn has(&self, id: WebViewId) -> bool {
 		self.entry(id).is_some()
+	}
+
+	/// Whether web view `id`'s page is a block of an `ABHost`.
+	pub fn hosted(&self, id: WebViewId) -> bool {
+		self
+			.entry(id)
+			.is_some_and(|entry| matches!(&*entry.web.page.borrow(), Some(Page::Agent(_))))
 	}
 
 	/// Embeds web view `id` loading `url` at `rect` in `view`, in front of
@@ -2417,7 +2427,9 @@ impl Views {
 		}
 	}
 
-	/// Reports a still of web view `id`'s frame ([`WebViewEvent::Snapshot`]).
+	/// Reports a still of web view `id`'s frame ([`WebViewEvent::Snapshot`]),
+	/// or that there is none ([`WebViewEvent::SnapshotFailed`]): before the
+	/// first frame, and until the next one after a hosted page was offstage.
 	/// Offstage a hosted page draws a fresh frame on demand instead.
 	pub fn snapshot(&self, id: WebViewId) {
 		let Some(entry) = self.entry(id) else {
@@ -2429,9 +2441,9 @@ impl Views {
 			return;
 		}
 		let still = entry.web.present.borrow().snapshot();
-		if let Some(still) = still {
-			entry.target.report(WebViewEvent::Snapshot(still));
-		}
+		entry
+			.target
+			.report(still.map_or(WebViewEvent::SnapshotFailed, WebViewEvent::Snapshot));
 	}
 
 	/// Opens web view `id`'s Web Inspector: a host process's page's in a

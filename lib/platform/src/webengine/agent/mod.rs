@@ -560,7 +560,20 @@ impl Host {
 					mach::released(block, buffer);
 				},
 			},
+			frames::Left::Ended { block } => {
+				if let Some(page) = self.page_of(block) {
+					page.ended();
+				}
+			},
 		}
+	}
+
+	/// Has the frame thread hear of stop `stop` of block `block` once it
+	/// received all the host sent so far ([`mach::fence`]); for a host that
+	/// is not gone, whose channel is open. Whether it will.
+	#[cfg(target_os = "macos")]
+	fn fence(&self, block: u32, stop: u32) -> bool {
+		mach::fence(self.channel.port, block, stop)
 	}
 
 	/// The pages presented through the host's channel, by block, as its
@@ -912,5 +925,312 @@ mod tests {
 		assert_eq!(cursor("default"), Cursor::Default);
 		assert_eq!(cursor("auto"), Cursor::Default);
 		assert_eq!(cursor("-webkit-grab"), Cursor::Default);
+	}
+
+	/// A running host whose process is the test: it reads what the app asks
+	/// and answers when it likes.
+	#[cfg(target_os = "macos")]
+	struct Fake {
+		host:     Rc<Host>,
+		asked:    flume::Receiver<Vec<u8>>,
+		/// What its pages reported.
+		reported: Rc<RefCell<Vec<crate::WebViewEvent>>>,
+	}
+
+	#[cfg(target_os = "macos")]
+	impl Fake {
+		/// The block [`page`](Self::page) opens.
+		const BLOCK: u32 = 3;
+
+		/// A host presenting to the service with receive right `port` (0: a
+		/// channel that takes nothing).
+		fn new(port: mach::Port) -> Self {
+			let (requests, asked) = flume::unbounded();
+			let (heard, incoming) = flume::unbounded();
+			let host = Host {
+				requests: RefCell::new(Some(requests)),
+				incoming,
+				heard,
+				wake: Wake::Noop,
+				last: Cell::new(0),
+				waiting: RefCell::default(),
+				pages: RefCell::default(),
+				channel: Channel {
+					service: String::from("test"),
+					port,
+					blocks: frames::Blocks::default(),
+				},
+				pid: 0,
+				clock: None,
+				shown: Cell::new(0),
+				gone: RefCell::new(None),
+				welcomed: Cell::new(true),
+				system_clipboard: Cell::new(false),
+				inspects: Cell::new(false),
+				preconnects: Cell::new(None),
+				pool: pool::Pool::default(),
+			};
+			Self { host: Rc::new(host), asked, reported: Rc::default() }
+		}
+
+		/// A shown page in block [`Self::BLOCK`], presented.
+		fn page(&self) -> Page {
+			self.page_in(Self::BLOCK)
+		}
+
+		/// A shown page in block `block`, presented.
+		fn page_in(&self, block: u32) -> Page {
+			let sink =
+				Sink { frame: Box::new(|_| {}), gone: Box::new(|_| {}), screen: Arc::default() };
+			let reported = Rc::clone(&self.reported);
+			let report = Box::new(move |event| reported.borrow_mut().push(event));
+			let view = page::View::new(report, sink, |_| {});
+			let page = Page::open(&self.host, None, 1.0, view);
+			let (id, _) = self.asked("open").remove(0);
+			self.answer(id, json!({ "block": block }));
+			let (ids, targets) = self.presented();
+			assert_eq!(targets, [self.host.target()]);
+			self.answer(ids[0], json!({}));
+			page
+		}
+
+		/// The ids and fields of the `name` ops asked for since the last
+		/// look; the others go unanswered.
+		fn asked(&self, name: &str) -> Vec<(u64, Json)> {
+			self
+				.asked
+				.try_iter()
+				.map(|frame| serde_json::from_slice::<Json>(&frame[4..]).expect("a request"))
+				.filter(|request| request["browser"]["op"] == name)
+				.map(|request| (request["id"].as_u64().expect("an id"), request["browser"].clone()))
+				.collect()
+		}
+
+		/// The ids and targets of the `present`s asked for since the last
+		/// look.
+		fn presented(&self) -> (Vec<u64>, Vec<Json>) {
+			self
+				.asked("present")
+				.into_iter()
+				.map(|(id, op)| (id, op["to"].clone()))
+				.unzip()
+		}
+
+		/// Answers request `id`.
+		fn answer(&self, id: u64, answer: Json) {
+			let answer = Message::Answer { id, answer: Ok(answer) };
+			self
+				.host
+				.heard
+				.send(Incoming::Message(answer))
+				.expect("the host listens");
+			self.host.drain();
+		}
+
+		/// Has `event` arrive on the frame channel.
+		fn sends(&self, event: mach::Event) {
+			let now = std::time::Instant::now();
+			if let Some(left) = frames::arrived(self.host.frames(), event, now) {
+				self.host.presented(left);
+			}
+		}
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_page_shown_again_is_presented_once_its_last_presentation_ended() {
+		let fake = Fake::new(0);
+		let page = fake.page();
+		page.set_visible(false);
+		page.set_visible(true);
+		page.set_visible(false);
+		page.set_visible(true);
+		let (ids, targets) = fake.presented();
+		assert_eq!(targets, [Json::Null], "one stop, and nothing more until it took effect");
+
+		fake.sends(mach::Event::Bye { block: Fake::BLOCK });
+		assert_eq!(fake.presented().1, [fake.host.target()]);
+		fake.answer(ids[0], json!({}));
+		assert!(fake.presented().1.is_empty(), "the answer behind the bye changes nothing");
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_page_hidden_again_before_its_last_presentation_ended_stays_unpresented() {
+		let fake = Fake::new(0);
+		let page = fake.page();
+		page.set_visible(false);
+		page.set_visible(true);
+		page.set_visible(false);
+		assert_eq!(fake.presented().1, [Json::Null]);
+		fake.sends(mach::Event::Bye { block: Fake::BLOCK });
+		assert!(fake.presented().1.is_empty());
+		page.set_visible(true);
+		assert_eq!(fake.presented().1, [fake.host.target()]);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_page_parked_restored_and_parked_again_is_presented_only_when_it_is_back() {
+		let fake = Fake::new(0);
+		let page = fake.page();
+		let bye = mach::Event::Bye { block: Fake::BLOCK };
+		// The GPU still draws its last frame: the host hears of nothing yet.
+		page.offstage(true, true, false);
+		page.offstage(false, true, false);
+		page.offstage(true, true, false);
+		assert!(fake.presented().1.is_empty());
+		page.drained();
+		assert_eq!(fake.presented().1, [Json::Null]);
+
+		// Back and gone again before the host heard of the stop.
+		page.offstage(false, true, true);
+		page.offstage(true, true, true);
+		page.load("https://example.com/");
+		assert!(fake.presented().1.is_empty());
+		fake.sends(bye);
+		assert!(fake.presented().1.is_empty(), "parked, whatever it loads");
+
+		page.offstage(false, true, true);
+		assert_eq!(fake.presented().1, [fake.host.target()]);
+
+		// Restored while the GPU holds its last frame: a presentation of its
+		// own, once that frame is back and the one before ended.
+		page.offstage(true, true, false);
+		page.offstage(false, true, false);
+		page.drained();
+		assert_eq!(fake.presented().1, [Json::Null]);
+		fake.sends(bye);
+		assert_eq!(fake.presented().1, [fake.host.target()]);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_page_closed_in_any_state_is_not_presented_again() {
+		let states: [fn(&Page); 5] = [
+			|_| {},
+			|page| {
+				page.offstage(true, true, false);
+			},
+			|page| {
+				page.offstage(true, true, false);
+				page.offstage(false, true, false);
+			},
+			|page| {
+				page.offstage(true, true, true);
+			},
+			|page| {
+				page.offstage(true, true, true);
+				page.offstage(false, true, true);
+			},
+		];
+		for (state, reach) in states.into_iter().enumerate() {
+			let fake = Fake::new(0);
+			let page = fake.page();
+			reach(&page);
+			let (stops, _) = fake.presented();
+			drop(page);
+			assert_eq!(fake.asked("close").len(), 1, "state {state}");
+			assert_eq!(fake.host.shown.get(), 0, "state {state}: nothing to tick for");
+			for id in stops {
+				fake.answer(id, json!({}));
+			}
+			fake.sends(mach::Event::Bye { block: Fake::BLOCK });
+			assert!(fake.presented().1.is_empty(), "state {state}");
+		}
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn one_page_parking_leaves_the_other_of_its_host_alone() {
+		let fake = Fake::new(0);
+		let (parked, other) = (fake.page_in(3), fake.page_in(4));
+		parked.offstage(true, true, true);
+		assert_eq!(fake.presented().1, [Json::Null]);
+		assert_eq!(fake.host.shown.get(), 1, "the display still paces the other one");
+
+		other.set_visible(false);
+		other.set_visible(true);
+		assert_eq!(fake.presented().1, [Json::Null]);
+		fake.sends(mach::Event::Bye { block: 3 });
+		assert!(fake.presented().1.is_empty(), "the bye was the parked page's");
+		fake.sends(mach::Event::Bye { block: 4 });
+		assert_eq!(fake.presented().1, [fake.host.target()]);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_still_asked_of_a_parked_page_is_answered_when_it_comes_back_first() {
+		let fake = Fake::new(0);
+		let page = fake.page();
+		page.offstage(true, true, true);
+		assert!(page.snapshot_offstage());
+		let (capture, _) = fake.asked("capture").remove(0);
+		assert!(page.offstage(false, true, true), "its waiter is to hear that none comes");
+		fake.answer(capture, json!({}));
+		assert!(fake.reported.borrow().is_empty(), "the late answer says it no second time");
+		page.offstage(true, true, true);
+		assert!(!page.offstage(false, true, true), "none was asked for since");
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_host_lost_while_a_page_parks_answers_its_still_and_ends_the_page() {
+		let port = mach::check_in(&format!("so.stencil.test.weblost.{}", std::process::id()))
+			.expect("the service checks in");
+		let fake = Fake::new(port);
+		let page = fake.page();
+		page.offstage(true, true, false);
+		assert!(page.snapshot_offstage());
+		fake.host.lost("it crashed");
+		assert_eq!(*fake.reported.borrow(), [
+			crate::WebViewEvent::SnapshotFailed,
+			crate::WebViewEvent::Failed(String::from("it crashed")),
+		]);
+		assert!(page.ended());
+		page.drained();
+		page.offstage(false, true, true);
+		assert!(fake.presented().1.is_empty());
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_presentation_that_ends_without_a_bye_does_not_hold_back_the_next() {
+		let port = mach::check_in(&format!("so.stencil.test.webbye.{}", std::process::id()))
+			.expect("the service checks in");
+		let fake = Fake::new(port);
+		let page = fake.page();
+		page.set_visible(false);
+		page.set_visible(true);
+		let (ids, _) = fake.presented();
+		fake.answer(ids[0], json!({}));
+		assert!(fake.presented().1.is_empty(), "what the host sent before is still to be read");
+
+		let (heard, events) = flume::unbounded();
+		Builder::new("test-web-bye", Qos::Utility)
+			.spawn(move || {
+				mach::receive(port, |event| {
+					let _ = heard.send(event);
+				});
+			})
+			.expect("the thread starts");
+		let fence = events
+			.recv_timeout(std::time::Duration::from_secs(5))
+			.expect("the fence arrives");
+		fake.sends(fence);
+		assert_eq!(fake.presented().1, [fake.host.target()]);
+		mach::close(port);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_channel_that_takes_no_fence_does_not_hold_back_the_next_presentation() {
+		let fake = Fake::new(0);
+		let page = fake.page();
+		page.set_visible(false);
+		page.set_visible(true);
+		let (ids, _) = fake.presented();
+		fake.answer(ids[0], json!({}));
+		assert_eq!(fake.presented().1, [fake.host.target()]);
 	}
 }

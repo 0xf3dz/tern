@@ -68,13 +68,15 @@ impl Offstage {
 		self.cancel();
 	}
 
-	fn restore(&self, visible: bool) {
-		self.cancel();
+	/// Leaves the offstage mode: whether a still was asked for that will not
+	/// come.
+	fn restore(&self, visible: bool) -> bool {
 		if matches!(self.stage.get(), Stage::Draining { .. }) {
 			self.stage.set(Stage::Draining { restore: Some(visible) });
 		} else {
 			self.stage.set(Stage::Normal);
 		}
+		self.cancel()
 	}
 
 	fn drained(&self) -> Option<Stage> {
@@ -93,8 +95,10 @@ impl Offstage {
 		self.revision.set(self.revision.get().wrapping_add(1));
 	}
 
-	pub(super) fn cancel(&self) {
-		self.asked.set(None);
+	/// Drops the still asked for: whether one was, whose waiter is to hear
+	/// that it will not come.
+	pub(super) fn cancel(&self) -> bool {
+		self.asked.take().is_some()
 	}
 
 	fn request(&self, now: Instant) -> bool {
@@ -138,8 +142,10 @@ impl Offstage {
 impl Page {
 	/// Sets whether the page runs offstage. Stopping presentation gives the
 	/// host back even buffers in use by the GPU, so first stop taking new
-	/// frames and wait for the screen to release the ones it holds.
-	pub(crate) fn offstage(&self, active: bool, visible: bool, drained: bool) {
+	/// frames and wait for the screen to release the ones it holds. Returns
+	/// whether a still asked for offstage will not come: the caller reports
+	/// it ([`WebViewEvent::SnapshotFailed`]).
+	pub(crate) fn offstage(&self, active: bool, visible: bool, drained: bool) -> bool {
 		let state = &self.inner.offstage;
 		if active {
 			self.inner.frames.set_shown(false);
@@ -149,14 +155,16 @@ impl Page {
 			} else {
 				state.stage.set(Stage::Draining { restore: None });
 			}
+			false
 		} else {
-			state.restore(visible);
+			let unanswered = state.restore(visible);
 			if drained {
 				// The presenter may just have learned that the host destroyed
 				// the last buffer. No further release is owed in that case.
 				self.drained();
 			}
 			self.set_visible(visible);
+			unanswered
 		}
 	}
 
@@ -190,6 +198,13 @@ impl Page {
 }
 
 impl Inner {
+	/// The page is gone or failed: a still asked for offstage never comes.
+	pub(super) fn drop_still(&self) {
+		if self.offstage.cancel() {
+			self.report(WebViewEvent::SnapshotFailed);
+		}
+	}
+
 	fn finish_still(self: &Rc<Self>, at: Instant, revision: u64, still: Option<WebViewSnapshot>) {
 		match self.offstage.finish(at, revision, Instant::now(), still) {
 			Completion::Drop => {},
@@ -324,7 +339,7 @@ mod tests {
 		state.stage.set(Stage::Draining { restore: None });
 		let at = Instant::now();
 		assert!(state.request(at));
-		state.restore(false);
+		assert!(state.restore(false), "the still asked for does not come");
 		assert!(state.defer_visibility(true));
 		assert_eq!(state.drained(), Some(Stage::Draining { restore: Some(true) }));
 		assert!(!state.active());
@@ -339,7 +354,7 @@ mod tests {
 			state.stage.set(stage);
 			let at = Instant::now();
 			assert!(state.request(at));
-			state.restore(false);
+			assert!(state.restore(false), "the still asked for does not come");
 			if stage != Stage::Stopped {
 				assert_eq!(state.drained(), Some(Stage::Draining { restore: Some(false) }));
 			}
