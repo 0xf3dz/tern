@@ -1539,18 +1539,16 @@ pub fn for_each_var(raw: &str, mut f: impl FnMut(&str)) {
 			b'"' | b'\'' => i = skip_string(bytes, i),
 			b'/' if bytes.get(i + 1) == Some(&b'*') => i = skip_comment(bytes, i),
 			_ if var_at(bytes, i) => {
-				let mut j = i + 4;
-				while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
-					j += 1;
+				let start = i + 4;
+				let mut j = start;
+				while j < bytes.len() {
+					match bytes[j] {
+						b'/' if bytes.get(j + 1) == Some(&b'*') => j = skip_comment(bytes, j),
+						b',' | b'(' | b')' | b'"' | b'\'' => break,
+						_ => j += 1,
+					}
 				}
-				let start = j;
-				while bytes
-					.get(j)
-					.is_some_and(|b| !matches!(b, b',' | b'(' | b')' | b'"' | b'\''))
-				{
-					j += 1;
-				}
-				f(raw[start..j].trim_end());
+				f(raw[start..j].trim());
 				i = j;
 			},
 			_ => i += 1,
@@ -1631,6 +1629,10 @@ fn split_fallback(args: &str) -> (&str, Option<&str>) {
 		match bytes[j] {
 			b'"' | b'\'' => {
 				j = skip_string(bytes, j);
+				continue;
+			},
+			b'/' if bytes.get(j + 1) == Some(&b'*') => {
+				j = skip_comment(bytes, j);
 				continue;
 			},
 			b'(' | b'[' | b'{' => depth += 1,

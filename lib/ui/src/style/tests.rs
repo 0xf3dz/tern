@@ -1049,6 +1049,20 @@ fn an_invalid_custom_property_leaves_its_readers_their_fallbacks() {
 }
 
 #[test]
+fn comments_in_var_arguments_do_not_create_cycles_or_start_fallbacks() {
+	let mut doc = doc_with(
+		".x{--a:var(--missing /* (var(--a)) */,7px);
+		    --b:var(--missing /* old, var(--b) */,9px);
+		    margin-left:var(--a,1px);margin-top:var(--b,1px)}",
+	);
+	let body = doc.body();
+	let x = el(&mut doc, body, Tag::Div, "x");
+	let s = style(&mut doc, x);
+	assert_eq!(px(&s, Property::MarginLeft), 7.0);
+	assert_eq!(px(&s, Property::MarginTop), 9.0);
+}
+
+#[test]
 fn a_long_chain_of_custom_properties_resolves_in_any_order() {
 	const N: usize = 1000;
 	let mut steps: Vec<_> = (0..N)
