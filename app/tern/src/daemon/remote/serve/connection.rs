@@ -132,7 +132,7 @@ async fn handle(server: Arc<Server>, direct: Option<Direct>, arriving: Arriving)
 			return;
 		},
 	};
-	let forward = server.forward();
+	let forward = server.forward(&authed);
 	let accepted = ServerMsg::Accepted {
 		identity: authed.identity.clone(),
 		compress: authed.codec,
@@ -261,16 +261,20 @@ async fn sign_in(
 /// An authenticated client.
 pub(super) struct Authed {
 	/// Its chain, with the hop just verified.
-	pub(super) identity: Identity,
+	pub(super) identity:        Identity,
 	/// The local user it acts as.
-	pub(super) account:  Account,
+	pub(super) account:         Account,
+	/// Whether the service may connect for it at all: not when its key's
+	/// `authorized_keys` entry says `no-port-forwarding`
+	/// ([`Server::forward`]).
+	pub(super) port_forwarding: bool,
 	/// Its hello asked to update the service, not for a session.
-	pub(super) update:   bool,
+	pub(super) update:          bool,
 	/// The daemon's hello its hello carried
 	/// ([`ClientMsg::Hello`](proto::ClientMsg::Hello)'s `greeting`): the
 	/// first frame the session gets.
-	pub(super) greeting: Option<Bytes>,
+	pub(super) greeting:        Option<Bytes>,
 	/// What the session's replies go in: the codec picked among those its
 	/// hello offered ([`Codec::None`] for an update).
-	pub(super) codec:    Codec,
+	pub(super) codec:           Codec,
 }

@@ -145,6 +145,7 @@ pub(super) async fn authenticate(
 						return Ok(Authed {
 							identity: Identity::chain(prior, hop),
 							account,
+							port_forwarding: true,
 							update,
 							greeting,
 							codec,
@@ -215,13 +216,20 @@ pub(super) async fn authenticate(
 		},
 	};
 	let verified = proof::ssh::verify(domain, &key, &authorized, &signature, &message);
-	verified.map_err(|why| Cause::Proof {
+	let grant = verified.map_err(|why| Cause::Proof {
 		fingerprint: proof::ssh::fingerprint(&key),
 		why:         why.to_string(),
 	})?;
 	let principal = proof::ssh::principal(&key);
 	let hop = Hop::new(&principal, Method::SshKey, &from, &server.host, &account.name);
-	Ok(Authed { identity: Identity::chain(prior, hop), account, update, greeting, codec })
+	Ok(Authed {
+		identity: Identity::chain(prior, hop),
+		account,
+		port_forwarding: grant.port_forwarding,
+		update,
+		greeting,
+		codec,
+	})
 }
 
 /// A hello carrying a "Connect from mobile" secret: consumes the offer and
