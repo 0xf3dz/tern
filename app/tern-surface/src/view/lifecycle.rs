@@ -840,6 +840,10 @@ impl View {
 				changed |= sync_region(&mut cx, "main", main, reflow);
 				crate::transition::collect(&mut cx);
 			}
+			// Nothing could mount before the first layout: try again after it.
+			if !shows && cx.ui.needs_flush() && cx.ui.items_pending(main) {
+				return true;
+			}
 			changed |= sync_slot(&mut cx);
 			changed |= crate::rewind::sync(&mut cx);
 			if crate::bar::fitting(cx.st) || (cx.ui.needs_flush() && cx.ui.generation() != at) {
