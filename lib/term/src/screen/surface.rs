@@ -1593,7 +1593,7 @@ impl Screen {
 			replaced,
 			above_wrapped,
 			cursor,
-			started_blank,
+			can_reclaim: started_blank && self.cursor.row > row,
 			before,
 			after: self.scroll.pushed - start - before,
 			pushed: self.scroll.pushed,
@@ -1690,7 +1690,7 @@ impl Screen {
 			self.restore_anchor(anchored);
 		} else if self.behind_conpty()
 			&& anchored.size != (self.cols, self.rows)
-			&& anchored.started_blank
+			&& anchored.can_reclaim
 			&& has_no_text_or_bar(&self.grid[at])
 			&& self.cursor_at_blank_row()
 		{
@@ -2300,9 +2300,9 @@ pub(super) struct Anchored {
 	pub(super) above_wrapped: Option<bool>,
 	/// The cursor (row, column, wrap pending) before anchoring.
 	pub(super) cursor:        (usize, usize, bool),
-	/// Whether the cursor started a blank row. Indexing at the bottom
-	/// margin can scroll without changing the cursor row.
-	started_blank:            bool,
+	/// Whether a blank opening row still accounts for one extra cursor
+	/// row. Scrolling at the margin or spilling during resize consumes it.
+	pub(super) can_reclaim:   bool,
 	/// Lines pushed into the scrollback ending a partial row first.
 	pub(super) before:        u64,
 	/// Lines pushed into the scrollback moving below the anchor.

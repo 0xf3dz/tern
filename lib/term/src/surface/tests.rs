@@ -1887,6 +1887,21 @@ fn resizing_an_inline_session_opened_on_an_occupied_bottom_row_keeps_the_cursor_
 }
 
 #[test]
+fn conpty_echo_stays_on_the_last_row_when_the_anchor_scrolled_the_grid() {
+	// The blank fourth row is already last when opened, or becomes last
+	// when a height-only resize or a full reflow makes the pane shorter.
+	for (cols, rows) in [(24, 4), (20, 6), (24, 6)] {
+		let mut s = screen(cols, rows, 100, crate::SURFACE_BUDGET);
+		s.feed(b"\x1b[?9001ha\r\nb\r\n$ omp\r\n");
+		s.feed(&msg("o", &json!({"id": "s1"})));
+		s.resize(20, 4);
+		s.feed(&msg("x", &json!({"id": "s1", "keep": false})));
+		s.feed(b"\x1b]133;A\x07PS> \x1b[4;5Habc");
+		assert_eq!(rows_of(&s)[3], "PS> abc");
+	}
+}
+
+#[test]
 fn resizing_an_inline_session_keeps_output_below_the_anchor() {
 	let mut s = screen(24, 8, 100, crate::SURFACE_BUDGET);
 	s.feed(b"\x1b[?9001h$ omp\r\n");

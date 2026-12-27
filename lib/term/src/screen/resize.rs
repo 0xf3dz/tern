@@ -316,6 +316,14 @@ impl Screen {
 		}
 		let main_saved_dest = (to_grid_row(track[0].0), track[0].1.min(cols - 1));
 
+		// Once the first grid row (track[2]) spills into history, the extra
+		// row below an inline anchor can have scrolled the grid instead of
+		// advancing the cursor. Moving up alone would then overshoot.
+		if let Some((_, anchored)) = &mut self.tsp.inline_undo
+			&& main_len.saturating_sub(rows) > track[2].0
+		{
+			anchored.can_reclaim = false;
+		}
 		self.cols = cols;
 		self.rows = rows;
 		if main_active {
