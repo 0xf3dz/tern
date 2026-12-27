@@ -4,7 +4,12 @@
 //! languages whose button labels are wider than a whole row. A tablet's pages,
 //! which have the width, keep their touch sizes.
 
-use std::process::Command;
+#![cfg(desktop)]
+
+use std::{
+	process::Command,
+	time::{Duration, Instant},
+};
 
 use stencil_harness::{Session, Viewport};
 use stencil_image::{Format, Limits, decode};
@@ -285,20 +290,55 @@ fn a_button_wider_than_a_narrow_window_stays_inside_its_card() {
 	}
 }
 
+/// A separate process keeps saved hosts and Git configuration private
+/// without changing the environment underneath other tests.
+fn in_private_profile(test: &str) -> bool {
+	const CHILD: &str = "TERN_TEST_SETTINGS_WIDTH";
+	if std::env::var_os(CHILD).is_some() {
+		return true;
+	}
+	let dir = tempfile::tempdir().expect("a configuration directory");
+	let output = Command::new(std::env::current_exe().expect("the test binary"))
+		.args(["--exact", test, "--nocapture"])
+		.env(CHILD, "1")
+		.env(settings::CONFIG_DIR_ENV, dir.path())
+		.env("GIT_CONFIG_NOSYSTEM", "1")
+		.env("GIT_CONFIG_GLOBAL", dir.path().join("no-global-config"))
+		.env_remove("GIT_CONFIG")
+		.env_remove("GIT_CONFIG_COUNT")
+		.env_remove("GIT_CONFIG_PARAMETERS")
+		.output()
+		.expect("run in a private profile");
+	assert!(
+		output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+		"{}\n{}",
+		String::from_utf8_lossy(&output.stdout),
+		String::from_utf8_lossy(&output.stderr)
+	);
+	false
+}
+
 /// The Git page's rows for the focused repository are there only beside one.
 #[test]
 fn a_repositorys_git_settings_stay_inside_their_cards() {
+	if !in_private_profile("settings_width::a_repositorys_git_settings_stay_inside_their_cards") {
+		return;
+	}
 	for locale in ["en", "de", "th", "pl", "lt", "el"] {
 		let name = format!("settings-repository-{locale}");
 		let locale = format!("locale {locale}");
 		let setup =
 			["ready", "ui-font-size 20", &locale, "git open fixture", "git wait", "prefs git"];
 		let (mut session, _dir) = booted(&name, 440.0, 560.0, &setup);
-		for _ in 0..50 {
+		// Opening Settings starts a real Git worker; `wait` advances only the app clock.
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
 			run(&mut session, "wait 100");
 			if !boxes(&mut session, ".pf-inline").is_empty() {
 				break;
 			}
+			assert!(Instant::now() < deadline, "{locale}: repository settings did not load");
+			std::thread::sleep(Duration::from_millis(10));
 		}
 		for shown in [".pf-inline .btn", ".pf-status code + .icon-btn"] {
 			assert_eq!(boxes(&mut session, shown).len(), 1, "{locale}: {shown}");
@@ -513,18 +553,7 @@ fn buttons_to_the_labeled(ui: &Document, row: NodeId, at: &str) -> Vec<NodeId> {
 /// A saved host's Connect ends its row as the live hosts' labeled buttons do.
 #[test]
 fn a_saved_hosts_connect_ends_its_row() {
-	// Saved hosts are read from the process's configuration directory: a child
-	// has its own.
-	const CHILD: &str = "TERN_TEST_SAVED_HOST_ROW";
-	if std::env::var_os(CHILD).is_none() {
-		let dir = tempfile::tempdir().expect("a configuration directory");
-		let status = Command::new(std::env::current_exe().expect("the test binary"))
-			.args(["--exact", "settings_width::a_saved_hosts_connect_ends_its_row", "--nocapture"])
-			.env(CHILD, "1")
-			.env(settings::CONFIG_DIR_ENV, dir.path())
-			.status()
-			.expect("run in isolation");
-		assert!(status.success(), "the child exited with {status}");
+	if !in_private_profile("settings_width::a_saved_hosts_connect_ends_its_row") {
 		return;
 	}
 	let dir = tempfile::tempdir().expect("a session directory");
