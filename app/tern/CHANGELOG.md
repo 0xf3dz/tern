@@ -93,6 +93,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- Earlier messages could reappear between folded tool calls after omp compacted a chat
 - Antigravity's model picker offered thinking levels the highlighted model doesn't have, and picking it could warn about a missing effort level
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy

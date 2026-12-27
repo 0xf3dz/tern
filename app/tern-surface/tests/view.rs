@@ -4207,6 +4207,59 @@ fn a_paced_fill_ends_while_the_timeline_stands_still() {
 }
 
 #[test]
+fn replacing_user_cards_with_folded_calls_does_not_show_the_old_messages() {
+	for (ids, separate) in [(["u1", "u2"], false), (["t1", "t2"], false), (["u1", "u2"], true)] {
+		let mut pane = Pane::new();
+		pane.work = true;
+		pane.app.ui.set_reduced_motion(true);
+		pane.main(&[
+			json!({"id": "u1", "k": "card", "p": {"role": "omp.user"}, "c": [
+				{"id": "u1.body", "k": "md", "p": {"text": "Earlier message one"}}
+			]}),
+			json!({"id": "u2", "k": "card", "p": {"role": "omp.user"}, "c": [
+				{"id": "u2.body", "k": "md", "p": {"text": "Earlier message two"}}
+			]}),
+			answer("answer"),
+		]);
+		pane.pass(500.0);
+		let old = [pane.el("u1").unwrap(), pane.el("u2").unwrap()];
+		assert!(old.iter().all(|&el| pane.app.ui.node(el).layout().has_box));
+
+		let mut ops = vec![json!(["del", "u1"]), json!(["del", "u2"])];
+		if separate {
+			pane.frame(json!(std::mem::take(&mut ops)));
+			pane.sync();
+		}
+		ops.extend([
+			json!(["add", ids[0], "main", "answer", ran(ids[0], "First step", "done")]),
+			json!(["add", ids[1], "main", "answer", ran(ids[1], "Second step", "done")]),
+		]);
+		pane.frame(json!(ops));
+		pane.sync();
+
+		let ui = &pane.app.ui;
+		assert!(
+			!old
+				.iter()
+				.any(|&el| ui.contains(el) && ui.node(el).layout().has_box),
+			"deleted user cards must not be visible (ids: {ids:?}, separate frame: {separate})"
+		);
+		assert_eq!(work_lines(&pane), ["First step", "Second step"]);
+		for (id, step) in ids.into_iter().zip(["First step", "Second step"]) {
+			let output = format!("{id}.output");
+			assert!(
+				pane
+					.el(&output)
+					.is_none_or(|el| !pane.app.ui.node(el).layout().has_box)
+			);
+			pane.click(work_line(&pane, step));
+			pane.sync();
+			assert!(pane.app.ui.node(pane.el(&output).unwrap()).layout().has_box);
+		}
+	}
+}
+
+#[test]
 fn folded_work_blocks_mount_as_stubs_or_not_at_all_and_do_not_delay_the_bottom_answer() {
 	let mut pane = Pane::new();
 	pane.work = true;
