@@ -104,6 +104,7 @@ versions (`src/changelog.rs`).
 
 - After an update, Tern could hold on to a second copy of terminal history until the programs it started ended
 - Update checks and tool downloads ignored the web proxies and bypass list in System Settings when Tern was opened from Finder or the Dock
+- With several windows open, the Window menu repeated Fill, Center, Move & Resize and Remove Window from Set each time you switched windows
 
 #### Windows
 
