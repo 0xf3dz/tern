@@ -60,6 +60,7 @@ versions (`src/changelog.rs`).
 - Showing or hiding the Files sidebar in one window did the same in every other window; each window now keeps its own, also after a relaunch
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open
 - Opening a malformed PDF whose bookmarks or links point back at themselves crashed Tern
+- Binary property lists that are too large or deeply nested now show basic file information instead of stalling the preview
 - Edit Cell crashed Tern on deeply nested XML instead of reporting an error
 - Opening Word documents with oversized tables or too much content could run Tern out of memory instead of showing an error
 - Opening an email with thousands of forwarded messages nested inside each other crashed Tern
