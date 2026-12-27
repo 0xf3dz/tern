@@ -57,6 +57,7 @@ versions (`src/changelog.rs`).
 
 - Deleting or discarding files in a git block could remove files outside the repository through a folder that had become a symlink
 - Git branch names and revisions that start with a dash could be read as command options, and Git Undo accepted malformed branch records
+- Opening `.gitattributes` or `.gitignore` files with complex macros or wildcard patterns could freeze the editor or exhaust memory
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open
 - Opening a malformed PDF whose bookmarks or links point back at themselves crashed Tern
 - Edit Cell crashed Tern on deeply nested XML instead of reporting an error
