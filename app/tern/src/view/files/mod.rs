@@ -458,10 +458,6 @@ pub struct TreeView {
 	width:        Option<(u16, bool)>,
 	/// Shown (the stage's margin changes at once: [`sync_width`]).
 	open:         bool,
-	/// The pane's on state when this window keeps its own apart from the
-	/// setting: the quick terminal's, hidden as it opens whatever the other
-	/// windows show ([`super::quick::mount`]).
-	pub own:      Option<bool>,
 	/// The pane's views in the title bar over it.
 	pub band:     band::Band,
 	/// The slide in or out under way.
@@ -577,14 +573,10 @@ pub fn has_focus(app: &Tern) -> bool {
 			.is_some_and(|f| f == app.tree.root || app.ui.ancestors(f).any(|a| a == app.tree.root))
 }
 
-/// Whether the pane is on (what the toggles show: the window's own state
-/// when it keeps one, [`TreeView::own`], else the setting); it shows unless
-/// [`unreadable`].
+/// Whether the pane is on in this window (what the toggles show); it shows
+/// unless [`unreadable`].
 pub const fn is_open(app: &Tern) -> bool {
-	match app.tree.own {
-		Some(open) => open,
-		None => app.session.settings.file_tree.open,
-	}
+	app.session.files_open()
 }
 
 /// Whether the Files tab follows a folder it can't show
@@ -810,13 +802,11 @@ pub fn toggle(app: &mut Tern) {
 	app.render();
 }
 
-/// Shows or hides the pane, keeping the setting (a window with a state of its
-/// own keeps that instead: [`TreeView::own`]).
+/// Shows or hides this window's pane; the next new window starts the same
+/// (the quick terminal's choice stays its own).
 pub fn set_open(app: &mut Tern, open: bool) {
-	if let Some(own) = &mut app.tree.own {
-		*own = open;
-		app.render();
-	} else if app.session.settings.file_tree.open != open {
+	app.session.set_files_open(open);
+	if !app.is_quick() && app.session.settings.file_tree.open != open {
 		app.session.settings.file_tree.open = open;
 		app.session.save_settings();
 	}
@@ -1955,6 +1945,27 @@ pub fn prefetch(app: &mut Tern, node: NodeIx) {
 mod tests {
 	use super::*;
 	use crate::{session::Session, settings::Settings};
+
+	#[test]
+	fn each_window_shows_or_hides_its_own_pane() {
+		let window =
+			|settings: Settings| Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		// Headless sessions don't publish their saves: do it for them.
+		let toggled = |app: &mut Tern, other: &mut Tern| {
+			toggle(app);
+			crate::settings::publish(&app.session.settings);
+			assert!(other.session.follow_saved().is_some(), "the other window takes the save on");
+		};
+		let (mut a, mut b) = (window(Settings::default()), window(Settings::default()));
+
+		toggled(&mut a, &mut b);
+		assert_eq!((is_open(&a), is_open(&b)), (true, false));
+		assert!(is_open(&window(a.session.settings.clone())), "a new window starts the same");
+
+		toggled(&mut b, &mut a);
+		toggled(&mut a, &mut b);
+		assert_eq!((is_open(&a), is_open(&b)), (false, true));
+	}
 
 	#[test]
 	fn first_open_slides_but_restoring_an_open_pane_does_not() {
