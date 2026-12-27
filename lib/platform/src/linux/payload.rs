@@ -182,26 +182,21 @@ pub trait Fetch: Send + Sync {
 	fn fetch(&self, mime: &str) -> Option<Vec<u8>>;
 }
 
-/// Another client's selection read once per media type: the owner is asked
-/// for a type the first time and its answer, bytes or failure, serves every
-/// later read. A paste reads the same text or picture through several
-/// routes ([`Clipboard::data`], [`Clipboard::data_undecoded`],
-/// [`Clipboard::flavors`]); an owner that encodes on request (a screenshot
-/// tool) or answers slowly (a clipboard manager) would otherwise be asked
-/// again each time, and a hung one waited on again for its full timeout.
+/// Another client's selection, reusing successful transfers. A paste can
+/// read the same text or picture through [`Clipboard::data`],
+/// [`Clipboard::data_undecoded`] and [`Clipboard::flavors`]. An owner that
+/// encodes on request need only do so once. A failed transfer can still
+/// succeed when a paste falls back from the raw flavor to the decoded
+/// image.
 pub struct Memo<F> {
 	inner: F,
 	/// The answer per media type; held while the owner is asked, so
 	/// concurrent readers share one request.
-	read:  parking_lot::Mutex<Vec<Answer>>,
+	read:  parking_lot::Mutex<Vec<(String, Vec<u8>)>>,
 }
 
-/// A media type and what its owner answered: the bytes, `None` when it
-/// could not be read.
-type Answer = (String, Option<Arc<[u8]>>);
-
 impl<F: Fetch> Memo<F> {
-	/// `inner`'s selection, read once per media type.
+	/// `inner`'s selection, reusing successful transfers.
 	pub fn new(inner: F) -> Self {
 		Self { inner, read: parking_lot::Mutex::default() }
 	}
@@ -215,11 +210,11 @@ impl<F: Fetch> Fetch for Memo<F> {
 	fn fetch(&self, mime: &str) -> Option<Vec<u8>> {
 		let mut read = self.read.lock();
 		if let Some((_, answer)) = read.iter().find(|(kind, _)| kind == mime) {
-			return answer.as_deref().map(<[u8]>::to_vec);
+			return Some(answer.clone());
 		}
-		let bytes = self.inner.fetch(mime);
-		read.push((mime.to_owned(), bytes.as_deref().map(Arc::from)));
-		bytes
+		let bytes = self.inner.fetch(mime)?;
+		read.push((mime.to_owned(), bytes.clone()));
+		Some(bytes)
 	}
 }
 
@@ -480,22 +475,28 @@ mod tests {
 	}
 
 	#[test]
-	fn a_memoized_selection_remembers_a_type_that_could_not_be_read() {
-		struct Hung(parking_lot::Mutex<u32>);
-		impl Fetch for Hung {
+	fn a_failed_raw_transfer_can_still_paste_the_decoded_image() {
+		use stencil_color::Rgba8;
+
+		const PIXEL: Rgba8 = Rgba8([19, 17, 13, 255]);
+		struct Busy(parking_lot::Mutex<bool>);
+		impl Fetch for Busy {
 			fn offered(&self) -> Vec<String> {
-				vec![String::from("UTF8_STRING")]
+				vec![String::from(PNG)]
 			}
 
 			fn fetch(&self, _: &str) -> Option<Vec<u8>> {
-				*self.0.lock() += 1;
-				None
+				if std::mem::take(&mut *self.0.lock()) {
+					return None;
+				}
+				let mut png = Vec::new();
+				stencil_image::encode_png(1, 1, &[PIXEL], &mut png).unwrap();
+				Some(png)
 			}
 		}
-		let memo = Memo::new(Hung(parking_lot::Mutex::default()));
-		assert!(memo.fetch("UTF8_STRING").is_none());
-		assert!(memo.fetch("UTF8_STRING").is_none());
-		assert_eq!(*memo.inner.0.lock(), 1);
+		let selection = Selection::Remote(Arc::new(Memo::new(Busy(parking_lot::Mutex::new(true)))));
+		assert!(selection.flavors(&[PNG]).is_empty());
+		assert_eq!(&*selection.data().image.unwrap().pixels, &[PIXEL]);
 	}
 
 	#[test]
