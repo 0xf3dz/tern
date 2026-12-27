@@ -10,7 +10,7 @@ import sys
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, TypeGuard
 
 from .keys import Key
 from .reconcile import REGIONS, AnyView, Region, as_view
@@ -179,9 +179,14 @@ def _indent(lines: list[str], by: str = "  ") -> list[str]:
     return [by + line if line else line for line in lines]
 
 
+def _finite(value: object) -> TypeGuard[float]:
+    """Whether `value` is a number that a float can hold."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) <= sys.float_info.max
+
+
 def _bar(value: Json) -> str:
     width = 10
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if _finite(value):
         v = min(max(float(value), 0.0), 1.0)
         filled = int(v * width + 0.5)
         return f"[{'#' * filled}{'-' * (width - filled)}] {int(v * 100 + 0.5)}%"
@@ -405,7 +410,7 @@ def _render(node: Mapping[str, Json], cols: int) -> list[str]:
             return [_text(p.get("label"))]
         case "elapsed":
             ms = p.get("stopped", p.get("age", 0))
-            return [_elapsed(ms if isinstance(ms, (int, float)) else 0)]
+            return [_elapsed(ms if _finite(ms) else 0)]
         case "rate":
             unit = p.get("unit")
             return [f"{p.get('value', 0)}{' ' + unit if isinstance(unit, str) else ''}"]
@@ -530,9 +535,9 @@ def _chart(p: Mapping[str, Json]) -> list[str]:
         out = []
         for point in _items(p, "points"):
             x, y = point.get("x"), point.get("y")
-            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (x, y)):
+            if not (_finite(x) and _finite(y)):
                 continue
-            if log and x <= 0:  # type: ignore[operator]
+            if log and x <= 0:
                 continue
             shown = (_text(point.get("label")), _chart_value(x, x_unit), _chart_value(y, y_unit))
             out.append(" ".join(s for s in shown if s))
@@ -558,7 +563,7 @@ def _values(points: list[Json], log: bool) -> list[float]:
     out: list[float] = []
     for v in points:
         value = v.get("value") if isinstance(v, Mapping) else v
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and (not log or value > 0):
+        if _finite(value) and (not log or value > 0):
             out.append(math.log10(value) if log else value)
     return out
 
@@ -778,7 +783,7 @@ def _cell(cell: Json) -> str:
     if isinstance(cell.get("button"), Mapping):
         return f"[{_text(cell['button'].get('text'))}]"
     if isinstance(cell.get("spark"), Mapping):
-        values = [v for v in cell["spark"].get("values") or [] if isinstance(v, (int, float))]
+        values = [v for v in cell["spark"].get("values") or [] if _finite(v)]
         return _spark(values)
     text = _text(cell.get("text"))
     return f"● {text}" if cell.get("dot") is not None else text

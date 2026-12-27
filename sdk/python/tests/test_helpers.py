@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from conftest import Term
 
@@ -138,6 +140,18 @@ def test_ask_is_dismissed_by_escape_and_ctrl_c_or_d(connected: Session, term: Te
     term.send(key)
     assert tern_sdk.ask(form(), session=connected) is None
     assert term.messages()[-1].body == {"id": "s1", "keep": True}
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_plain_skips_numbers_that_are_not_finite(value: float) -> None:
+    def text(kind: str, props: dict[str, Any]) -> str:
+        return tern_sdk.plain({"main": {"id": "n", "k": kind, "p": props}})
+
+    assert text("progress", {"value": value}) == "[----------]"
+    assert text("chart", {"kind": "line", "series": [{"values": [0, value, 1]}]}) == "▁█"
+    assert text("elapsed", {"stopped": value}) == "0.0s"
+    spark = {"spark": {"values": [0, value, 1]}}
+    assert text("table", {"cols": [{"id": "a"}], "rows": [{"id": "r", "cells": {"a": spark}}]}) == "▁█"
 
 
 @pytest.mark.parametrize(
