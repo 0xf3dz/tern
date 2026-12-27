@@ -91,6 +91,7 @@ versions (`src/changelog.rs`).
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
 - The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
+- Very long timelines in the Work Tape could crowd the ruler or freeze Tern
 
 #### Plugins
 
