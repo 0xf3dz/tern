@@ -1432,12 +1432,13 @@ impl Session {
 		}
 	}
 
-	/// The tab's own name or the session name it inherits, before pane titles.
+	/// The session name the tab shares, else its own, before pane titles.
 	pub(crate) fn tab_name<'a>(&'a self, tab: &'a Tab) -> Option<&'a str> {
-		tab.name.as_deref().or_else(|| {
-			let space = self.space_of(tab.space)?;
-			(space.shared_tab == Some(tab.id)).then_some(space.name.as_str())
-		})
+		self
+			.space_of(tab.space)
+			.filter(|space| space.shared_tab == Some(tab.id))
+			.map(|space| space.name.as_str())
+			.or(tab.name.as_deref())
 	}
 
 	/// What to call tab `tab`: its name, else its [focused
@@ -3474,13 +3475,13 @@ impl Session {
 		}
 	}
 
-	/// The tab that can rename its session: it still inherits the name
-	/// and has no sibling tabs with their own titles.
+	/// The tab that can rename its session: it still shares the name and has
+	/// no sibling tabs with their own titles.
 	pub(crate) fn shared_name_tab(&self, id: u64) -> Option<u64> {
 		let linked = self.space_of(id)?.shared_tab?;
 		let mut tabs = self.tabs.iter().filter(|t| t.space == id);
 		let first = tabs.next()?;
-		(first.id == linked && first.name.is_none() && tabs.next().is_none()).then_some(linked)
+		(first.id == linked && tabs.next().is_none()).then_some(linked)
 	}
 
 	fn unlink_tab_name(&mut self, space: u64, tab: u64) {
@@ -3676,24 +3677,18 @@ impl Session {
 		}
 	}
 
-	/// Names tab `id`, or its session if this is its only tab and still
-	/// inherits the name. A blank name goes back to the pane's label.
+	/// Names tab `id`, and its session too if this is its only tab and still
+	/// shares the name. A blank name goes back to the pane's label.
 	pub fn name_tab(&mut self, id: u64, name: Option<&str>) {
 		let Some(at) = self.tab_index(id) else { return };
 		let tab = &self.tabs[at];
 		let name = name.map(str::trim).filter(|n| !n.is_empty());
-		let renamed = self
-			.spaces
-			.iter_mut()
-			.find(|s| s.id == tab.space)
-			.is_some_and(|space| {
-				tab::rename_shared_tab(&mut space.name, &mut space.shared_tab, id, name, || {
-					tab.name.is_none() && !self.tabs.iter().any(|t| t.space == tab.space && t.id != id)
-				})
+		if let Some(space) = self.spaces.iter_mut().find(|s| s.id == tab.space) {
+			tab::rename_shared_tab(&mut space.name, &mut space.shared_tab, id, name, || {
+				!self.tabs.iter().any(|t| t.space == tab.space && t.id != id)
 			});
-		if !renamed {
-			self.tabs[at].name = name.map(str::to_owned);
 		}
+		self.tabs[at].name = name.map(str::to_owned);
 		self.touch();
 	}
 

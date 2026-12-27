@@ -11,7 +11,8 @@ pub struct Space {
 	pub id:                u64,
 	/// What the user calls it ("drifting cedar").
 	pub name:              String,
-	/// The tab created with this session, while it inherits the session name.
+	/// The tab created with this session, while the two go by one name: this
+	/// session's, whatever the tab has stored.
 	pub(crate) shared_tab: Option<u64>,
 	/// Its own random key (128 bits, hex), made when it is created and kept
 	/// in the published structure: what names its browser blocks' website
@@ -40,36 +41,32 @@ pub(crate) fn override_space_name<'a>(
 	next: &str,
 	tab_name: impl FnOnce(u64) -> Option<&'a mut Option<String>>,
 ) {
-	let inherited = shared_tab
-		.take()
-		.and_then(tab_name)
-		.filter(|title| title.is_none());
-	if let Some(title) = inherited {
+	if let Some(title) = shared_tab.take().and_then(tab_name) {
 		*title = Some(std::mem::replace(name, next.to_owned()));
 	} else {
 		next.clone_into(name);
 	}
 }
 
-/// Renames the shared project if the tab still inherits it and is alone.
+/// Renames the session along with its linked tab `tab` when that is its only
+/// one; otherwise (or with the name cleared) the two part. The caller gives
+/// the tab the name either way: a tab keeps it when it leaves the session.
 pub(crate) fn rename_shared_tab(
 	name: &mut String,
 	shared_tab: &mut Option<u64>,
 	tab: u64,
 	next: Option<&str>,
-	is_shared: impl FnOnce() -> bool,
-) -> bool {
+	is_alone: impl FnOnce() -> bool,
+) {
 	if *shared_tab != Some(tab) {
-		return false;
+		return;
 	}
 	if let Some(next) = next
-		&& is_shared()
+		&& is_alone()
 	{
 		next.clone_into(name);
-		true
 	} else {
 		*shared_tab = None;
-		false
 	}
 }
 

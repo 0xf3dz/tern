@@ -825,39 +825,41 @@ impl Script {
 		let _span = tracing::debug_span!("script_tree", count = self.panes.len()).entered();
 		let s = &self.structure;
 		let shown = s.shown_tab_of(s.space);
-		let sessions =
-			s.spaces
-				.iter()
-				.map(|space| SessionView {
-					id:     space.id,
-					name:   space.name.clone(),
-					shown:  space.id == s.space,
-					tabs:   s
-						.space_tabs(space.id)
-						.into_iter()
-						.enumerate()
-						.map(|(n, at)| {
-							let tab = &s.tabs[at];
-							TabView {
-								id:     tab.id,
-								number: n + 1,
-								name:   tab.name.clone().or_else(|| {
-									(space.shared_tab == Some(tab.id)).then(|| space.name.clone())
-								}),
-								shown:  Some(at) == shown,
-								zoomed: tab.zoomed,
-								blocks: tab
-									.blocks()
-									.into_iter()
-									.map(|id| self.block(id, Some(tab.focus)))
-									.collect(),
-								splits: tab.root.clone(),
-							}
-						})
-						.collect(),
-					parked: space.park.cards().map(|id| self.block(id, None)).collect(),
-				})
-				.collect();
+		let sessions = s
+			.spaces
+			.iter()
+			.map(|space| SessionView {
+				id:     space.id,
+				name:   space.name.clone(),
+				shown:  space.id == s.space,
+				tabs:   s
+					.space_tabs(space.id)
+					.into_iter()
+					.enumerate()
+					.map(|(n, at)| {
+						let tab = &s.tabs[at];
+						TabView {
+							id:     tab.id,
+							number: n + 1,
+							name:   if space.shared_tab == Some(tab.id) {
+								Some(space.name.clone())
+							} else {
+								tab.name.clone()
+							},
+							shown:  Some(at) == shown,
+							zoomed: tab.zoomed,
+							blocks: tab
+								.blocks()
+								.into_iter()
+								.map(|id| self.block(id, Some(tab.focus)))
+								.collect(),
+							splits: tab.root.clone(),
+						}
+					})
+					.collect(),
+				parked: space.park.cards().map(|id| self.block(id, None)).collect(),
+			})
+			.collect();
 		let detached = self
 			.panes
 			.iter()
@@ -2803,22 +2805,15 @@ impl Structure {
 	/// Names a tab without changing an independent or multi-tab session's title.
 	fn name_tab(&mut self, at: usize, name: Option<&str>) {
 		let tab = &self.tabs[at];
-		let renamed = self
-			.spaces
-			.iter_mut()
-			.find(|s| s.id == tab.space)
-			.is_some_and(|space| {
-				rename_shared_tab(&mut space.name, &mut space.shared_tab, tab.id, name, || {
-					tab.name.is_none()
-						&& !self
-							.tabs
-							.iter()
-							.any(|t| t.space == tab.space && t.id != tab.id)
-				})
+		if let Some(space) = self.spaces.iter_mut().find(|s| s.id == tab.space) {
+			rename_shared_tab(&mut space.name, &mut space.shared_tab, tab.id, name, || {
+				!self
+					.tabs
+					.iter()
+					.any(|t| t.space == tab.space && t.id != tab.id)
 			});
-		if !renamed {
-			self.tabs[at].name = name.map(str::to_owned);
 		}
+		self.tabs[at].name = name.map(str::to_owned);
 	}
 
 	/// Opens tab `tab` holding `pane` right after tab `at`, in its session
@@ -3068,7 +3063,7 @@ impl Structure {
 				id:         new_space,
 				name:       tab
 					.name
-					.take()
+					.clone()
 					.unwrap_or_else(|| String::from(DEFAULT_SPACE)),
 				shared_tab: Some(tab.id),
 				key:        crate::session::webdata::space_key(),
@@ -3593,6 +3588,24 @@ mod tests {
 		s.name_tab(0, Some("Build"));
 		assert_eq!(s.session_named("Projects"), Some(1));
 		assert_eq!(s.tabs[0].name.as_deref(), Some("Build"));
+	}
+
+	#[test]
+	fn a_renamed_shared_tab_keeps_its_name_in_each_window_it_moves_to() {
+		let mut s = structure();
+		s.drop_tab(1);
+		s.spaces[0].shared_tab = Some(10);
+		s.name_tab(0, Some("Lobster"));
+
+		// Into a window with no session, whose new one it names.
+		let (tab, panes) = s.take_tab(3).expect("takes");
+		let mut to = Structure::default();
+		to.land_tab(tab, panes, 70);
+		assert_eq!(to.session_named("Lobster"), Some(70));
+		let (tab, panes) = to.take_tab(3).expect("takes again");
+		s.land_tab(tab, panes, 71);
+		let landed = s.tabs.iter().find(|t| t.id == 10).expect("landed");
+		assert_eq!(landed.name.as_deref(), Some("Lobster"));
 	}
 
 	/// A block called `title`, going by `names`.
