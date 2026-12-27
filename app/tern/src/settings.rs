@@ -634,6 +634,21 @@ pub struct Settings {
 	/// [`Settings::font_family_italic`] are; empty draws the Font
 	/// families' bold italic (not the bold or italic font's).
 	pub font_family_bold_italic: String,
+	/// Whether bold text draws bold (Settings › Appearance › Bold font's
+	/// switch); off, it draws as regular text, in its own color still. Each
+	/// style is on its own: bold italic text has
+	/// [`Settings::font_style_bold_italic`].
+	pub font_style_bold:         bool = true,
+	/// Whether italic text draws italic (Settings › Appearance › Italic
+	/// font's switch); off, it draws as regular text.
+	pub font_style_italic:       bool = true,
+	/// Whether bold italic text draws bold italic (Settings › Appearance ›
+	/// Bold italic font's switch); off, it draws as regular text.
+	pub font_style_bold_italic:  bool = true,
+	/// Whether the grid slants italic text whose font has no italic
+	/// (Settings › Appearance › Synthetic italics); off, it stays upright.
+	/// Bold is never synthesized.
+	pub font_synthetic_style:    bool = true,
 	/// The grid's text weight (within [`WEIGHT_RANGE`]); bold draws
 	/// heavier ([`stencil_termview`] derives it).
 	pub font_weight:             u16 = DEFAULT_WEIGHT,
