@@ -1679,7 +1679,8 @@ fn parse_html_attrs(s: &str) -> HashMap<String, String> {
 	let bytes = s.as_bytes();
 	let mut i = 0;
 	while i < bytes.len() {
-		while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+		// A name ends at a `/`, so one left here would never be passed.
+		while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
 			i += 1;
 		}
 		if i >= bytes.len() {
@@ -2217,6 +2218,24 @@ mod tests {
 		);
 		let doc = parse_eml(messy.as_bytes()).expect("malformed body still parses safely");
 		assert!(doc.markdown.contains("Partial =ZZ text"));
+	}
+
+	#[test]
+	fn eml_skips_slashes_between_html_attributes() {
+		let render = |html: &str| {
+			let raw = format!("From: a@b\r\nContent-Type: text/html\r\n\r\n{html}");
+			parse_eml(raw.as_bytes())
+				.expect("html mail parses")
+				.markdown
+		};
+		let md = render("<a/href=x>link</a>");
+		assert!(md.contains("[link](x)"), "{md}");
+
+		let md = render("<a title=\"t\"/ / href=\"https://example.com/a/b\" //>link</a>");
+		assert!(md.contains("[link](https://example.com/a/b)"), "{md}");
+
+		let md = render("<img/src=\"https://example.com/a.png\"/alt=\"Pic\">");
+		assert!(md.contains("![Pic](https://example.com/a.png)"), "{md}");
 	}
 
 	#[test]

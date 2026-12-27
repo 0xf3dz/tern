@@ -59,6 +59,7 @@ versions (`src/changelog.rs`).
 - Pasting a long query into Manual search could freeze Tern; searches over 16 distinct words or 4096 bytes now return no results
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
 - A malformed TIFF image could crash Tern by running it out of memory
+- Emails with a stray slash inside a link or image tag never finished opening
 
 #### Browser blocks
 
