@@ -1415,6 +1415,32 @@ fn a_save_over_an_outside_change_reports_changed() {
 	assert_eq!(std::fs::read_to_string(&file.path).expect("read"), "mine\nx\n");
 }
 
+/// A second save can report a newer outside edit before the first question
+/// is answered. Overwrite in the first must not authorize the newer edit.
+#[test]
+fn an_overwrite_answer_only_covers_the_disk_change_it_reported() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	let file = file_in(dir.path(), "note.md", "original\n");
+	let shown = open(&mut app, Open::new(file.clone(), Where::Beside)).expect("a file block");
+	let h = open_document(&mut app, shown, &file, false);
+	until(&mut app, "the load", |app| loaded(app, h));
+	replace_document(&mut app, h, "mine\n");
+	until(&mut app, "the edit", |app| loses_text(app, shown));
+
+	for outside in ["theirs\n", "a later edit\n"] {
+		std::fs::write(&file.path, outside).expect("outside write");
+		save_block(&mut app, shown).expect("a document");
+		until(&mut app, "the save's answer", |app| !saving(app));
+	}
+	let first = app.system.dialogs().next().expect("an overwrite question");
+	let overwrite = DialogResult::Message { button: 0, checked: false };
+	stencil_window::system::answer_dialog(&mut app, first, overwrite);
+	until(&mut app, "the overwrite's answer", |app| !saving(app));
+	assert_eq!(std::fs::read_to_string(&file.path).expect("read"), "a later edit\n");
+}
+
 /// Another window's save reaches a handle as a disk change.
 #[test]
 fn another_windows_save_moves_the_disk_sequence() {

@@ -4,9 +4,16 @@
 use super::*;
 use crate::view::ask::Question;
 
-/// Asks `message` about `ask`'s blocks, once while it is open; the answer
-/// goes to [`answer`].
+/// Asks `message` about `ask`'s blocks. Only repeated closes can replace
+/// one another: an overwrite authorizes one particular version on disk.
 pub(super) fn ask_message(app: &mut Tern, message: impl Into<Question>, ask: Ask) {
+	if !matches!(ask, Ask::Close(_) | Ask::CloseAll { .. }) {
+		app.files.asking.extend_from_slice(ask.blocks());
+		crate::view::ask::message_box_then(app, message, move |app, result| {
+			answer(app, ask, &result);
+		});
+		return;
+	}
 	let blocks = ask.blocks().to_vec();
 	let opened =
 		crate::view::ask::message_box_once(app, &blocks, message, move |app: &mut Tern, result| {
