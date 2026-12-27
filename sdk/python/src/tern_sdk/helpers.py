@@ -106,7 +106,15 @@ def ask(
 # ---------------------------------------------------------------------------
 # Plain text
 
-_ANSI: Final = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]*[0-~])")
+# Escape sequences with their C1 forms, then any control character but `\t` and
+# `\n`. A string ends unread at the next introducer, so none is scanned twice.
+_ESCAPES: Final = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x90\x98\x9c-\x9f]*(?:\x07|\x1b\\|\x9c)"
+    r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x1b\x90\x98\x9c-\x9f]*(?:\x1b\\|\x9c)"
+    r"|\x1b[ -/]*[0-~]"
+)
+_CONTROLS: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _BLOCK_TAGS: Final = frozenset(
     "div p section header footer nav aside main article figure blockquote ul ol li dl dt dd "
     "h1 h2 h3 h4 pre hr table thead tbody tr form".split()
@@ -123,7 +131,12 @@ def plain(view: AnyView, cols: int = 80) -> str:
             region = regions.get(name)
             if region is not None:
                 lines += _render(_wire(region), max(cols, 8))
-    return "\n".join(line.rstrip() for line in lines)
+    return "\n".join(_strip(line).rstrip() for line in lines)
+
+
+def _strip(text: str) -> str:
+    """`text` without escape sequences and stray control characters."""
+    return _CONTROLS.sub("", _ESCAPES.sub("", text))
 
 
 def _wire(region: Region) -> Mapping[str, Json]:
@@ -270,10 +283,10 @@ def _render(node: Mapping[str, Json], cols: int) -> list[str]:
                 return ["•" * len(text)]
             return text.split("\n")
         case "ansi":
-            return _ANSI.sub("", _text(p.get("text"))).split("\n")
+            return _strip(_text(p.get("text"))).split("\n")
         case "rows":
             lines = p.get("lines")
-            return [_ANSI.sub("", s) for s in lines if isinstance(s, str)] if isinstance(lines, list) else []
+            return [_strip(s) for s in lines if isinstance(s, str)] if isinstance(lines, list) else []
         case "diff":
             hunks = p.get("hunks")
             if isinstance(hunks, list):

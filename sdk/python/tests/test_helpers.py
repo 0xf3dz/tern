@@ -138,3 +138,19 @@ def test_ask_is_dismissed_by_escape_and_ctrl_c_or_d(connected: Session, term: Te
     term.send(key)
     assert tern_sdk.ask(form(), session=connected) is None
     assert term.messages()[-1].body == {"id": "s1", "keep": True}
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("\x1b]52;c;aGk=\x07hello\x9b31mred\r", "hellored"),
+        ("\x1b\x1b[0m]52;c;aGk=\x07", "]52;c;aGk="),
+        ("a\x9d52;c;aGk=\x9cb\x90q\x1b\\c", "abc"),
+        ("a\x1b]52;unended\n\tb", "a52;unended\n\tb"),
+        ("tab\there é 日本", "tab\there é 日本"),
+    ],
+)
+def test_plain_has_no_escapes_in_any_kind(text: str, want: str) -> None:
+    for node in (ui.text(text), ui.md(text), ui.code(text), ui.ansi(text), ui.button(text)):
+        got = tern_sdk.plain(ui.col(node))
+        assert got.strip("[]") == want.strip("[]")
