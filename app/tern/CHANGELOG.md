@@ -50,6 +50,9 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Deleting a file from a git block's changes could remove one outside the repository when its folder had become a symlink
+### Fixed
+
+- Some damaged RAR files could not be listed, or failed to open without saying what was wrong
 
 ## 1.0.5
 
