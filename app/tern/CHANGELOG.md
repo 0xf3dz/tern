@@ -24,7 +24,7 @@ versions (`src/changelog.rs`).
 
 #### macOS
 
-- Tern update checks and tool downloads now use the system HTTP and HTTPS proxies and bypass list unless proxy environment variables are set.
+- Update checks and tool downloads ignored the web proxies and bypass list in System Settings when Tern was opened from Finder or the Dock
 
 ## 1.0.5
 

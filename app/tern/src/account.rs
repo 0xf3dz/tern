@@ -367,10 +367,9 @@ pub fn claims(id_token: &str) -> Result<Account, String> {
 
 /// The HTTP agent for Stencil: rustls with the platform's trust store,
 /// connecting within 10 s, non-2xx statuses as responses, redirects not
-/// followed, over TCP connections that read an
-/// answer the server reset after rather than fail ([`tcp`]). `total`
-/// bounds each request, headers and body (`None`: only the body, within an
-/// hour: a download).
+/// followed, over TCP connections that read an answer the server reset
+/// after rather than fail ([`tcp`]). `total` bounds each request, headers
+/// and body (`None`: only the body, within an hour: a download).
 pub(crate) fn http_agent(total: Option<Duration>) -> ureq::Agent {
 	http_agent_with(total, None)
 }
