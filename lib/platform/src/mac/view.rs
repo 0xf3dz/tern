@@ -107,10 +107,6 @@ pub enum Deferred {
 	Maximize,
 	/// `toggleFullScreen:`.
 	ToggleFullScreen,
-	/// Terminate the application.
-	Quit,
-	/// Decline the quit the system asked for (`window::cancel_quit`).
-	CancelQuit,
 	/// Close the window (`close`, which skips `windowShouldClose:`).
 	Close,
 	/// Show the requested context menus (`popup_next`).
@@ -2624,8 +2620,6 @@ impl StencilView {
 					window.toggleFullScreen(None);
 				}
 			},
-			Deferred::Quit => window::terminate(self.mtm()),
-			Deferred::CancelQuit => window::cancel_quit(self.mtm()),
 			Deferred::Close => {
 				if let Some(window) = self.window() {
 					window.close();

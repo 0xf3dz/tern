@@ -12,7 +12,8 @@
 //! looked at again whenever it changes: an edit made meanwhile, in it or
 //! under another window's question, has its turn come again. A cancelled
 //! question anywhere, or closing the window that asks, drops the quit, and
-//! every window stays as it is.
+//! every window stays as it is. Quitting again meanwhile, in any window,
+//! goes on with the quit already asking.
 //!
 //! Closing the last window while the quick terminal is open quits the same
 //! way ([`instead_of_closing`]), so the window (and the hotkeys it
@@ -86,17 +87,26 @@ pub fn requested(app: &mut Tern) {
 	crate::view::commands::Command::Quit.run(app);
 }
 
-/// Quit Tern in window `app`, its answers to an earlier quit forgotten.
+/// Quit Tern in window `app`, its answers to an earlier quit forgotten. One
+/// already asking goes on instead, its question coming forward: starting
+/// over would skip what its asker has yet to be asked.
 pub fn ask(app: &mut Tern) {
 	if let Some(id) = slot_of(app) {
-		let quitting = REGISTRY.with_borrow_mut(|r| {
-			if r.quitting.is_none() {
+		// Its questions closed since it last synced: that quit is over.
+		let over = !waits(app);
+		let goes_on = REGISTRY.with_borrow_mut(|r| {
+			let asking = r.review.as_ref().is_some_and(|review| {
+				review.turn != id || !over || matches!(review.stage, Stage::Due | Stage::Done)
+			});
+			// Under way: every window agreed already.
+			let goes_on = r.quitting.is_some() || asking;
+			if !goes_on {
 				r.review = Some(Review::new(id));
 			}
-			r.quitting.is_some()
+			goes_on
 		});
-		// Every window agreed already.
-		if quitting {
+		if goes_on {
+			forward();
 			return;
 		}
 	}
@@ -104,10 +114,50 @@ pub fn ask(app: &mut Tern) {
 	start(app);
 }
 
+/// Has the window whose turn it is come forward with its question.
+fn forward() {
+	let wake = REGISTRY.with_borrow_mut(|r| {
+		let review = r.review.as_mut()?;
+		if review.stage == Stage::Shown {
+			review.stage = Stage::Asking;
+		}
+		let turn = review.turn;
+		r.wake_of(turn)
+	});
+	if let Some(wake) = wake {
+		wake.wake();
+	}
+}
+
+/// Whether window `app`'s quit waits for an answer, or for work an answer
+/// started.
+fn waits(app: &Tern) -> bool {
+	ask::any_open(app) || sqlite::quit_waits(app) || notebook::quit_waits(app)
+}
+
+/// Whether window `app` may go on with a quit, and if so whether it is the
+/// one that was asked. None of its business (`None`) once the quit was
+/// dropped, or while another window has its turn: an answer to a question
+/// left open by an earlier quit counts for nothing.
+fn asker(app: &Tern) -> Option<bool> {
+	// A window that can't be woken is on its own.
+	let Some(id) = slot_of(app) else {
+		return Some(true);
+	};
+	REGISTRY.with_borrow(|r| {
+		r.review
+			.as_ref()
+			.filter(|review| review.turn == id)
+			.map(|review| review.asker == id)
+	})
+}
+
 /// The question about busy programs was answered with Quit in window `app`.
 pub fn confirmed(app: &mut Tern) {
-	app.windows.certain = true;
-	go_on(app);
+	if asker(app).is_some() {
+		app.windows.certain = true;
+		go_on(app);
+	}
 }
 
 /// Begins window `app`'s questions.
@@ -121,14 +171,8 @@ fn start(app: &mut Tern) {
 /// answered: asks the next one, or agrees. Everything is looked at as it is
 /// now, so what was edited since it was asked about asks again.
 pub fn go_on(app: &mut Tern) {
-	let asker = match slot_of(app) {
-		// A window that can't be woken is on its own.
-		None => true,
-		Some(id) => match REGISTRY.with_borrow(|r| r.review.as_ref().map(|review| review.asker)) {
-			Some(asker) => asker == id,
-			// Declined meanwhile.
-			None => return,
-		},
+	let Some(asker) = asker(app) else {
+		return;
 	};
 	if sqlite::guard_quit(app) || notebook::guard_quit(app) {
 		return;
@@ -151,8 +195,8 @@ fn agree(app: &mut Tern) {
 			return None;
 		};
 		review.agreed.insert(id, true);
-		// Another window's turn (this one answered a question left open): it
-		// goes on from there.
+		// Another window's turn (this one was to close): it goes on from
+		// there.
 		if review.turn != id {
 			return None;
 		}
@@ -209,14 +253,21 @@ pub fn turn(app: &mut Tern) -> Turn {
 			}
 		});
 	}
+	if mine && !app.quit {
+		// Work it waited for ended without a word here: its block closed, or
+		// its host went out of reach.
+		sqlite::poll_close(app);
+		notebook::poll_close(app);
+	}
 	if app.quit {
 		return Turn::Idle;
 	}
-	let open = ask::any_open(app) || sqlite::asks_quit(app) || notebook::asks_quit(app);
+	let open = waits(app);
+	let asks = ask::any_open(app) || sqlite::question_open(app);
 	REGISTRY.with_borrow_mut(|r| {
 		if let Some(review) = r.review.as_mut().filter(|review| Some(review.turn) == id) {
 			match review.stage {
-				Stage::Asking if open => {
+				Stage::Asking if open && asks => {
 					review.stage = Stage::Shown;
 					return Turn::Asks;
 				},
@@ -262,13 +313,14 @@ pub fn instead_of_closing(app: &mut Tern) -> bool {
 	let quits = REGISTRY.with_borrow_mut(|r| {
 		let quits = r.quick_slot().is_some() && r.quitting.is_none();
 		if quits {
-			r.review = Some(Review::new(id));
+			r.review.get_or_insert_with(|| Review::new(id));
 		}
 		quits
 	});
 	if quits {
 		app.windows.certain = true;
 		agree(app);
+		forward();
 	}
 	quits
 }
@@ -282,7 +334,7 @@ mod tests {
 		session::Session,
 		settings::{ConfirmClose, Settings},
 		view::{
-			notebook::tests::{add_cell, draft},
+			notebook::tests::{add_cell, collapse_cell, draft},
 			windows::{Quit, attach, quitting},
 		},
 	};
@@ -404,6 +456,56 @@ mod tests {
 		answer(&mut app, DONT_SAVE);
 		assert_eq!(sync(&mut app).1, Quit::No, "it was the notebook's question");
 		answer(&mut app, 0);
+		assert_eq!(sync(&mut app), (Turn::Idle, Quit::Last));
+	}
+
+	/// Quit in a second window while the first asks about its busy programs
+	/// goes on with that quit: its question stays the one to answer.
+	#[test]
+	fn quitting_again_elsewhere_keeps_the_question_open() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut busy = window(&dir, ConfirmClose::Always);
+		let mut idle = window(&dir, ConfirmClose::Never);
+		requested(&mut busy);
+		assert_eq!(sync(&mut busy), (Turn::Asks, Quit::No));
+		requested(&mut idle);
+		assert_eq!(sync(&mut idle), (Turn::Idle, Quit::No), "the first has not agreed");
+		assert_eq!(sync(&mut busy).1, Quit::No);
+		// Quit Tern's question: Cancel.
+		answer(&mut busy, 1);
+		assert_eq!(sync(&mut busy), (Turn::Declined, Quit::No));
+		assert_eq!(sync(&mut idle), (Turn::Idle, Quit::No), "the system heard once");
+	}
+
+	/// Save on two notebooks without a file asks where for one and drops the
+	/// quit: nothing goes on waiting for the other.
+	#[test]
+	fn save_as_of_one_notebook_strands_no_quit() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut app = window(&dir, ConfirmClose::Never);
+		draft(&mut app);
+		draft(&mut app);
+		requested(&mut app);
+		assert_eq!(sync(&mut app), (Turn::Asks, Quit::No));
+		// Save.
+		answer(&mut app, 0);
+		assert_eq!(sync(&mut app), (Turn::Declined, Quit::No));
+	}
+
+	/// Collapsing a cell after Don't Save changes what a save would keep: the
+	/// notebook is asked about again.
+	#[test]
+	fn collapsing_a_cell_after_dont_save_asks_again() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut app = window(&dir, ConfirmClose::Always);
+		let notebook = draft(&mut app);
+		requested(&mut app);
+		answer(&mut app, DONT_SAVE);
+		collapse_cell(&mut app, notebook);
+		// Quit Tern's question: Quit.
+		answer(&mut app, 0);
+		assert_eq!(sync(&mut app).1, Quit::No);
+		answer(&mut app, DONT_SAVE);
 		assert_eq!(sync(&mut app), (Turn::Idle, Quit::Last));
 	}
 

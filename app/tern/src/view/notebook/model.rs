@@ -221,7 +221,8 @@ pub struct Model {
 	redo:          Vec<Op>,
 	/// Cells were added, removed, rewritten or ran since the last save.
 	pub changed:   bool,
-	/// Cell operations done, undone and redone.
+	/// Cell operations done, undone and redone, and cells collapsed or
+	/// expanded.
 	ops:           u64,
 	/// Wakes the window when a document's highlighting lands.
 	waker:         stencil_thread::Wake,
@@ -597,6 +598,13 @@ impl Model {
 			.cells
 			.iter()
 			.fold(list, |acc, cell| mix(mix(acc, u64::from(cell.key)), cell.doc.borrow().version))
+	}
+
+	/// Its user changed something saved with it other than through an [`Op`]
+	/// or a cell's text: what a cell collapses.
+	pub const fn touched(&mut self) {
+		self.changed = true;
+		self.ops += 1;
 	}
 
 	/// Everything is as saved.

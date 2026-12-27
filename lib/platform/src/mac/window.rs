@@ -96,19 +96,38 @@ const fn reply(ending: Ending, taken: bool, holds: bool) -> (Ending, NSApplicati
 	}
 }
 
+/// Whether quit reason `code` ends the session: `kAELogOut`,
+/// `kAEReallyLogOut`, `kAEShowRestartDialog`, `kAERestart`,
+/// `kAEShowShutdownDialog` and `kAEShutDown`, not `kAEQuitAll`.
+const fn ends_session(code: u32) -> bool {
+	matches!(&code.to_be_bytes(), b"logo" | b"rlgo" | b"rrst" | b"rest" | b"rsdn" | b"shut")
+}
+
 /// Whether a logout, restart or shutdown asks the app to quit: its quit
-/// Apple event says why, the Dock's and a script's do not.
+/// Apple event says why, in an attribute or a parameter; the Dock's and a
+/// script's do not.
 fn session_ends() -> bool {
 	/// `kAEQuitReason`.
 	const REASON: u32 = u32::from_be_bytes(*b"why?");
 	NSAppleEventManager::sharedAppleEventManager()
 		.currentAppleEvent()
 		.is_some_and(|event| {
-			// SAFETY: the method takes an `AEKeyword`, a `u32`, and returns an
+			// SAFETY: both methods take an `AEKeyword`, a `u32`, and return an
 			// autoreleased descriptor or nil.
-			let reason: Option<Retained<NSAppleEventDescriptor>> =
-				unsafe { msg_send![&*event, attributeDescriptorForKeyword: REASON] };
-			reason.is_some()
+			let reasons: [Option<Retained<NSAppleEventDescriptor>>; 2] = unsafe {
+				[
+					msg_send![&*event, attributeDescriptorForKeyword: REASON],
+					msg_send![&*event, paramDescriptorForKeyword: REASON],
+				]
+			};
+			reasons.iter().flatten().any(|reason| {
+				// SAFETY: both methods take nothing and return an `OSType`, a
+				// `u32`: 0 for a descriptor of another type.
+				let codes: [u32; 2] = unsafe {
+					[msg_send![&**reason, enumCodeValue], msg_send![&**reason, typeCodeValue]]
+				};
+				codes.into_iter().any(ends_session)
+			})
 		})
 }
 
@@ -979,6 +998,18 @@ pub fn titlebar_double_click(window: &NSWindow) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A logout, restart or shutdown is held for the answer; quitting every
+	/// app, or a quit that gives no reason, is not.
+	#[test]
+	fn only_the_end_of_the_session_is_held() {
+		let ends = |code: &[u8; 4]| ends_session(u32::from_be_bytes(*code));
+		for code in [b"logo", b"rlgo", b"rrst", b"rest", b"rsdn", b"shut"] {
+			assert!(ends(code), "{code:?}");
+		}
+		assert!(!ends(b"quia"));
+		assert!(!ends_session(0));
+	}
 
 	/// AppKit ends the app only where no window took the question or the app
 	/// agreed; a taken question stops a plain quit for now and holds a logout.
