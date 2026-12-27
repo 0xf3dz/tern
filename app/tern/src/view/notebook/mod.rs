@@ -1982,14 +1982,17 @@ pub fn guard_quit(app: &mut Tern) -> bool {
 	io::ask_close(app, &blocks, io::Then::Quit)
 }
 
-/// Whether a question of the window's quit is open here, or a save its
-/// answer started is under way.
-pub fn asks_quit(app: &Tern) -> bool {
-	matches!(app.notebooks.after_saves, Some((_, io::Then::Quit)))
-		|| app
-			.stage
-			.registered_views::<crate::view::notebook::NotebookView>()
-			.any(|v| v.closing == Some(io::Then::Quit))
+/// Whether the window's quit waits for saves here that can end: not one to
+/// a host out of reach, which waits for it to come back.
+pub fn quit_waits(app: &Tern) -> bool {
+	matches!(&app.notebooks.after_saves, Some((blocks, io::Then::Quit)) if blocks
+		.iter()
+		.all(|&id| !io::saving(app, id) || app.session.reaches(hosts::host_of(id))))
+}
+
+/// Goes on with a close whose saves ended ([`io::poll_close`]).
+pub fn poll_close(app: &mut Tern) -> bool {
+	io::poll_close(app)
 }
 
 /// Whether [`guard_quit`] would ask, or wait for a save.
@@ -2592,6 +2595,14 @@ pub(super) mod tests {
 		}
 		add_cell(app, id);
 		id
+	}
+
+	/// Collapses the input of notebook `id`'s selected cell.
+	#[cfg(desktop)]
+	pub(in crate::view) fn collapse_cell(app: &mut super::Tern, id: u64) {
+		let view = app.stage.registered::<super::NotebookView>(id).unwrap();
+		let key = view.model.as_ref().unwrap().selection.active;
+		super::ops::toggle_input(app, id, key);
 	}
 
 	/// Edits notebook `id`: a new cell.

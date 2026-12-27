@@ -261,10 +261,11 @@ fn has_file(app: &Tern, id: u64) -> bool {
 }
 
 /// Save Project: to the block's project file, or asks where first;
-/// `close` closes the project once saved.
+/// `close` closes the project once saved. Every save that does not start or
+/// fails stops a close waiting for it ([`execute::project_unsaved`]).
 pub fn save(app: &mut Tern, id: u64, close: bool) {
 	if !has_file(app, id) {
-		return;
+		return execute::project_unsaved(app, id);
 	}
 	match app
 		.session
@@ -281,7 +282,7 @@ pub fn save(app: &mut Tern, id: u64, close: bool) {
 /// `.sqbpro`, beside it).
 pub fn ask_save_as(app: &mut Tern, id: u64, close: bool) {
 	if !has_file(app, id) {
-		return;
+		return execute::project_unsaved(app, id);
 	}
 	let block = app.session.pane(id).and_then(Pane::sqlite);
 	let current = block.and_then(|b| b.project_file.clone());
@@ -340,7 +341,7 @@ fn current(app: &Tern, id: u64) -> Option<Project> {
 pub fn save_to(app: &mut Tern, id: u64, path: &Path, close: bool) {
 	execute::flush(app, id);
 	let Some(project) = current(app, id) else {
-		return;
+		return execute::project_unsaved(app, id);
 	};
 	let expanded = project.structure.expanded.clone();
 	app.session
@@ -350,7 +351,14 @@ pub fn save_to(app: &mut Tern, id: u64, path: &Path, close: bool) {
 		.registered_mut::<crate::view::sqlite::SqliteView>(id)
 		.filter(|v| v.is_open())
 	else {
-		return;
+		// Its XML takes the connection: a project that never opened has none.
+		stencil_kit::toast_level(
+			&mut app.ui,
+			ToastLevel::Error,
+			&tr!("sqlite.project.couldn_t_save_the_project"),
+			&crate::session::display_path(path),
+		);
+		return execute::project_unsaved(app, id);
 	};
 	tools::run_shown(
 		view,

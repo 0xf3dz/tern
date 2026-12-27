@@ -358,6 +358,8 @@ impl Drop for Slot {
 					.is_some_and(|review| !review.goes_on_without(id))
 				{
 					r.review = None;
+				}
+				if r.waits && r.review.is_none() {
 					takeover.extend(r.open.first().map(|(_, wake)| wake.clone()));
 				}
 				// Panes on their way to it open in another window.

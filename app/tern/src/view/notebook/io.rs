@@ -1449,15 +1449,7 @@ pub fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 /// each with its [`Model::stamp`] as it asked.
 fn answer_close(app: &mut Tern, blocks: &[(u64, u64)], then: Then, button: usize) {
 	if button > 1 {
-		for &(id, _) in blocks {
-			if let Some(view) = app
-				.stage
-				.registered_mut::<crate::view::notebook::NotebookView>(id)
-			{
-				view.closing = None;
-			}
-		}
-		return;
+		return stay(app, blocks);
 	}
 	let mut saves = Vec::new();
 	for &(id, asked) in blocks {
@@ -1468,23 +1460,17 @@ fn answer_close(app: &mut Tern, blocks: &[(u64, u64)], then: Then, button: usize
 				.and_then(Pane::notebook)
 				.map(|b| b.untitled)
 			else {
-				return;
+				return stay(app, blocks);
 			};
 			if untitled {
 				// Where to save is a dialog of its own: the block stays open
 				// until it is answered and closing is asked for again.
 				ask_save_as(app, id, false);
-				if let Some(view) = app
-					.stage
-					.registered_mut::<crate::view::notebook::NotebookView>(id)
-				{
-					view.closing = None;
-				}
-				return;
+				return stay(app, blocks);
 			}
 			let again = Again { checkpoint: true, to: None, rename: None };
 			if !write(app, id, again, None) {
-				return;
+				return stay(app, blocks);
 			}
 			// The save has the notebook as it is now; an edit while it runs
 			// asks again, what a run puts out meanwhile does not.
@@ -1509,6 +1495,19 @@ fn answer_close(app: &mut Tern, blocks: &[(u64, u64)], then: Then, button: usize
 		// The saves settle the blocks; the close goes on once they have
 		// ([`poll_close`]); a failed one keeps the blocks open.
 		app.notebooks.after_saves = Some((saves, then));
+	}
+}
+
+/// The close that asked about `blocks` stops: none of them waits on it any
+/// more.
+fn stay(app: &mut Tern, blocks: &[(u64, u64)]) {
+	for &(id, _) in blocks {
+		if let Some(view) = app
+			.stage
+			.registered_mut::<crate::view::notebook::NotebookView>(id)
+		{
+			view.closing = None;
+		}
 	}
 }
 
