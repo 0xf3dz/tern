@@ -425,8 +425,14 @@ impl Run {
 		match self.decls.last() {
 			Some(last) => {
 				let at = last.span.end;
-				let semi = if last.semicolon { "" } else { ";" };
-				Some(Splice { range: at..at, text: format!("{semi}{sep}{text};") })
+				let end = if !last.enabled && !source[..at].ends_with("*/") {
+					" */"
+				} else if last.semicolon {
+					""
+				} else {
+					";"
+				};
+				Some(Splice { range: at..at, text: format!("{end}{sep}{text};") })
 			},
 			None if sep == " " => {
 				Some(Splice { range: self.start..self.end, text: format!(" {text}; ") })
@@ -569,6 +575,15 @@ mod tests {
 			assert_eq!(&src[d.span.clone()], comment);
 			assert_eq!(r.toggle(src, 1, true).unwrap().apply(src), expected);
 		}
+	}
+
+	#[test]
+	fn appending_after_an_unterminated_comment_keeps_the_new_declaration_enabled() {
+		let src = ".a { color: red; /* opacity:0";
+		let r = run(src, 0).unwrap();
+		let added = r.insert(src, 2, "width: 2px").unwrap().apply(src);
+		assert_eq!(added, ".a { color: red; /* opacity:0 */ width: 2px;");
+		assert_eq!(decls(&parsed(&added), 0), pairs(&[("color", "#ff0000"), ("width", "2px")]));
 	}
 
 	#[test]
