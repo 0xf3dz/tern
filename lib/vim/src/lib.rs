@@ -351,6 +351,7 @@ impl VimState {
 		self.count = None;
 		self.register = None;
 		self.prefix = None;
+		self.block_ranges = Vec::new();
 		self.pending_op = None;
 		self.cmdline.clear();
 		self.cmd_keys.clear();
@@ -364,10 +365,11 @@ impl VimState {
 		self.visual.map_changes(changes);
 		// Text inserted at the edge of a range stays outside it; a range whose
 		// text is gone goes with it.
+		let mut mapper = changes.mapper();
 		self.block_ranges.retain_mut(|r| {
 			let was_empty = r.start == r.end;
-			r.start = changes.map(r.start, Bias::After);
-			r.end = changes.map(r.end, Bias::Before).max(r.start);
+			r.start = mapper.map(r.start, Bias::After);
+			r.end = mapper.map(r.end, Bias::Before).max(r.start);
 			was_empty || r.start < r.end
 		});
 	}
@@ -1527,7 +1529,7 @@ impl VimState {
 				self.mode = VimMode::Normal;
 				if block {
 					let ranges = std::mem::take(&mut self.block_ranges);
-					let res = operator::apply_block(
+					let mut res = operator::apply_block(
 						rope,
 						Operator::SurroundAdd,
 						&ranges,
@@ -1537,7 +1539,12 @@ impl VimState {
 						&ctx.comments,
 						Some(ch),
 					);
-					self.finalize_immediate_edit();
+					if res.changes.is_some() {
+						self.finalize_immediate_edit();
+					} else {
+						self.cmd_keys.clear();
+						res.sels = Selections::caret(cur);
+					}
 					self.emit_op_result(res)
 				} else {
 					self.finish_operator_range(

@@ -577,3 +577,17 @@ fn a_pending_block_surround_follows_edits() {
 	assert_eq!(edit("hello\nworld", 5..11, "", false), "(h)ello()");
 	assert_eq!(edit("hello\nworld", 0..11, "ééé", false), "()ééé()");
 }
+
+#[test]
+fn a_deleted_block_surround_keeps_the_caret_and_last_edit() {
+	let mut h = Harness::new("xkeep\nalpha\nbeta\ntail");
+	h.keys("xj<C-v>jS");
+	let cs = ChangeSet::delete(h.rope.len(), 5..16);
+	h.rope.apply(&cs);
+	h.sels.map(&cs);
+	h.vim.on_changes(&cs);
+	h.keys(")");
+	assert_eq!(h.head(), 5);
+	h.keys(".");
+	assert_eq!(h.text(), "keep\nail");
+}
