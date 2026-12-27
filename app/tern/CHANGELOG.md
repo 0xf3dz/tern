@@ -75,6 +75,10 @@ versions (`src/changelog.rs`).
 
 - Video and animations could trigger accessibility updates on every frame even when only the pixels changed
 
+#### iOS & Android
+
+- Scrolling an agent chat put the keyboard away, so you couldn't read back while writing a reply
+
 #### macOS
 
 - After an update, Tern could hold on to a second copy of terminal history until the programs it started ended
