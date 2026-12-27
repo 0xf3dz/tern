@@ -77,6 +77,16 @@ impl Reaction for AskView {
 	}
 }
 
+/// What a question lies over: the panel, or the whole screen on a phone,
+/// whose open drawer slides the panel away with the window card.
+const fn over(app: &Tern) -> NodeId {
+	if super::phone::on(app) {
+		app.ui.body()
+	} else {
+		app.regions.panel
+	}
+}
+
 /// Characters of copied text a confirmation shows.
 const PREVIEW: usize = 300;
 
@@ -524,13 +534,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
-	// The phone drawer moves the entire stage aside. Its close actions can
-	// keep it open, so the alert must stay over the viewport, not the stage.
-	let scope = if super::phone::on(app) {
-		app.ui.body()
-	} else {
-		app.regions.panel
-	};
+	let scope = over(app);
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
 		.icon(if ends { Icon::Warn } else { Icon::Info })
@@ -870,7 +874,7 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 	if let Some(open) = app.asks.pairing.take() {
 		open.close(&mut app.ui);
 	}
-	let panel = app.regions.panel;
+	let scope = over(app);
 	let handle = Dialog::new(tr!("stage.ask.pair_with", name = AsRef::<str>::as_ref(&name)))
 		.alert()
 		.icon(Icon::Smartphone)
@@ -892,7 +896,7 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 				</div>
 			);
 		})
-		.open(&mut app.ui, panel);
+		.open(&mut app.ui, scope);
 	app.asks.pairing = Some(handle);
 }
 
@@ -1107,7 +1111,8 @@ fn drawn(app: &mut Tern, question: Question, then: impl FnOnce(&mut Tern, Dialog
 			});
 		}
 	});
-	let handle = dialog.open(&mut app.ui, app.regions.panel);
+	let scope = over(app);
+	let handle = dialog.open(&mut app.ui, scope);
 	state.handle.set(Some(handle));
 }
 

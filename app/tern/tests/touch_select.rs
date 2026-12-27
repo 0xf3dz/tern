@@ -1491,3 +1491,45 @@ fn pages_with_an_end_button_keep_it_at_the_file_bars_end() {
 		}
 	}
 }
+
+/// The open drawer slides the panel off screen: a question about closing one
+/// of its rows must stay where a finger reaches it.
+#[test]
+fn closing_a_tab_from_the_phone_drawer_asks_on_screen() {
+	let dir = tempfile::tempdir().expect("shots");
+	let mut session = phone(&dir);
+	for line in ["confirm-close always", "tab new", "ready", "click .ph-menu", "wait 600"] {
+		run(&mut session, line);
+	}
+	let tabs = |session: &mut Session<Tern>| {
+		session
+			.app()
+			.ui
+			.query_all("#tn-drawer .dw-tab")
+			.unwrap()
+			.len()
+	};
+	assert_eq!(tabs(&mut session), 2);
+	for (answer, left) in [(".mdl-cancel", 2), (".mdl-go", 1)] {
+		let ui = &session.app().ui;
+		let row = ui
+			.rect_now(ui.query_all("#tn-drawer .dw-tab").unwrap()[0])
+			.raw();
+		let (x, y) = (row.right() - 20.0, row.center().y);
+		for line in [
+			format!("touch down 1 {x} {y}"),
+			format!("touch move 1 {} {y} steps 8", x - 140.0),
+			format!("touch up 1 {} {y}", x - 140.0),
+			String::from("wait 600"),
+		] {
+			run(&mut session, &line);
+		}
+		tap(&mut session, ".ph-sw-act[data-tone='close']");
+		let ui = &session.app().ui;
+		let card = ui.rect_now(ui.query_all(".mdl-alert").unwrap()[0]).raw();
+		assert!(card.x >= 0.0 && card.right() <= 390.0, "the question is off screen: {card:?}");
+		assert_tappable(&mut session, answer);
+		tap(&mut session, answer);
+		assert_eq!(tabs(&mut session), left, "{answer}");
+	}
+}
