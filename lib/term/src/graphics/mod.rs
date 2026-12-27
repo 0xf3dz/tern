@@ -2495,8 +2495,8 @@ impl Graphics {
 		placement.num_rows = rows;
 		// The image is fitted into the box the virtual placement describes,
 		// keeping the aspect ratio and centering it.
-		let box_width = (image_columns * cw) as f32;
-		let box_height = (image_rows * ch) as f32;
+		let box_width = (u64::from(image_columns) * u64::from(cw)) as f32;
+		let box_height = (u64::from(image_rows) * u64::from(ch)) as f32;
 		let (x_scale, y_scale, x_offset, y_offset) =
 			if image_width as f32 * box_height > image_height as f32 * box_width {
 				let scale = box_width / (image_width.max(1) as f32);
@@ -4057,6 +4057,19 @@ mod tests {
 		assert_eq!(game.image_count(), 1);
 		assert_eq!(pixels(&game, 1), vec![1, 2, 3, 255]);
 		assert_eq!(game.used_storage(), 3);
+	}
+
+	#[test]
+	fn a_huge_virtual_placement_maps_the_first_cell_to_the_image() {
+		let mut game = Graphics::new();
+		let ctx = ctx();
+		let keys = "a=T,U=1,q=2,i=42,c=2147483649,r=2147483649,s=1,v=2,f=24";
+		send(&mut game, &ctx, keys, &rgb(1, 2));
+		let cells = [placeholder(42, "\u{305}\u{305}")];
+		assert!(game.update_row_placeholders(0, &row(&cells), ctx.cell));
+		let view = game.visible_placements().pop().expect("a cell image");
+		let fraction = 1.0 / (1_u32 << 30) as f32;
+		assert_eq!(view.normalized_src_rect(), (0.0, 0.0, fraction, fraction));
 	}
 
 	#[test]
