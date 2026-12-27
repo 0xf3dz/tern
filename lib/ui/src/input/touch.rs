@@ -830,6 +830,14 @@ pub(super) fn up(doc: &mut Document, hit: Option<NodeId>, p: PointerInput) -> bo
 	}
 	let hit = contact.edge.map_or(hit, |e| e.below(doc, hit, p.pos));
 	let mode = doc.input.touch.mode.clone();
+	// A host may report the finger's travel only with its lift: past the slop
+	// that is no tap either.
+	if let Mode::Press { id: pressing, start } = mode
+		&& pressing == id
+		&& (start - p.pos).length() > doc.host.tuning.touch_slop
+	{
+		doc.deny_click();
+	}
 	match mode {
 		Mode::Press { id: pressing, .. } | Mode::Held { id: pressing } if pressing == id => {
 			let selected = doc.input.touch.select;

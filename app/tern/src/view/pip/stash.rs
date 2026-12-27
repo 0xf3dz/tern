@@ -9,41 +9,25 @@ use super::*;
 
 const RESTORE_DISTANCE: f32 = 32.0;
 
-/// One touch on a phone stash tab. The arena locks its initial direction;
-/// release still has to be far enough inward to restore the card.
+/// A finger that went down on a phone stash tab, which holds it until it
+/// lifts: only where it lifts decides whether the card comes back.
 struct Pull {
 	pointer: u32,
 	side:    Side,
 	start:   Vec2,
-	won:     bool,
 }
 
 impl Pull {
 	fn begin(doc: &mut Document, ev: &Event, side: Side) {
 		let node = ev.current;
-		doc.set_attr(node, "data-gesture-drag", if side == Side::Left { "right" } else { "left" });
-		doc.set_state(node, Self {
-			pointer: ev.pointer.id,
-			side,
-			start: Vec2::new(ev.x, ev.y),
-			won: false,
-		});
-	}
-
-	fn moved(doc: &mut Document, ev: &Event) {
-		if doc.gesture_won(ev.current)
-			&& let Some(pull) = doc.state_mut::<Self>(ev.current)
-			&& pull.pointer == ev.pointer.id
-		{
-			pull.won = true;
-		}
+		doc.set_state(node, Self { pointer: ev.pointer.id, side, start: Vec2::new(ev.x, ev.y) });
+		doc.set_pointer_capture(node);
 	}
 
 	fn end(doc: &mut Document, ev: &Event) -> Option<Self> {
 		let node = ev.current;
 		doc.state::<Self>(node)
 			.filter(|pull| pull.pointer == ev.pointer.id)?;
-		doc.remove_attr(node, "data-gesture-drag");
 		doc.take_state::<Self>(node)
 	}
 
@@ -54,7 +38,7 @@ impl Pull {
 		} else {
 			-delta.x
 		};
-		self.won && side == Some(self.side) && inward >= RESTORE_DISTANCE && inward > delta.y.abs()
+		side == Some(self.side) && inward >= RESTORE_DISTANCE && inward > delta.y.abs()
 	}
 }
 
@@ -93,10 +77,12 @@ pub(super) fn sync_tabs(app: &mut Tern, tabs: &[Stashed], prev: &[Placed]) {
 						Pull::begin(doc, ev, side);
 					}
 				}}
-				on:pointermove={|doc, ev| Pull::moved(doc, ev)}
 				on:pointercancel={|doc, ev| { Pull::end(doc, ev); }}
 				on:pointerup={move |doc, ev| {
-					if let Some(pull) = Pull::end(doc, ev)
+					// A long press sends a secondary press and release while
+					// the finger is still down.
+					if ev.button == PointerButton::Primary
+						&& let Some(pull) = Pull::end(doc, ev)
 						&& pull.restores(ev, pull_side)
 					{
 						ev.stop();

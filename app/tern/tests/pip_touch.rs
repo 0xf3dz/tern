@@ -78,6 +78,17 @@ fn a_phone_stash_tab_restores_on_a_deliberate_inward_touch_release_or_tap() {
 		let at = stash(&mut session, side);
 		touch(&mut session, "tap", at);
 		assert_pip(&mut session, None, "tap after a pull");
+
+		let at = stash(&mut session, side);
+		touch(&mut session, "down", at);
+		touch(&mut session, "up", vertical);
+		assert_pip(&mut session, Some(side), "vertical swipe reported only on release");
+
+		touch(&mut session, "down", at);
+		run(&mut session, "wait 950");
+		touch(&mut session, "move", far);
+		touch(&mut session, "up", far);
+		assert_pip(&mut session, None, "pull after a long press");
 	}
 
 	run(&mut session, "phone off");
