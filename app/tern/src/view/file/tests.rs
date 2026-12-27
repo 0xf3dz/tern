@@ -1800,7 +1800,7 @@ fn a_note_in_conflict_shows_the_bar_and_saves_only_when_asked() {
 				.doc_of_handle(h)
 				.is_some_and(|d| d.load == Load::Ready && d.bar == Bar::Conflict)
 	});
-	new.flush();
+	new.flush().expect("written");
 	assert_eq!(std::fs::read_to_string(&on_disk).expect("the note"), "theirs\n");
 	action(&mut app, note, FileAction::KeepMine);
 	until(&mut app, "the save", |_| {

@@ -219,9 +219,9 @@ message Request {
     uint64 id = 1;
     // The note, as the window has it open now.
     uint64 handle = 2;
-    // The content hash of the disk text the window's text grew from; unset
-    // when it was in conflict with the disk.
-    optional fixed64 base = 3;
+    // The disk state the window's text grew from; unset when it was in
+    // conflict with the disk.
+    Disk base = 3;
     // The handle, replica id and version the window had in the lost buffer.
     uint64 was = 4;
     uint64 replica = 5;
@@ -296,6 +296,10 @@ message Request {
     uint64 id = 1;
     string from = 2;
     string to = 3;
+    // The rename, by a number of its own among all windows': taken once.
+    fixed64 key = 4;
+    // Told as it was made, not again or late after a dropped link.
+    bool fresh = 5;
   }
   // Stage one hunk of a file's text into its repository's index.
   message Stage {
