@@ -44,11 +44,15 @@ if [[ -n ${_ksi_loaded-} ]]; then
 	return
 fi
 _ksi_loaded=1
-# This file's directory. bash may hold `BASH_SOURCE` as the Windows path the
-# terminal passed in `ENV` (`C:\...\bash\kitty.bash`), where `%/*` cuts
-# nothing; normalise the separators once so the scripts next to this one are
-# found.
-_ksi_bash_dir=${BASH_SOURCE[0]//\\//}
+# This file's directory: bash holds `BASH_SOURCE` as the path the terminal
+# passed in `ENV`, spelled with backslashes on Windows
+# (`C:\Users\me\bash\kitty.bash`), where `%/*` finds no `/`. A
+# Unix path may hold a literal `\` of its own, so only the Windows spelling
+# has its separators rewritten.
+_ksi_bash_dir=${BASH_SOURCE[0]}
+case ${OSTYPE-} in
+	msys* | cygwin*) _ksi_bash_dir=${_ksi_bash_dir//\\//} ;;
+esac
 _ksi_bash_dir=${_ksi_bash_dir%/*}
 
 _ksi_value=$KITTY_SHELL_INTEGRATION
