@@ -98,6 +98,9 @@ function list(props: JsonObject, key: string): JsonObject[] {
    return Array.isArray(value) ? value.filter(isJsonObject) : [];
 }
 
+/** The deepest a `shell` row is indented. */
+const MAX_DEPTH = 64;
+
 /** Readable fallback of the same semantic presentation as the native shell. */
 function shellLines(p: JsonObject): string[] {
    const presentation = p['presentation'];
@@ -137,7 +140,7 @@ function shellLines(p: JsonObject): string[] {
       const meta = prop(value, 'meta');
       return (
          prefix +
-         INDENT.repeat(Math.max(0, numProp(value, 'depth') ?? 0)) +
+         INDENT.repeat(Math.min(MAX_DEPTH, Math.max(0, numProp(value, 'depth') ?? 0))) +
          command +
          annotations +
          (meta ? `  ${meta}` : '')

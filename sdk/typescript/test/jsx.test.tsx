@@ -519,6 +519,12 @@ describe('plain', () => {
       expect(long.length).toBe(1_000_000);
       expect(long.slice(0, 8)).toBe('▁▂▃▄▅▆▇█');
    });
+   test('a shell row is indented 64 levels at most', () => {
+      const row = (depth: number): string =>
+         plain([node('shell', { presentation: { rows: [{ depth, segments: [{ text: 'x' }] }] } })]);
+      expect(row(2)).toBe('    x');
+      expect(row(1e300)).toBe(`${'  '.repeat(64)}x`);
+   });
    test('names every object inherits are no handler, slot or prop', () => {
       const link = { send: () => {}, dropped: () => {}, credits: () => 4 };
       const surface = new Surface(link, 's1', { listen: true });
