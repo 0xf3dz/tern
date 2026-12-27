@@ -2282,7 +2282,9 @@ fn draw(ui: &mut UiDocument, el: NodeId, line: &mut LineBody, step: &Step) {
 	let opens = step.opens();
 	ui.toggle_class(el, "inert", !opens);
 	if opens {
-		ui.set_attr(el, "role", "button");
+		// A button is a leaf in the accessibility tree. Keep the line's
+		// click and expand actions, but expose its path as a separate button.
+		ui.set_attr(el, "role", if path { "group" } else { "button" });
 		ui.set_attr(el, "tabindex", "0");
 	} else {
 		ui.remove_attr(el, "role");

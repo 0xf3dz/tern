@@ -17609,6 +17609,7 @@ fn enter_and_space_on_the_path_open_the_file_without_toggling_the_step() {
 	pane.key(stencil_ui::Key::Tab);
 	assert_eq!(pane.app.ui.focused(), Some(path), "Tab goes from the line to its path");
 	assert!(shown(&mut pane), "visible once focused");
+	assert_eq!(pane.app.ui.accessibility_tree(None).focus, stencil_ui::a11y::node_id(path));
 	for key in [stencil_ui::Key::Enter, stencil_ui::Key::Space] {
 		pane.key(key);
 		pane.sync();
