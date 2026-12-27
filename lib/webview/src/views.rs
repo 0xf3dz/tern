@@ -265,6 +265,22 @@ struct Live {
 	in_scene:  bool,
 }
 
+impl Live {
+	/// A hidden page can lose its driver without ever getting another
+	/// rectangle. Retire the invisible placement now, including a staged
+	/// one: the window may not paint again until it comes back into view.
+	fn release_offstage(&mut self, slot: &crate::WebSlot) -> bool {
+		if slot.offstage.is_some() || !(self.look.offstage || self.next.offstage) {
+			return false;
+		}
+		if self.next.offstage {
+			self.next.offstage = false;
+			self.show = false;
+		}
+		std::mem::take(&mut self.look.offstage)
+	}
+}
+
 /// Whether every frame's geometry commit went out with that frame's
 /// present: the debug evidence of transactional web view geometry, read
 /// over the control channel (`stats` `webGeometry`).
@@ -380,6 +396,15 @@ impl Views {
 			};
 			match self.live.iter_mut().find(|l| l.node == node) {
 				Some(live) => {
+					if live.release_offstage(slot) {
+						// Hide before unmuting and leaving offstage mode, so a
+						// released page never restarts presentation in between.
+						if std::mem::take(&mut live.shown) {
+							host.set_webview_visible(live.id, false);
+						}
+						host_look(&live.look, &mut self.host);
+						host.place_webview(live.id, live.look.rect, Some(&self.host));
+					}
 					if requests.load {
 						host.webview_navigate(live.id, &slot.load_url());
 					}
@@ -908,6 +933,29 @@ mod tests {
 		doc.set_style(page, "width:200px;height:200px");
 		frame(&mut doc, &mut views, page, 20.0);
 		assert!(!views.live[0].next.offstage);
+	}
+
+	#[test]
+	fn releasing_a_hidden_driver_retires_the_placement_without_a_visible_frame() {
+		let (mut doc, page, _, mut views) = scene();
+		doc.set_style(page, "display:none");
+		doc.set_web_offstage(page, Some(Size::new(640.0, 480.0)));
+		frame(&mut doc, &mut views, page, 0.0);
+		let live = &mut views.live[0];
+		live.look.clone_from(&live.next);
+		assert!(!live.release_offstage(doc.web_slot(page).unwrap()));
+		doc.set_web_offstage(page, None);
+		assert!(live.release_offstage(doc.web_slot(page).unwrap()));
+		host_look(&live.look, &mut views.host);
+		assert!(!views.host.offstage && !live.show);
+		assert_eq!(views.host.size, Size::new(640.0, 480.0));
+		assert!(
+			!live.release_offstage(doc.web_slot(page).unwrap()),
+			"no further placement until shown again"
+		);
+		doc.set_style(page, "width:200px;height:200px");
+		frame(&mut doc, &mut views, page, 10.0);
+		assert!(views.live[0].show && !views.live[0].next.offstage);
 	}
 
 	#[test]

@@ -22,6 +22,12 @@ versions (`src/changelog.rs`).
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 
+### Changed
+
+#### macOS
+
+- Browser blocks parked by scripts keep running without sending every frame to the window
+
 ## 1.0.5
 
 ### Changed

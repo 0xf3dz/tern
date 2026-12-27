@@ -487,6 +487,7 @@ impl Presenter {
 		CATransaction::begin();
 		CATransaction::setDisableActions(true);
 		match pixels {
+			WebPixels::Clear => unreachable!("only an embedded page retires its screen"),
 			WebPixels::Still(still) => {
 				if let Some(image) = image(&still) {
 					let contents: &AnyObject = image.as_ref();
@@ -585,10 +586,19 @@ fn give_back(web: &Weak<Web>, key: usize, n: u64) -> WebRelease {
 			let Some(mtm) = MainThreadMarker::new() else {
 				return;
 			};
-			if let Some(web) = web.get(mtm).upgrade()
-				&& web.present.borrow_mut().back(key, n)
-			{
-				web.with_page(|page| page.release(key));
+			if let Some(web) = web.get(mtm).upgrade() {
+				let mut present = web.present.borrow_mut();
+				let back = present.back(key, n);
+				let drained = present.out.is_empty();
+				drop(present);
+				web.with_page(|page| {
+					if back {
+						page.release(key);
+					}
+					if drained && let Page::Agent(page) = page {
+						page.drained();
+					}
+				});
 			}
 		});
 	})
@@ -2071,9 +2081,10 @@ impl Entry {
 		if width > 0 {
 			page.resize(width, height, scale);
 		}
-		page.set_visible(self.web.visible.get());
 		if self.look.borrow().offstage {
-			page.set_muted(true);
+			self.offstage(&page, true);
+		} else {
+			page.set_visible(self.web.visible.get());
 		}
 		page.set_focused(self.web.focused.get());
 		let url = self.address.borrow().clone();
@@ -2082,6 +2093,26 @@ impl Entry {
 		}
 		drop(self.web.page.replace(Some(page)));
 		Ok(())
+	}
+
+	/// An in-process engine must keep drawing for scripts. A hosted page
+	/// runs without presenting, but stopping hands *all* its buffers back
+	/// to the host. Retire the screen first and let the last GPU release
+	/// finish the stop. Never read that presentation for a later still.
+	fn offstage(&self, page: &Page, offstage: bool) {
+		page.set_muted(offstage);
+		if let Page::Agent(page) = page {
+			let mut present = self.web.present.borrow_mut();
+			let clear = offstage && present.shown.take().is_some();
+			present.forget_gone();
+			page.offstage(offstage, self.web.visible.get(), present.out.is_empty());
+			drop(present);
+			if clear {
+				self
+					.target
+					.report(WebViewEvent::Frame(crate::WebFrame::new(WebPixels::Clear)));
+			}
+		}
 	}
 
 	/// Lays the page out for its rectangle and look at the window's scale.
@@ -2260,7 +2291,9 @@ impl Views {
 		if let Some(look) = look {
 			let mut old = entry.look.borrow_mut();
 			if old.offstage != look.offstage {
-				entry.web.with_page(|page| page.set_muted(look.offstage));
+				entry
+					.web
+					.with_page(|page| entry.offstage(page, look.offstage));
 			}
 			placed |= old.clip != look.clip
 				|| old.size != look.size
@@ -2384,12 +2417,17 @@ impl Views {
 		}
 	}
 
-	/// Reports a still of web view `id`'s frame ([`WebViewEvent::Snapshot`]);
-	/// nothing before its first frame.
+	/// Reports a still of web view `id`'s frame ([`WebViewEvent::Snapshot`]).
+	/// Offstage a hosted page draws a fresh frame on demand instead.
 	pub fn snapshot(&self, id: WebViewId) {
 		let Some(entry) = self.entry(id) else {
 			return;
 		};
+		if let Some(Page::Agent(page)) = entry.web.page.borrow().as_ref()
+			&& page.snapshot_offstage()
+		{
+			return;
+		}
 		let still = entry.web.present.borrow().snapshot();
 		if let Some(still) = still {
 			entry.target.report(WebViewEvent::Snapshot(still));

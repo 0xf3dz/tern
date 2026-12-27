@@ -318,6 +318,9 @@ pub enum WebViewEvent {
 	/// The still [`Host::webview_snapshot`](crate::Host::webview_snapshot)
 	/// asked for.
 	Snapshot(WebViewSnapshot),
+	/// A requested still could not be produced. The page itself did not
+	/// fail: a caller waiting to draw a preview can use its fallback now.
+	SnapshotFailed,
 	/// A new frame of a page that shows in the app's own scene
 	/// ([`Host::webview_in_scene`](crate::Host::webview_in_scene)): the app
 	/// draws it where the page's element shows; the page shows nowhere
@@ -410,6 +413,9 @@ impl std::fmt::Debug for WebFrame {
 
 /// A page frame's pixels ([`WebFrame`]).
 pub enum WebPixels {
+	/// Retire the frame without replacing it: its presentation is ending.
+	#[cfg(target_os = "macos")]
+	Clear,
 	/// Pixels copied out of the engine's memory.
 	Still(WebViewSnapshot),
 	/// The engine's GPU buffer: a 32-bit premultiplied BGRA `IOSurface`, top

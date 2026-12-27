@@ -79,6 +79,17 @@ pub fn show(doc: &mut Document, node: NodeId, pixels: WebPixels) {
 	#[cfg(target_os = "macos")]
 	let external = matches!(pixels, WebPixels::Surface { .. });
 	let (key, size) = match pixels {
+		#[cfg(target_os = "macos")]
+		WebPixels::Clear => {
+			if let Some((key, _)) = slot_mut(doc, node).and_then(|s| {
+				s.external_frame = false;
+				s.frame.take()
+			}) {
+				doc.remove_image(key);
+				repaint(doc, node);
+			}
+			return;
+		},
 		WebPixels::Still(still) => {
 			let size = [still.width, still.height];
 			let image = ImageData {
@@ -183,4 +194,32 @@ impl Painted for Screen {
 		cx.scene
 			.image(rect, gfx::Radii::ZERO, image, 1.0, gfx::Sampling::Linear);
 	}
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn retiring_the_screen_drops_its_frame_and_allows_a_fresh_one() {
+	let mut doc = Document::new();
+	let node = doc.create(Tag::Div);
+	doc.append(doc.body(), node);
+	doc.embed_web(node, "https://example.com/");
+	doc.set_web_in_scene(node, true);
+	let frame = || {
+		WebPixels::Still(stencil_platform::WebViewSnapshot {
+			width:  1,
+			height: 1,
+			rgba:   vec![255; 4],
+		})
+	};
+	show(&mut doc, node, frame());
+	let old = doc.web_slot(node).unwrap().frame.unwrap().0;
+	show(&mut doc, node, WebPixels::Clear);
+	assert!(doc.web_slot(node).unwrap().frame.is_none());
+	assert!(
+		doc.images
+			.get(&old)
+			.is_none_or(|image| image.size == [0, 0])
+	);
+	show(&mut doc, node, frame());
+	assert_ne!(doc.web_slot(node).unwrap().frame.unwrap().0, old);
 }
