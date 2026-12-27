@@ -719,20 +719,26 @@ fn grid<'l>(
 /// unless some width puts every name of every row at a multiple of it, each
 /// narrower than it, and fits the longest name as one of those two paddings.
 fn uniform(rows: &[Vec<Glyph>], lines: &[&OutputLine], dir: Option<&Path>) -> Option<Table> {
-	rows
+	let mut candidates = rows
 		.first()?
 		.iter()
 		.filter(|g| g.start && g.col > 0)
-		.find_map(|g| {
-			let table = uniform_cells(rows, lines, g.col)?;
-			(dir.is_none_or(|dir| table_on_disk(&table, lines, dir))).then_some(table)
-		})
+		.filter_map(|g| uniform_cells(rows, lines, g.col));
+	let first = candidates.next()?;
+	let Some(dir) = dir else { return Some(first) };
+	// A missing entry alone is not evidence against a split: the directory
+	// may have changed since ls ran. Require a wider reading or whole rows
+	// on disk first. Usually the first combined name rules that out.
+	let wider = candidates.find(|table| table_on_disk(table, lines, dir));
+	if (wider.is_some() || lines.iter().all(|l| listed_on_disk(dir, &l.text)))
+		&& !table_on_disk(&first, lines, dir)
+	{
+		return wider;
+	}
+	Some(first)
 }
 
-/// Whether every cell of `table` names an entry in `dir`. A candidate width
-/// can split a single name containing spaces (`Waypoint Demo Vault/` at the
-/// column where `Vault` starts); on-disk names decide which reading matches,
-/// and a lone name stays whole unless the split's pieces all exist.
+/// Whether every cell of `table` names an entry in `dir`.
 fn table_on_disk(table: &Table, lines: &[&OutputLine], dir: &Path) -> bool {
 	table.iter().zip(lines).all(|(row, line)| {
 		row.iter()
@@ -949,8 +955,8 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 	let mut body: Vec<Node> = Vec::new();
 	let titled = sections.len() > 1;
 	for (dir, rows) in &sections {
-		let root = listing_dir(ctx, *dir, single, args.first().copied());
-		let mut entries = ls_entries(rows, ctx, root.as_deref())?;
+		let root = (*dir).or_else(|| single.then(|| args[0]));
+		let mut entries = ls_entries(rows, ctx, root)?;
 		let base = match dir {
 			Some(d) => Some(*d),
 			None if single && !(entries.len() == 1 && entries[0].name == args[0]) => Some(args[0]),
@@ -1040,27 +1046,8 @@ fn stat_kinds(entries: &mut [Entry], dir: &Path) {
 	}
 }
 
-/// The local directory a listing section's names are relative to, when the
-/// shell's working directory is known and that directory exists.
-fn listing_dir(ctx: &Ctx, dir: Option<&str>, single: bool, arg: Option<&str>) -> Option<PathBuf> {
-	let cwd = ctx.cwd.as_deref()?;
-	let root = match dir {
-		Some(d) => cwd.join(d),
-		None if single && let Some(arg) = arg => {
-			let path = cwd.join(arg);
-			if path.is_dir() {
-				path
-			} else {
-				cwd.to_path_buf()
-			}
-		},
-		None => cwd.to_path_buf(),
-	};
-	root.is_dir().then_some(root)
-}
-
 /// The entries of one listing section, or `None` when a line can't be read.
-fn ls_entries(rows: &[&OutputLine], ctx: &Ctx, dir: Option<&Path>) -> Option<Vec<Entry>> {
+fn ls_entries(rows: &[&OutputLine], ctx: &Ctx, dir: Option<&str>) -> Option<Vec<Entry>> {
 	let a = &ctx.args;
 	let classify = has(a, "Fp", &["classify", "indicator-style", "file-type"]);
 	if let Some(layout) = long::Layout::of(ctx) {
@@ -1101,7 +1088,20 @@ fn ls_entries(rows: &[&OutputLine], ctx: &Ctx, dir: Option<&Path>) -> Option<Vec
 		} else if one {
 			rows.iter().map(|l| (*l, 0..l.text.len())).collect()
 		} else {
-			grid(&rows, across, dir)?
+			// A single operand printed as-is (a file or `ls -d`) is itself
+			// relative to the cwd, not a directory holding the listed names.
+			let cwd = ctx.cwd.as_deref();
+			let subdir = cwd
+				.zip(dir)
+				.filter(|(_, d)| {
+					let raw = rows[0].text.as_str();
+					let name = raw
+						.strip_suffix(|c| classify && Kind::of_suffix(c).is_some())
+						.unwrap_or(raw);
+					rows.len() != 1 || name.trim_end_matches('/') != d.trim_end_matches('/')
+				})
+				.map(|(cwd, d)| cwd.join(d));
+			grid(&rows, across, subdir.as_deref().or(cwd))?
 		};
 	Some(
 		cells
@@ -2949,6 +2949,7 @@ mod tests {
 		let names = |line: &str, output: &str| texts(&view_in(&dir, line, output).expect("view"));
 		assert_eq!(names("ls", "Waypoint Demo Vault\n"), ["Waypoint Demo Vault"]);
 		assert_eq!(names("ls -F", "Waypoint Demo Vault/\n"), ["Waypoint Demo Vault"]);
+		assert_eq!(names("ls -dF 'Application Support'", "Application Support/\n"), ["Application Support"]);
 		assert_eq!(names("ls -G", "Application Support\n"), ["Application Support"]);
 		assert_eq!(names("ls -G", concat!("hello world", "          ", "Waypoint Demo Vault\n"),), [
 			"hello world",
@@ -2982,6 +2983,13 @@ mod tests {
 		);
 		assert_eq!(
 			texts(&view_in(&dir.join("missing"), "ls", "projects Research\n").expect("view")),
+			["projects", "Research"]
+		);
+		// One entry disappeared before the command finished. Neither the
+		// surviving directory nor the stale name is a single spaced name.
+		std::fs::remove_dir(sub.join("Research")).expect("remove entry");
+		assert_eq!(
+			texts(&view_in(&sub, "ls -G", "projects Research\n").expect("view")),
 			["projects", "Research"]
 		);
 		std::fs::remove_dir_all(&dir).expect("cleanup");
