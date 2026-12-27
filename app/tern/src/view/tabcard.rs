@@ -637,8 +637,8 @@ mod tests {
 			momentum: ScrollPhase::None,
 			mods:     Modifiers::default(),
 		});
-		hover(&mut app, at + Vec2::new(1.0, 0.0));
-		assert!(app.tabcard.tooltip.is_none(), "a scroll dismisses it by the next move");
+		app.drain_deferred();
+		assert!(app.tabcard.tooltip.is_none(), "a wheel tick alone dismisses the card");
 		assert_eq!(presents.get(), 0);
 	}
 

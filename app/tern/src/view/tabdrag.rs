@@ -219,6 +219,10 @@ impl Slot {
 /// Makes `host`, the element holding `list`'s tabs, carry their drags: the
 /// pointer's moves and release reach it while a press on a tab lasts.
 pub fn attach(ui: &mut Document, host: NodeId, list: List) {
+	// A wheel tick need not scroll the list or move the pointer off its row.
+	ui.on_event(host, EventKind::Wheel, |doc, _| {
+		super::defer_tracked(doc, super::tabcard::dismiss);
+	});
 	ui.on_event(host, EventKind::PointerMove, move |doc, ev| {
 		let (x, y) = (ev.x, ev.y);
 		let held = doc.input().pressed() == Some(PointerButton::Primary);
