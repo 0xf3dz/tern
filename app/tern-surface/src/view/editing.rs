@@ -6,10 +6,7 @@ use std::rc::Weak;
 use stencil_ui::ClipboardData;
 
 use super::*;
-use crate::kinds::{
-	editing::byte_to_utf16,
-	editor::utf16_to_byte,
-};
+use crate::kinds::{editing::byte_to_utf16, editor::utf16_to_byte};
 
 /// A grid's input handlers run without borrowing the application. Only the
 /// surface still receiving input can supply its editor and tray state.
@@ -68,7 +65,13 @@ impl View {
 			SurfaceMode::Screen => !surfaces.covers(surface),
 			SurfaceMode::Flow | SurfaceMode::Block => false,
 		};
-		if !flows || surface.doc().suspended() {
+		self.pages_pane_with(ui, flows && !surface.doc().suspended())
+	}
+
+	/// Same as [`Self::pages_pane`], taking the precomputed `flows` flag
+	/// (whether the live surface flows in the pane and is not suspended).
+	pub fn pages_pane_with(&self, ui: &stencil_ui::Document, flows: bool) -> bool {
+		if !flows {
 			return false;
 		}
 		let st = self.st.borrow();
