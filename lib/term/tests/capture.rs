@@ -31,3 +31,19 @@ fn a_styled_blank_keeps_its_line_but_plain_trailing_rows_drop_out() {
 	screen.feed(b"top\r\n\r\n\x1b[44m \x1b[m\r\n   ");
 	assert_eq!(screen.capture(CaptureFormat::Text, Capture::default()), "top\n\n\n");
 }
+
+#[test]
+fn a_wrapped_row_at_the_foot_is_a_line() {
+	let mut screen = Screen::new(4, 2);
+	screen.feed(b"abcde\x1b[T");
+	assert_eq!(screen.capture(CaptureFormat::Text, Capture::default()), "\nabcd\n");
+}
+
+#[test]
+fn a_blank_history_takes_no_output() {
+	let mut screen = Screen::new(8, 3);
+	screen.feed("\r\n".repeat(5_000).as_bytes());
+	let what = Capture { scrollback: true, surfaces: false };
+	let text = screen.capture(CaptureFormat::Text, what);
+	assert_eq!((text.as_str(), text.capacity()), ("", 0));
+}
