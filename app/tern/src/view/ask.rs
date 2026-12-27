@@ -1215,6 +1215,44 @@ mod tests {
 		app
 	}
 
+	#[cfg(desktop)]
+	#[test]
+	fn a_phone_warning_keeps_its_destructive_action_legible_in_light_mode() {
+		use stencil_ui::{color::Rgba, css::Property};
+
+		use crate::settings::ThemePref;
+
+		let mut app = sleeping(ConfirmClose::RunningPrograms);
+		app.session.settings.theme = ThemePref::Light;
+		app.apply_theme(false);
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		super::super::phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone shell");
+		Command::ClosePane.run(&mut app);
+		app.render();
+		app.ui.update(0.0);
+		let [button] = app
+			.ui
+			.query_all(".mdl-alert .mdl-go.bad")
+			.expect("a selector")[..]
+		else {
+			panic!("one destructive action");
+		};
+		let computed = &app.ui.node(button).style().computed;
+		let ink = computed.color(Property::Color);
+		let tint = computed.color(Property::BackgroundColor);
+		// The phone button's translucent tint over a white sheet.
+		let bg = Rgba::WHITE
+			.premultiply()
+			.lerp(tint.with_alpha(1.0).premultiply(), tint.a());
+		let contrast = ink
+			.to_rgba8()
+			.rgb()
+			.contrast(bg.unpremultiply().to_rgba8().rgb());
+		assert!(contrast >= 4.5, "warning button contrast {contrast:.2}:1 < 4.5:1");
+	}
+
 	#[test]
 	#[cfg(native)]
 	fn closing_another_tab_with_the_phone_drawer_open_keeps_the_alert_on_screen() {
