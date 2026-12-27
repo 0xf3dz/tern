@@ -770,7 +770,7 @@ pub fn indent(cx: &Ctx<'_>, outdent: bool) -> Outcome {
 				"\t".to_owned()
 			} else {
 				// Spaces to the next multiple of the unit.
-				let width = cx.unit.len() as u32;
+				let width = (cx.unit.len() as u32).max(1);
 				let start = cx.text.line_to_byte(cx.text.byte_to_line(sel.head));
 				let col = display_col(&cx.text.text(start..sel.head), cx.tab);
 				" ".repeat((width - col % width) as usize)
@@ -1501,6 +1501,7 @@ mod tests {
 	#[test]
 	fn tab_indents_carets_to_the_unit_and_lines_of_selections() {
 		assert_eq!(run("ab|", |cx| indent(cx, false)), "ab  |");
+		assert_eq!(run("ab|", |cx| indent(&Ctx { unit: "", ..*cx }, false)), "ab |");
 		assert_eq!(run("[a\nb]\nc", |cx| indent(cx, false)), "    [a\n    b]\nc");
 		assert_eq!(run("      |x", |cx| indent(cx, true)), "  |x");
 		// A selection ending at a line's start leaves that line alone.
