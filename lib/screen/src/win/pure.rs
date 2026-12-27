@@ -1,6 +1,9 @@
 //! The Windows backend's arithmetic, free of Win32 so it tests anywhere:
-//! output rotation, pointer shapes, absolute input coordinates and wheel
-//! deltas.
+//! output rotation, wide color pixels, pointer shapes, absolute input
+//! coordinates and wheel deltas.
+
+use stencil_color::linear_to_srgb;
+use stencil_image::half;
 
 use crate::{Rect, proto::Cursor};
 
@@ -101,6 +104,55 @@ pub fn rotate(
 			};
 			let at = uy * dst_stride + ux * 4;
 			dst[at..at + 4].copy_from_slice(&row[x * 4..x * 4 + 4]);
+		}
+	}
+}
+
+/// Turns scRGB pixels into sRGB ones.
+///
+/// Windows composes HDR and automatically color managed desktops in scRGB
+/// (`DXGI_FORMAT_R16G16B16A16_FLOAT`: linear light, sRGB primaries, a half
+/// float per channel). What sRGB cannot show clips: colors outside its
+/// gamut, highlights brighter than SDR white.
+pub struct ScRgb {
+	/// The sRGB byte of every half float, by its bits.
+	bytes: Box<[u8]>,
+}
+
+impl ScRgb {
+	/// Bytes per scRGB pixel.
+	const PIXEL: usize = 8;
+
+	/// The conversion for a desktop that shows SDR white as scRGB `white`
+	/// (positive; 1 but on HDR displays).
+	pub fn new(white: f32) -> Self {
+		let bytes = (0..=u16::MAX)
+			.map(|bits| (linear_to_srgb((half(bits) / white).clamp(0.0, 1.0)) * 255.0).round() as u8)
+			.collect();
+		Self { bytes }
+	}
+
+	/// Converts `rect` of the scRGB image `src` (rows `src_stride` bytes
+	/// apart) into the same place of the BGRA image `dst` (rows `dst_stride`
+	/// bytes apart). `rect` must lie within both.
+	pub fn convert(
+		&self,
+		src: &[u8],
+		src_stride: usize,
+		rect: Rect,
+		dst: &mut [u8],
+		dst_stride: usize,
+	) {
+		let (x, width) = (rect.x as usize, rect.width as usize);
+		for y in rect.y as usize..(rect.y + rect.height) as usize {
+			let from = &src[y * src_stride + x * Self::PIXEL..][..width * Self::PIXEL];
+			let to = &mut dst[y * dst_stride + x * 4..][..width * 4];
+			let (from, _) = from.as_chunks::<{ Self::PIXEL }>();
+			let (to, _) = to.as_chunks_mut::<4>();
+			for (&[r0, r1, g0, g1, b0, b1, ..], to) in from.iter().zip(to) {
+				let byte = |channel| self.bytes[usize::from(u16::from_le_bytes(channel))];
+				*to = [byte([b0, b1]), byte([g0, g1]), byte([r0, r1]), 255];
+			}
 		}
 	}
 }
@@ -377,6 +429,49 @@ mod tests {
 		rotate(&src, 16, w, h, Rotation::Rotate90, rect, &mut dst, 12);
 		let changed = dst.chunks(4).filter(|p| p[2] != 0xee).count();
 		assert_eq!(changed, 2);
+	}
+
+	/// scRGB pixels as duplication lays them out, from half float bits.
+	fn scrgb(pixels: &[[u16; 4]]) -> Vec<u8> {
+		pixels
+			.iter()
+			.flatten()
+			.flat_map(|bits| bits.to_le_bytes())
+			.collect()
+	}
+
+	#[test]
+	fn scrgb_becomes_bgra() {
+		// Half floats: 1 = 0x3c00, 0.5 = 0x3800, 2.5 = 0x4100, −1 = 0xbc00.
+		let src = scrgb(&[
+			[0x3c00, 0x3800, 0, 0x3c00], // orange: channels swap, light encodes
+			[0x4100, 0xbc00, 0x7e00, 0], // too bright, out of gamut, NaN
+		]);
+		let all = Rect { x: 0, y: 0, width: 2, height: 1 };
+		let mut dst = [0; 8];
+		ScRgb::new(1.0).convert(&src, 16, all, &mut dst, 8);
+		assert_eq!(dst, [0, 188, 255, 255, 0, 0, 255, 255]);
+	}
+
+	#[test]
+	fn hdr_desktops_keep_sdr_white_white() {
+		// SDR white at 200 nits is scRGB 2.5; half its light is 1.25 (0x3d00).
+		let src = scrgb(&[[0x4100; 4], [0x3d00; 4]]);
+		let all = Rect { x: 0, y: 0, width: 2, height: 1 };
+		let mut dst = [0; 8];
+		ScRgb::new(2.5).convert(&src, 16, all, &mut dst, 8);
+		assert_eq!(dst, [255, 255, 255, 255, 188, 188, 188, 255]);
+	}
+
+	#[test]
+	fn scrgb_converts_only_its_rect_across_padded_rows() {
+		// A 3 × 2 white image, 8 bytes of padding after each row.
+		let src = scrgb(&[[0x3c00; 4]; 8]);
+		let mut dst = [0xee; 24];
+		let rect = Rect { x: 1, y: 1, width: 2, height: 1 };
+		ScRgb::new(1.0).convert(&src, 32, rect, &mut dst, 12);
+		assert_eq!(dst[..16], [0xee; 16]);
+		assert_eq!(dst[16..], [255; 8]);
 	}
 
 	#[test]
