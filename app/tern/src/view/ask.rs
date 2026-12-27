@@ -19,8 +19,8 @@
 //! Each message box's answer runs `answer` with what it asked.
 //!
 //! Every message box Tern shows goes through [`message_box_then`]: a Linux
-//! window, and any window whose system has none to show, draws it as an
-//! alert over the panel instead. What a close or quit asks goes through
+//! window, and any window whose system has none to show (Android), draws it
+//! as an alert over the panel instead. What a close or quit asks goes through
 //! [`message_box_once`], so asking to close again opens no second question.
 //! Only [`super::hangs`] asks the system first everywhere
 //! ([`system_box_then`]).
@@ -74,6 +74,16 @@ impl Reaction for AskView {
 
 	fn react(app: &mut Tern, _owner: NodeId, _props: &(), _change: Change) {
 		sync(app);
+	}
+}
+
+/// What a question lies over: the panel, or the whole screen on a phone,
+/// whose open drawer slides the panel away with the window card.
+const fn over(app: &Tern) -> NodeId {
+	if super::phone::on(app) {
+		app.ui.body()
+	} else {
+		app.regions.panel
 	}
 }
 
@@ -524,13 +534,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
-	// The phone drawer moves the entire stage aside. Its close actions can
-	// keep it open, so the alert must stay over the viewport, not the stage.
-	let scope = if super::phone::on(app) {
-		app.ui.body()
-	} else {
-		app.regions.panel
-	};
+	let scope = over(app);
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
 		.icon(if ends { Icon::Warn } else { Icon::Info })
@@ -870,7 +874,7 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 	if let Some(open) = app.asks.pairing.take() {
 		open.close(&mut app.ui);
 	}
-	let panel = app.regions.panel;
+	let scope = over(app);
 	let handle = Dialog::new(tr!("stage.ask.pair_with", name = AsRef::<str>::as_ref(&name)))
 		.alert()
 		.icon(Icon::Smartphone)
@@ -892,7 +896,7 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 				</div>
 			);
 		})
-		.open(&mut app.ui, panel);
+		.open(&mut app.ui, scope);
 	app.asks.pairing = Some(handle);
 }
 
@@ -970,8 +974,8 @@ pub fn message_box_once(
 /// A Linux window asks in an alert Tern draws instead ([`drawn`]): a
 /// `zenity` or `kdialog` box is a window of its own (`zenity` 4 takes no
 /// parent, a Wayland window has none to give), which can open behind Tern's.
-/// So does any other window whose system has no box to show
-/// ([`system_box_then`]).
+/// So does any other window whose system has no box to show, Android's
+/// included ([`system_box_then`]).
 pub fn message_box_then(
 	app: &mut Tern,
 	question: impl Into<Question>,
@@ -1107,7 +1111,8 @@ fn drawn(app: &mut Tern, question: Question, then: impl FnOnce(&mut Tern, Dialog
 			});
 		}
 	});
-	let handle = dialog.open(&mut app.ui, app.regions.panel);
+	let scope = over(app);
+	let handle = dialog.open(&mut app.ui, scope);
 	state.handle.set(Some(handle));
 }
 
@@ -1208,6 +1213,44 @@ mod tests {
 			Some(Running { line: String::from("sleep 300"), started: web_time::Instant::now() });
 		assert!(pane.runs_program());
 		app
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn a_phone_warning_keeps_its_destructive_action_legible_in_light_mode() {
+		use stencil_ui::{color::Rgba, css::Property};
+
+		use crate::settings::ThemePref;
+
+		let mut app = sleeping(ConfirmClose::RunningPrograms);
+		app.session.settings.theme = ThemePref::Light;
+		app.apply_theme(false);
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		super::super::phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone shell");
+		Command::ClosePane.run(&mut app);
+		app.render();
+		app.ui.update(0.0);
+		let [button] = app
+			.ui
+			.query_all(".mdl-alert .mdl-go.bad")
+			.expect("a selector")[..]
+		else {
+			panic!("one destructive action");
+		};
+		let computed = &app.ui.node(button).style().computed;
+		let ink = computed.color(Property::Color);
+		let tint = computed.color(Property::BackgroundColor);
+		// The phone button's translucent tint over a white sheet.
+		let bg = Rgba::WHITE
+			.premultiply()
+			.lerp(tint.with_alpha(1.0).premultiply(), tint.a());
+		let contrast = ink
+			.to_rgba8()
+			.rgb()
+			.contrast(bg.unpremultiply().to_rgba8().rgb());
+		assert!(contrast >= 4.5, "warning button contrast {contrast:.2}:1 < 4.5:1");
 	}
 
 	#[test]

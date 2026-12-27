@@ -1661,8 +1661,9 @@ fn with_inner<R>(app: &mut Tern, render: bool, f: impl FnOnce(&mut Window, &mut 
 	out
 }
 
-/// When to poll next, as a real instant. A callback can queue events
-/// after the poll took its batch, or outside a poll altogether.
+/// When to poll next, as a real instant: at once for queued events, else when
+/// the plugins' earliest timer or budget notice is due. A callback can queue
+/// events after the poll took its batch, or outside a poll altogether.
 fn poll_deadline(app: &Tern, real: Instant) -> Option<Instant> {
 	if !app.session.plugin.events.is_empty() {
 		return Some(real);
@@ -1682,7 +1683,7 @@ fn poll_deadline(app: &Tern, real: Instant) -> Option<Instant> {
 					at
 				}
 			});
-			timer.into_iter().chain(p.vm.pause_end())
+			timer.into_iter().chain(p.vm.notice_deadline())
 		})
 		.min()
 }
