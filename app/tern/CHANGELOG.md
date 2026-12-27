@@ -29,6 +29,7 @@ versions (`src/changelog.rs`).
 - Scrolling back down in a terminal app could replace its fixed header with a line from scrollback
 - Panes could be missing after a session daemon restart when an earlier update had failed to switch the daemon to the new build
 - An update could end your programs when the session daemon was slow to save its sessions
+- The session daemon could keep using more memory while programs printed output faster than Tern could save it
 - Password and secret fields could leak their text into surrounding accessibility labels and descriptions
 - Compare with disk: Take disk could join two lines, or do nothing, at the end of a file without a final newline
 - Damaged session snapshots that report impossible text lengths are refused instead of being restored as wrong text

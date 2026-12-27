@@ -3663,6 +3663,63 @@ fn run_until(
 	panic!("timed out; heard {seen:?}");
 }
 
+#[test]
+fn a_stalled_writer_leaves_changes_in_the_daemon_until_the_next_snapshot() {
+	let dir = tempfile::tempdir().expect("run dir");
+	let (_wakeup, notes) = channel().expect("channel");
+	let path = dir.path().join("daemon.state");
+	let mut daemon =
+		Daemon::new(&dir.path().join("daemon.sock"), Store::new(Some(path.clone())), notes);
+	let writer = daemon.saves.store.connect_writer();
+	daemon
+		.windows
+		.layouts
+		.insert(String::new(), "initial".into());
+	daemon.saves.relaid = true;
+	daemon.autosave();
+
+	let retired = dir.path().join("old.snap");
+	std::fs::write(&retired, b"cold").expect("snapshot");
+	daemon.saves.retire_snapshots.push(retired.clone());
+	fed_pane(&mut daemon, 1, "");
+	fed_pane(&mut daemon, 2, "");
+	fed_pane(&mut daemon, 3, "");
+	written(&mut daemon, 2, b"only once");
+	for n in 0..1000 {
+		written(&mut daemon, 1, format!("\r{n}").as_bytes());
+		daemon.windows.layouts.insert(String::new(), n.to_string());
+		daemon.saves.relaid = true;
+		daemon.saves.resume_dirty = true;
+		daemon.autosave();
+	}
+	assert!(retired.exists());
+	let (_, first) = writer.try_recv().expect("first snapshot");
+	let state::StateUpdateKind::Delta(first) = first.kind else {
+		panic!("expected the original layout");
+	};
+	assert_eq!(first.layouts[""], "initial");
+	daemon.panes.remove(&3);
+	let expected = daemon.state().expect("live panes");
+	daemon.autosave();
+	let (_, deferred) = writer.try_recv().expect("deferred changes");
+	drop(writer);
+	daemon.saves.store.close();
+	daemon.saves.store.save(deferred);
+	daemon.saves.store.close();
+	let latest = state::read_state(&path).expect("deferred changes saved");
+	assert_eq!(latest.layouts[""], "999");
+	assert_eq!(latest.panes.len(), 2);
+	for pane in &expected.panes {
+		let saved = latest
+			.panes
+			.iter()
+			.find(|p| p.pane == pane.pane)
+			.expect("saved");
+		assert_eq!(saved.screen, pane.screen);
+	}
+	assert!(!retired.exists());
+}
+
 /// A spawn of a running pane's id (a window that took the running pane
 /// for one never started) fails and leaves its program running, still
 /// reading its input; once killed, the id starts a fresh program.
