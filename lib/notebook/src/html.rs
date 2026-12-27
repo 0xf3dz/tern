@@ -1254,6 +1254,11 @@ mod tests {
 	fn script_detection() {
 		assert!(has_script(&parse("<b onclick>no value is still a handler</b>")));
 		assert!(has_script(&parse("<div><script>x()</script></div>")));
+		assert!(has_script(&parse("<svg><ScRiPt/></svg>")));
+		assert!(has_script(&parse("<math><IFRAME/></math>")));
+		assert!(has_script(&parse("<svg><g><Object/></g></svg>")));
+		assert!(has_script(&parse("<math><Embed/></math>")));
+		assert!(!has_script(&parse("<svg><linearGradient/></svg>")));
 		assert!(has_script(&parse("<img src=x onerror=\"alert(1)\">")));
 		assert!(has_script(&parse("<a href=\" Java\tScript:alert(1)\">x</a>")));
 		assert!(has_script(&parse("<iframe src=\"https://x\"></iframe>")));
