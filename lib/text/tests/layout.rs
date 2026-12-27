@@ -1567,6 +1567,38 @@ fn ink_box(pixels: &[[u8; 4]], width: usize, pen: [i32; 2]) -> (i32, i32, u32, u
 	(x0 - pen[0], pen[1] - y0, (x1 - x0) as u32, (y1 - y0) as u32)
 }
 
+#[cfg(not(coretext))]
+fn gid(fonts: &mut FontSystem, family: &str, ch: &str, italic: bool) -> (u32, u16) {
+	let style = TextStyle { families: vec![Family::Named(family.into())], italic, ..sans(50.0) };
+	let paragraph = layout(fonts, &text(ch, &style), None, &ParagraphStyle::default());
+	let run = &paragraph.lines[0].runs[0];
+	(run.font, run.glyphs[0].glyph)
+}
+
+#[cfg(not(coretext))]
+#[test]
+fn oversized_svg_glyph_uses_outline_ink() {
+	let mut fonts = fonts();
+	let plain = std::fs::read(Path::new(FONTS).join("Excalifont-Regular.ttf")).unwrap();
+	let (_, a) = gid(&mut fonts, "Excalifont", "A", false);
+	// At 64 px per em the rectangle fills 2048 rows before atlas padding.
+	let em = u32::from(units_per_em(&plain));
+	let svg = format!(
+		r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="{em}" height="{}"/></svg>"#,
+		em * 32,
+	);
+	let font = with_svg_table(&plain, &[(&[(a, a)], svg)]);
+	fonts
+		.add_face_data("SVG Test", font, (400.0, 400.0), false)
+		.unwrap();
+	let (font, glyph) = gid(&mut fonts, "SVG Test", "A", false);
+	let (_, extent) = fonts.vector_color_svg(font, glyph, 64.0).unwrap();
+	assert!(extent.h > 2048.0, "{extent:?}");
+	let ink = fonts.ink(font, glyph).unwrap();
+	assert!(ink.y < 0.0, "the A outline reaches above the baseline: {ink:?}");
+	assert_eq!(fonts.ink_across(font, glyph, 16.0, 17.0), None);
+}
+
 /// OpenType SVG glyphs draw in color on the GPU on the portable backend:
 /// one document shared by two glyphs renders only each glyph's `glyph{id}`
 /// element, its `viewBox` mapped onto the em square; a single-glyph document
@@ -1588,12 +1620,6 @@ fn opentype_svg_glyphs_draw_in_color_on_the_gpu() {
 	let mut renderer = gfx::Renderer::new(&gpu);
 	let mut fonts = fonts();
 	let plain = std::fs::read(Path::new(FONTS).join("Excalifont-Regular.ttf")).unwrap();
-	let gid = |fonts: &mut FontSystem, family: &str, ch: &str, italic: bool| {
-		let style = TextStyle { families: vec![Family::Named(family.into())], italic, ..sans(50.0) };
-		let paragraph = layout(fonts, &text(ch, &style), None, &ParagraphStyle::default());
-		let run = &paragraph.lines[0].runs[0];
-		(run.font, run.glyphs[0].glyph)
-	};
 	let [a, b, c] = ["A", "B", "C"].map(|ch| gid(&mut fonts, "Excalifont", ch, false).1);
 	let upem = units_per_em(&plain);
 	let shared = format!(
