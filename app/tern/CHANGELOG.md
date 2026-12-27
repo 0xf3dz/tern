@@ -36,6 +36,7 @@ versions (`src/changelog.rs`).
 - Close block shortcuts close the focused pane, then its tab if empty, and the window if it was the last tab
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
+- In many themes, running dots, timers and progress are blue or cyan instead of orange, so they no longer look like warnings
 
 #### iOS & Android
 
@@ -44,6 +45,11 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Code blocks in the Reader and Spine chat styles show their language as an icon in its GitHub color, and Copy and Run as icons that slide out on hover in Spine
+
+#### Tabs
+
+- Working tabs have a color of their own, easy to tell from failed or waiting ones, and an agent that finished out of sight keeps a green check until you view it
+- The Agents widget and omp's agent tray show working in the same color as tabs
 
 ### Fixed
 
@@ -78,10 +84,16 @@ versions (`src/changelog.rs`).
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
+- The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
 
 #### Plugins
 
 - Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
+
+#### Tabs
+
+- A tab didn't show that its agent rang the bell when you had already seen that agent finish
+- A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
 
 ## 1.0.5
 
