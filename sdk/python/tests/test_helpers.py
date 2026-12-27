@@ -141,6 +141,20 @@ def test_ask_is_dismissed_by_escape_and_ctrl_c_or_d(connected: Session, term: Te
 
 
 @pytest.mark.parametrize(
+    ("depth", "want"), [(float("inf"), 128), (10**18, 128), (2, 4), (-1, 0), (float("nan"), 0)]
+)
+def test_plain_bounds_shell_depth(depth: float, want: int) -> None:
+    rows = [{"depth": depth, "segments": [{"text": "x"}]}]
+    node = {"id": "s", "k": "shell", "p": {"presentation": {"rows": rows}}}
+    assert tern_sdk.plain({"main": node}) == " " * want + "x"
+
+
+@pytest.mark.parametrize(("length", "want"), [(10**18, "12__________"), (4, "12__"), (-1, "1")])
+def test_plain_bounds_otp_length(length: int, want: str) -> None:
+    assert tern_sdk.plain({"main": {"id": "o", "k": "otp", "p": {"length": length, "text": "12"}}}) == want
+
+
+@pytest.mark.parametrize(
     ("text", "want"),
     [
         ("\x1b]52;c;aGk=\x07hello\x9b31mred\r", "hellored"),

@@ -608,7 +608,7 @@ def _select_shown(p: Mapping[str, Json]) -> str:
 
 def _otp(p: Mapping[str, Json]) -> str:
     length = p.get("length")
-    cells = length if isinstance(length, int) and not isinstance(length, bool) else 6
+    cells = min(max(length, 1), 12) if isinstance(length, int) and not isinstance(length, bool) else 6
     text = _text(p.get("text"))[:cells]
     mask = p.get("mask")
     if mask is True:
@@ -729,7 +729,7 @@ def _shell(p: Mapping[str, Json]) -> list[str]:
         if view == "raw":
             return prefix + command
         depth = value.get("depth")
-        indent = "  " * max(0, int(depth)) if isinstance(depth, (int, float)) else ""
+        indent = "  " * int(min(max(0, depth), 64)) if isinstance(depth, (int, float)) else ""
         meta = _text(value.get("meta"))
         return prefix + indent + command + (f"  {meta}" if meta else "")
 
