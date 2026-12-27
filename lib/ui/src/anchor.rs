@@ -622,75 +622,55 @@ pub fn adjust(doc: &mut Document) -> bool {
 		if !doc.contains(c) || !doc.nodes[c].layout.has_box {
 			continue;
 		}
-		let Some(a) = doc.anchors.get(&c) else {
+		// An offset write at zero drops the anchor. Keep it here until
+		// the layout settles and we know whether the top is final.
+		let Some(mut a) = doc.anchors.remove(&c) else {
 			continue;
 		};
 		// An anchor on nothing (a line past all content) holds still.
 		let delta = if a.node.is_none() && a.slots.is_empty() {
 			Some(0.0)
 		} else {
-			moved(doc, c, a)
+			moved(doc, c, &a)
 		};
-		let (line, held) = (a.line, a.held);
-		let line = line + delta.unwrap_or(0.0);
-		if held {
-			if let Some(a) = doc.anchors.get_mut(&c) {
-				a.line = line;
+		a.line += delta.unwrap_or(0.0);
+		if !a.held {
+			// A temporarily missing row can return before the batch commits.
+			if doc.layout_batch > 0 && delta.is_none() {
+				doc.anchors.insert(c, a);
+				continue;
 			}
-		} else {
-			// Intermediate fits can temporarily shorten the document, and
-			// so does a layout a window or measurement check still follows
-			// (a batch's commit first lays out on the sizes its fits left
-			// unpublished). Only the settled, committed layout may clamp
-			// away the reading position.
+			// A provisional layout can put the reading line above the
+			// scrollport. Clamp the visible offset but keep the full delta.
 			let settled = doc.layout_batch == 0 && !doc.needs_flush() && !doc.visibility.pending();
-			let (x, y) = {
-				let s = doc.nodes[c].scroll;
-				(s.x, s.y)
-			};
-			let to = if settled {
-				line.clamp(0.0, doc.max_scroll(c)[1])
-			} else {
-				line.max(0.0)
-			};
-			if to != y {
-				doc.set_scroll_offset(c, x, to);
-				crate::input::anchored(doc, c, Vec2::new(0.0, to - y));
+			if settled {
+				a.line = a.line.clamp(0.0, doc.max_scroll(c)[1]);
+			}
+			let scroll = doc.nodes[c].scroll;
+			let to = a.line.max(0.0);
+			if to != scroll.y {
+				doc.set_scroll_offset(c, scroll.x, to);
+				crate::input::anchored(doc, c, Vec2::new(0.0, to - scroll.y));
 			}
 			if settled {
 				doc.clamp_scroll_offset(c);
-				// Settled at its top (a reveal's held line the committed
-				// range left no room for), it anchors nothing, as the offset
-				// write landing there would have dropped it.
 				if doc.nodes[c].scroll[1] <= 0.0 {
-					doc.anchors.remove(&c);
 					continue;
 				}
 			}
-			// The offset write may have dropped it (at offset 0) or marked
-			// it stale: it is still the anchor.
-			let Some(a) = doc.anchors.get_mut(&c) else {
-				continue;
-			};
-			a.line = to;
-			a.stale = false;
 		}
 		if delta.is_none() {
 			// Nothing it held is left. A held line on a list whose items all
 			// went (another document shown in its place) lets go; else the
 			// line stays and an anchor is chosen again there.
-			if held && doc.anchors.get(&c).is_some_and(|a| !a.slots.is_empty()) {
-				doc.anchors.remove(&c);
-			} else if let Some(a) = doc.anchors.get_mut(&c) {
+			if !a.held || a.slots.is_empty() {
 				a.stale = true;
+				doc.anchors.insert(c, a);
 				reselect = true;
 			}
 			continue;
 		}
 		// Place what it holds as laid out now.
-		let Some(mut a) = doc.anchors.remove(&c) else {
-			continue;
-		};
 		if let Some(node) = a.node {
 			if standing(doc, c, node) && follows_slots(doc, node, &a.slots) {
 				a.top = doc.offset_in(node, c)[1] + a.edge * doc.nodes[node].layout.height;

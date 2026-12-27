@@ -62,6 +62,7 @@ versions (`src/changelog.rs`).
 - Text typed in a remote chat while offline could disappear if the connection dropped again just after reconnecting
 - A damaged file signature received while syncing with another computer could make Tern send an invalid range of changes or stop unexpectedly
 - Mermaid diagrams could be unreadable in floating panels, and a rebuilt PDF could jump back to the first page or keep old Find matches
+- A list could jump to the top or show a different row when an update briefly hid content at or above the reading position
 - Pressing Escape with a status bar widget card open went to the terminal instead of closing the card, and long explanations ran past the card's edge
 - Settings choices, buttons and titles could be cut off or overlap in tight layouts, and the widget editor's bar preview could keep the previous style
 - Panes a Tailscale user started through the `tern web serve` scripting API named you instead of them in `tern whoami`

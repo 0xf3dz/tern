@@ -106,6 +106,28 @@ fn content_growing_inside_a_box_that_clips_but_fits_leaves_what_shows_in_place()
 }
 
 #[test]
+fn a_layout_batch_keeps_the_reading_position_while_rows_are_hidden() {
+	// The line reaches zero, goes above it, or loses its row briefly.
+	for (hidden, gap) in [(5, ""), (5, "margin-bottom:15px"), (6, "")] {
+		let (mut d, s, rows) = list();
+		d.set_style(rows[4], gap);
+		d.scroll_to(s, 0.0, 200.0, ScrollBehavior::Instant);
+		d.flush();
+		d.begin_layout_batch();
+		for &row in &rows[..hidden] {
+			d.set_style(row, "display:none");
+		}
+		d.flush();
+		for &row in &rows[..hidden] {
+			d.set_style(row, "");
+		}
+		d.set_style(rows[4], gap);
+		d.end_layout_batch();
+		assert_eq!(d.node(s).scroll[1], 200.0, "{hidden} hidden rows, gap {gap:?}");
+	}
+}
+
+#[test]
 fn a_layout_batch_clamps_only_to_the_committed_scroll_range() {
 	let (mut d, s, rows) = list();
 	d.scroll_to(s, 0.0, 1600.0, ScrollBehavior::Instant);
