@@ -2354,6 +2354,7 @@ mod tests {
 		// follows it stays.
 		for (text, len) in [
 			("repeat(9999, 1px)", 9_999),
+			("repeat(10001, 1px)", 10_000),
 			("repeat(2147483647, 1px)", 10_000),
 			("5px repeat(2147483647, 1px 2px)", 10_000),
 			("repeat(2147483647, 1px) repeat(2147483647, 2px)", 10_000),
