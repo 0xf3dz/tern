@@ -51,10 +51,18 @@ const CHECK_MARKS: Readonly<Record<string, string>> = {
 /** Slider units written against their number (`72%`); any other follows a space (`13 px`). */
 const ATTACHED_UNITS = ['%', '‰', '°', '×', 'x', '′', '″', "'", '"'];
 
-/** CSI, OSC and other escape sequences, for stripping ANSI text. */
-const ESCAPES =
+/**
+ * Escape sequences (a cut one up to the end) and control characters other
+ * than `\n` and `\t`, as the Rust SDK strips them.
+ */
+const CONTROLS =
    // oxlint-disable-next-line no-control-regex
-   /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]*[0-~])/g;
+   /\x1b(?:\[[^@-~]*[@-~]?|[\]_PX^][^\x07\x1b\x9c]*(?:\x1b(?!\\)[^\x07\x1b\x9c]*)*(?:\x07|\x9c|\x1b\\)?|[ -/]+[0-~]?|[^])?|[\0-\x08\x0b-\x1f\x7f-\x9f]/g;
+
+/** `text` without escape sequences and control characters. */
+function strip(text: string): string {
+   return text.replace(CONTROLS, '');
+}
 
 /** The plain text of spans or a string. */
 function spansText(value: Json | undefined): string {
@@ -397,13 +405,11 @@ class Plain {
          case 'math':
             return prop(p, 'text').split('\n');
          case 'ansi':
-            return prop(p, 'text').replace(ESCAPES, '').split(/\r?\n/);
+            return strip(prop(p, 'text')).split('\n');
          case 'rows': {
             const lines = p['lines'];
             return Array.isArray(lines)
-               ? lines
-                    .filter(line => typeof line === 'string')
-                    .map(line => line.replace(ESCAPES, ''))
+               ? lines.filter(line => typeof line === 'string').map(strip)
                : [];
          }
          case 'diff': {
@@ -916,6 +922,7 @@ export function plain(view: Renderable, cols = 80): string {
    const regions = View.from(view).regions.filter((tree): tree is Tree => tree !== undefined);
    return regions
       .flatMap(region => renderer.all(region.children))
+      .map(strip)
       .join('\n')
       .replace(/[ \t]+$/gm, '');
 }

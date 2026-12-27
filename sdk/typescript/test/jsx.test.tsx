@@ -494,6 +494,16 @@ describe('plain', () => {
    test('ansi escapes are stripped', () => {
       expect(plain([ui.ansi('\x1b[31mred\x1b[0m\r\nnext')])).toBe('red\nnext');
    });
+   test('no kind lets a control sequence through', () => {
+      const osc = '\x1b]52;c;aGk=\x07';
+      expect(plain([ui.text(`${osc}a\x9b31mb\tc`), ui.md(`d\n\x1b]2;cut`), ui.code('e')])).toBe(
+         'a31mb\tc\nd\n\ne'
+      );
+      expect(plain([ui.badge(`${osc}ok`)])).toBe('[ok]');
+      expect(plain([ui.ansi('\x1b\x1b[0m]52;c;aGk=\x07\x9d52;c;aGk=\x9c')])).toBe(
+         '[0m]52;c;aGk=52;c;aGk='
+      );
+   });
    test('sizes that are no width are drawn all the same', () => {
       for (const cols of [-1, 0, Number.NaN]) {
          expect(plain([ui.rule()], cols)).toBe('-'.repeat(40));
