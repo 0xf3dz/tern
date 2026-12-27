@@ -155,6 +155,48 @@ pub(super) async fn login_session(
 	Ok(Attached { daemon: UnixStream::from_std(stream)?, login: Some(child) })
 }
 
+/// Applies the system service's PAM account policy to an authenticated update.
+#[cfg(unix)]
+pub(super) async fn check_update_account(
+	server: &Server,
+	authed: &Authed,
+	peer: &PeerAddr,
+) -> io::Result<()> {
+	let pam = server.pam().map_err(io::Error::other)?;
+	let mut command = login_command(&authed.account.name, &peer.origin(), pam)?;
+	// A PAM module may block. The handshake bounds the wait and dropping
+	// the command's future kills the helper, leaving the event loop free.
+	let output = command
+		.arg("--account-only")
+		.stdin(Stdio::null())
+		.kill_on_drop(true)
+		.output()
+		.await?;
+	if output.status.success() {
+		return Ok(());
+	}
+	let reply = String::from_utf8_lossy(&output.stdout);
+	let why = reply.trim_end().strip_prefix("error ");
+	Err(io::Error::other(
+		why.map_or_else(|| format!("login helper exited with {}", output.status), str::to_owned),
+	))
+}
+
+/// Builds the helper command shared by account checks and full logins.
+#[cfg(unix)]
+fn login_command(user: &str, from: &str, pam: Pam) -> io::Result<Command> {
+	let pam = match pam {
+		Pam::Required => "required",
+		Pam::Optional => "optional",
+	};
+	let mut command = Command::new(std::env::current_exe()?);
+	command
+		.args(["remote", "login", "--user", user, "--from", from, "--pam", pam])
+		.stdout(Stdio::piped())
+		.stderr(Stdio::inherit());
+	Ok(command)
+}
+
 /// Starts `tern remote login` for `user` and waits for its `ready SOCKET`.
 #[cfg(unix)]
 #[tracing::instrument(level = "debug", skip_all, name = "remote_login_helper")]
@@ -164,27 +206,8 @@ async fn login_helper(
 	identity: &str,
 	pam: Pam,
 ) -> io::Result<(PathBuf, Child)> {
-	let pam = match pam {
-		Pam::Required => "required",
-		Pam::Optional => "optional",
-	};
-	let mut command = Command::new(std::env::current_exe()?);
-	command
-		.args([
-			"remote",
-			"login",
-			"--user",
-			user,
-			"--from",
-			from,
-			"--identity",
-			identity,
-			"--pam",
-			pam,
-		])
-		.stdin(Stdio::piped())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::inherit());
+	let mut command = login_command(user, from, pam)?;
+	command.args(["--identity", identity]).stdin(Stdio::piped());
 	// SAFETY: `restore` is async-signal-safe. The helper finds (and gives
 	// the user's daemon) the service's open-file limit, not the one this
 	// process raised to.

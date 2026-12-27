@@ -109,6 +109,10 @@ versions (`src/changelog.rs`).
 
 - Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
 
+#### Remote
+
+- Accounts denied by the host’s login policy can no longer update the system service over the link
+
 #### Tabs
 
 - An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status

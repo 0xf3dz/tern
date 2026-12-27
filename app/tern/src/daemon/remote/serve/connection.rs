@@ -15,7 +15,7 @@ use stencil_net::{
 use stencil_os::user::Account;
 
 #[cfg(unix)]
-use super::attach::login_session;
+use super::attach::{check_update_account, login_session};
 use super::{
 	Mode, Server,
 	attach::{Attached, own_daemon},
@@ -219,9 +219,9 @@ pub(super) async fn preauth(
 }
 
 /// Authenticates `conn` from `peer` once the gate's handshake is done:
-/// takes the control stream and runs [`authenticate`] on it; on failure counts
-/// it, logs the decision and sends the delayed denial (`Err` with the
-/// decision, or `None` when the connection closed before there was one).
+/// proves the client identity and checks the account for system updates.
+/// Counts, logs and returns refusals after sending the delayed denial.
+/// Returns `Err(None)` if the connection closed before a decision.
 async fn sign_in(
 	server: &Arc<Server>,
 	conn: Conn,
@@ -232,10 +232,16 @@ async fn sign_in(
 		return Err(None);
 	};
 	let mut attempt = Attempt::default();
-	let outcome = tokio::time::timeout(
-		HANDSHAKE,
-		authenticate(server, &conn, &peer, &mut send, &mut recv, &mut attempt),
-	)
+	let outcome = tokio::time::timeout(HANDSHAKE, async {
+		let authed = authenticate(server, &conn, &peer, &mut send, &mut recv, &mut attempt).await?;
+		#[cfg(unix)]
+		if authed.update && matches!(server.mode, Mode::System { .. }) {
+			check_update_account(server, &authed, &peer)
+				.await
+				.map_err(|error| Cause::UpdateAccount(error.to_string()))?;
+		}
+		Ok(authed)
+	})
 	.await
 	.unwrap_or_else(|_| Err(Cause::Handshake(String::from("handshake timed out"))));
 	match outcome {
