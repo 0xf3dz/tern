@@ -119,6 +119,7 @@ versions (`src/changelog.rs`).
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
 - The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
+- Selecting chat text with a finger stopped at the pane's top and bottom edges instead of scrolling to select more
 
 #### Plugins
 
