@@ -129,6 +129,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			}
 			true
 		},
+		FileEvent::Moved { doc, to } => doc_moved(app, doc, &to),
 		FileEvent::Chunk { doc, offset, text, done, total } => {
 			let Some(d) = app.files.doc_mut(doc) else {
 				return false;
@@ -195,6 +196,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				reopened(app, doc, mine, now);
 			}
 			recover_note(app, doc);
+			settle(app, doc, now);
 			wiki::loaded(app, doc, now);
 			true
 		},

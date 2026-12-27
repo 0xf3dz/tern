@@ -46,6 +46,9 @@
 //!   a hub that no longer holds that history answers as it answers an open,
 //!   with a new replica. A window that held text of a note the lost buffer had
 //!   not written gives it back with [`Request::Recover`].
+//! - The window that renamed or moved a file or folder says so with
+//!   [`Request::Moved`]: the hub's buffers follow, each window showing one gets
+//!   its [`Reply::Meta`] with the new path, then the asker [`Reply::Moved`].
 //!
 //! - Once a file is loaded the hub reads its stored versions in its git
 //!   checkout and sends [`Reply::Git`] (`None` outside one), then again
@@ -444,6 +447,21 @@ pub enum Request {
 		/// The note's path.
 		path: String,
 	},
+	/// A file or folder was renamed or moved from `from` to `to`: the buffers
+	/// of the files there follow, in every window, then [`Reply::Moved`] with
+	/// `id`. Sent again after a dropped link until answered; a rename taken
+	/// before, or undone since, moves nothing. Sent to hubs from
+	/// [`MOVED_LEVEL`] on.
+	///
+	/// [`MOVED_LEVEL`]: crate::daemon::wire::MOVED_LEVEL
+	Moved {
+		/// The window's id for the answer.
+		id:   u64,
+		/// The old path, absolute.
+		from: String,
+		/// The new path, absolute.
+		to:   String,
+	},
 	/// Stage one hunk of `handle`'s text into its repository's index:
 	/// `hunk` is the unified-diff hunk against the index (`@@ … @@` and its
 	/// lines). The hub answers with fresh [`Reply::Git`] bases (unchanged
@@ -687,6 +705,11 @@ pub enum Reply {
 		/// The buffer's version.
 		version: u64,
 	},
+	/// The buffers follow what [`Request::Moved`] `id` renamed.
+	Moved {
+		/// The request.
+		id: u64,
+	},
 	/// `handle`'s stored versions in its repository (first read, or the
 	/// index or `HEAD` changed them); `None`: it is in no repository, is
 	/// untracked or too large.
@@ -835,6 +858,9 @@ impl From<&Request> for pb::Request {
 			Request::Close { handle } => Kind::Close(w::Close { handle: *handle }),
 			Request::Stat { id, path } => Kind::Stat(w::Stat { id: *id, path: path.clone() }),
 			Request::DeleteNote { path } => Kind::DeleteNote(w::DeleteNote { path: path.clone() }),
+			Request::Moved { id, from, to } => {
+				Kind::Moved(w::Moved { id: *id, from: from.clone(), to: to.clone() })
+			},
 			Request::Stage { handle, hunk } => {
 				Kind::Stage(w::Stage { handle: *handle, hunk: hunk.clone() })
 			},
@@ -941,6 +967,7 @@ impl TryFrom<pb::Request> for Request {
 			Kind::Close(m) => Self::Close { handle: m.handle },
 			Kind::Stat(m) => Self::Stat { id: m.id, path: m.path },
 			Kind::DeleteNote(m) => Self::DeleteNote { path: m.path },
+			Kind::Moved(m) => Self::Moved { id: m.id, from: m.from, to: m.to },
 			Kind::Stage(m) => Self::Stage { handle: m.handle, hunk: m.hunk },
 			Kind::Watch(m) => Self::Watch { id: m.id, path: m.path },
 			Kind::Unwatch(m) => Self::Unwatch { id: m.id },
@@ -1064,6 +1091,7 @@ impl From<&Reply> for pb::Reply {
 			Reply::Resumed { id, handle, version } => {
 				Kind::Resumed(w::Resumed { id: *id, handle: *handle, version: *version })
 			},
+			Reply::Moved { id } => Kind::Moved(w::Moved { id: *id }),
 			Reply::Git { handle, bases, staged } => {
 				let (staged, why) = match staged {
 					None => (w::Staged::None, String::new()),
@@ -1207,6 +1235,7 @@ impl TryFrom<pb::Reply> for Reply {
 				error: Error::try_from(m.error.ok_or(DecodeError::Malformed)?)?,
 			},
 			Kind::Resumed(m) => Self::Resumed { id: m.id, handle: m.handle, version: m.version },
+			Kind::Moved(m) => Self::Moved { id: m.id },
 			Kind::Git(m) => Self::Git {
 				handle: m.handle,
 				bases:  m.bases.map(GitBases::from),
@@ -1786,6 +1815,7 @@ mod tests {
 			Request::Close { handle: 17 },
 			Request::Stat { id: 18, path: String::from("/d") },
 			Request::DeleteNote { path: String::from("note:0123abcd") },
+			Request::Moved { id: 32, from: String::from("/old"), to: String::from("/new") },
 			Request::Stage { handle: 19, hunk: String::from("@@ -1,1 +1,1 @@\n-a\n+b\n") },
 			Request::Watch { id: 20, path: String::from("/f.pdf") },
 			Request::Unwatch { id: 20 },
@@ -1928,6 +1958,7 @@ mod tests {
 			Reply::Failed { id: 23, error: Error::TooLarge(25) },
 			Reply::Resumed { id: 26, handle: 27, version: 28 },
 			Reply::Git { handle: 29, bases: None, staged: None },
+			Reply::Moved { id: 32 },
 			Reply::Git {
 				handle: 30,
 				bases:  Some(GitBases {

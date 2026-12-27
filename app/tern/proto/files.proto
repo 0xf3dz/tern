@@ -289,6 +289,14 @@ message Request {
   message DeleteNote {
     string path = 1;
   }
+  // A file or folder was renamed or moved from `from` to `to` (absolute, on
+  // the hub's host): its buffers follow. `Reply.Moved` with `id` once they
+  // did.
+  message Moved {
+    uint64 id = 1;
+    string from = 2;
+    string to = 3;
+  }
   // Stage one hunk of a file's text into its repository's index.
   message Stage {
     uint64 handle = 1;
@@ -396,6 +404,7 @@ message Request {
     EndWorkspaceSymbols end_workspace_symbols = 22;
     Thumbnail thumbnail = 23;
     Recover recover = 24;
+    Moved moved = 25;
   }
 }
 
@@ -534,6 +543,10 @@ message Reply {
     uint64 handle = 2;
     uint64 version = 3;
   }
+  // The buffers follow what `Request.Moved` `id` renamed.
+  message Moved {
+    uint64 id = 1;
+  }
   // Whether this window's `Request.Stage` ran.
   enum Staged {
     // No staging was asked.
@@ -626,5 +639,6 @@ message Reply {
     Replaced replaced = 17;
     Formatted formatted = 18;
     WorkspaceSymbols workspace_symbols = 19;
+    Moved moved = 20;
   }
 }

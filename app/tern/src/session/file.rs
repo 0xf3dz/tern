@@ -1174,6 +1174,18 @@ impl Session {
 		true
 	}
 
+	/// File block `id` shows its file at the path of `to`, where another
+	/// window put it, keeping its text, dirty state and view: its epoch.
+	pub fn move_file(&mut self, id: u64, to: &FileRef) -> Option<u64> {
+		let pane = self.pane_mut(id)?;
+		let block = pane.file_mut()?;
+		block.file = to.clone();
+		let epoch = block.epoch;
+		pane.dir.path = to.dir();
+		self.touch();
+		Some(epoch)
+	}
+
 	/// A tree rename or move: blocks showing `from` (or a file under it,
 	/// when it was a directory) show the file at its new path, keeping
 	/// their text, dirty state and view.

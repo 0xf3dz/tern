@@ -273,6 +273,25 @@ pub(super) fn recover_note(app: &mut Tern, doc: u64) {
 	}
 }
 
+/// Document `doc` holds what it should after it loaded (again): what was
+/// asked while it did goes on, except saves over a file that is not the one
+/// the text was changed from any more, which ask first.
+pub(super) fn settle(app: &mut Tern, doc: u64, now: f64) {
+	let Some(d) = app.files.doc(doc) else {
+		return;
+	};
+	let failure = match (d.bar, d.disk) {
+		(Bar::None, _) => None,
+		(Bar::Conflict, Some(disk)) => Some(wire::SaveFailure::Changed(disk)),
+		_ => Some(wire::SaveFailure::Error(wire::Error::NotFound)),
+	};
+	for _ in 0..app.files.client.settled(doc, failure.is_none()) {
+		if let Some(failure) = failure.clone() {
+			events::apply(app, FileEvent::SaveFailed { doc, failure }, now);
+		}
+	}
+}
+
 /// Marks every block showing document `doc` dirty or clean.
 pub(super) fn mark_dirty(app: &mut Tern, doc: u64, dirty: bool) {
 	let blocks: Vec<u64> = app

@@ -62,6 +62,7 @@ impl Window {
 						changes.apply(&mut self.rope);
 						self.files.edit(*doc, &changes);
 					}
+					self.files.settled(*doc, true);
 				},
 				FileEvent::Edited { changes, ack: false, .. } => changes.apply(&mut self.rope),
 				_ => {},
@@ -300,6 +301,191 @@ fn a_window_that_was_away_catches_up_and_resends_what_it_typed() {
 	}
 	assert_eq!(a.text(), "offline base\nonline ");
 	assert!(!a.heard(|e| matches!(e, FileEvent::Reopened { .. })));
+}
+
+/// The path `w` was last told its file has.
+fn told(w: &Window) -> Option<&Path> {
+	w.heard.iter().rev().find_map(|e| match e {
+		FileEvent::Moved { to, .. } => Some(Path::new(to)),
+		_ => None,
+	})
+}
+
+/// Whether `w` was told its file is named `name` now.
+fn is_named(w: &Window, name: &str) -> bool {
+	told(w).is_some_and(|path| path.file_name() == Some(name.as_ref()))
+}
+
+/// Renames `from` to `to` on disk and has `w`, the window that did it, say so.
+fn rename(w: &mut Window, from: &Path, to: &Path) {
+	std::fs::rename(from, to).expect("rename");
+	w.files.moved(&FileRef::local(from), &FileRef::local(to));
+}
+
+/// Saves `w`'s text and waits for it.
+fn save(w: &mut Window) {
+	w.heard.clear();
+	w.files.save(w.doc, None, None);
+	w.until(|w| w.heard(|e| matches!(e, FileEvent::Saved { .. })));
+}
+
+#[test]
+fn a_renamed_files_unsaved_text_saves_at_its_new_path_in_every_window() {
+	let (dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub_in(dir.path());
+	let (mut a, mut b) = (Window::open(&hub, &old), Window::open(&hub, &old));
+	// A window that renames a file need not show it.
+	let mut other = Window::open(&hub, Path::new("note:0a1b2c"));
+	a.type_at(0, "unsaved ");
+	until_all_show(&mut [&mut a, &mut b], "unsaved text\n");
+	hub.flush();
+	rename(&mut other, &old, &new);
+	for w in [&mut a, &mut b] {
+		w.until(|w| is_named(w, "new.txt"));
+		assert!(!w.heard(|e| matches!(e, FileEvent::Reopened { .. })), "the same buffer");
+		assert!(w.files.dirty(w.doc));
+	}
+	hub.flush();
+	// What a hub started now would find is the new path's journal.
+	let restarted = hub_in(dir.path());
+	assert_eq!(Window::open(&restarted, &new).text(), "unsaved text\n");
+	save(&mut b);
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "unsaved text\n");
+	assert!(!old.exists(), "the old name came back");
+}
+
+/// A save that ran across the rename wrote the old name again: its text goes
+/// to the new one, and the old one goes.
+#[test]
+fn a_save_that_ran_across_a_rename_lands_at_the_new_path() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut w = Window::open(&hub, &old);
+	w.type_at(0, "saved ");
+	std::fs::rename(&old, &new).unwrap();
+	save(&mut w);
+	assert!(old.exists(), "the save wrote the name it knew");
+	w.files.moved(&FileRef::local(&old), &FileRef::local(&new));
+	w.until(|w| is_named(w, "new.txt"));
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "saved text\n");
+	assert!(!old.exists(), "the old name stayed");
+	assert!(!w.files.dirty(w.doc));
+	w.type_at(0, "again ");
+	save(&mut w);
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "again saved text\n");
+	assert!(!old.exists());
+}
+
+/// Renamed with the link down: told once it is back, before the window
+/// resumes, and a window away meanwhile finds its buffer by its handle.
+#[test]
+fn a_rename_while_reconnecting_is_told_once_back() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let (mut a, mut b) = (Window::open(&hub, &old), Window::open(&hub, &old));
+	a.files.disconnect(LOCAL);
+	b.files.disconnect(LOCAL);
+	a.type_at(0, "offline ");
+	rename(&mut a, &old, &new);
+	a.files.in_process(LOCAL, &hub);
+	a.until(|w| is_named(w, "new.txt"));
+	b.files.in_process(LOCAL, &hub);
+	b.until(|w| is_named(w, "new.txt"));
+	for w in [&a, &b] {
+		assert!(!w.heard(|e| matches!(e, FileEvent::Reopened { .. })), "{:?}", w.heard);
+	}
+	save(&mut a);
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "offline text\n");
+	assert!(!old.exists());
+}
+
+#[test]
+fn undoing_a_rename_takes_the_buffer_back() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut w = Window::open(&hub, &old);
+	w.type_at(0, "unsaved ");
+	rename(&mut w, &old, &new);
+	w.until(|w| is_named(w, "new.txt"));
+	rename(&mut w, &new, &old);
+	w.until(|w| is_named(w, "old.txt"));
+	// Undone before the hub looked at it.
+	rename(&mut w, &old, &new);
+	rename(&mut w, &new, &old);
+	save(&mut w);
+	assert_eq!(std::fs::read_to_string(&old).unwrap(), "unsaved text\n");
+	assert!(!new.exists());
+}
+
+/// A file renamed to the name of one deleted while open with unsaved text:
+/// each keeps its text, the other beside it as a new file.
+#[test]
+fn a_rename_onto_an_open_path_keeps_both_buffers() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	std::fs::write(&new, "other\n").unwrap();
+	let hub = hub();
+	let (mut w, mut other) = (Window::open(&hub, &old), Window::open(&hub, &new));
+	w.type_at(0, "unsaved ");
+	other.type_at(0, "unsaved ");
+	other.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+	std::fs::remove_file(&new).unwrap();
+	rename(&mut w, &old, &new);
+	w.until(|w| is_named(w, "new.txt"));
+	other.until(|w| is_named(w, "new copy.txt"));
+	save(&mut w);
+	save(&mut other);
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "unsaved text\n");
+	let copy = old.with_file_name("new copy.txt");
+	assert_eq!(std::fs::read_to_string(copy).unwrap(), "unsaved other\n");
+	assert!(!old.exists());
+}
+
+/// A window that opened the renamed file by its new name before the hub heard
+/// of the rename opens it again, onto the buffer with the unsaved text.
+#[test]
+fn a_clean_buffer_at_the_new_path_gives_way() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut w = Window::open(&hub, &old);
+	w.type_at(0, "unsaved ");
+	std::fs::rename(&old, &new).unwrap();
+	let mut early = Window::open(&hub, &new);
+	assert_eq!(early.text(), "text\n");
+	w.files.moved(&FileRef::local(&old), &FileRef::local(&new));
+	early.until(|w| w.heard(|e| matches!(e, FileEvent::Changed { kind: DiskChange::Binary, .. })));
+	assert_eq!(Window::open(&hub, &new).text(), "unsaved text\n");
+}
+
+#[test]
+fn a_renamed_folders_open_files_all_follow() {
+	let (dir, _) = fixture("beside.txt", "");
+	let dir = dir.path().canonicalize().unwrap();
+	let (old, new) = (dir.join("old"), dir.join("new"));
+	std::fs::create_dir_all(old.join("deep")).unwrap();
+	let names = ["a.txt", "deep/b.txt"];
+	let hub = hub();
+	let mut windows: Vec<Window> = names
+		.iter()
+		.map(|name| {
+			std::fs::write(old.join(name), "text\n").unwrap();
+			let mut w = Window::open(&hub, &old.join(name));
+			w.type_at(0, "unsaved ");
+			w
+		})
+		.collect();
+	rename(&mut windows[0], &old, &new);
+	for (w, name) in windows.iter_mut().zip(names) {
+		w.until(|w| told(w).is_some_and(|path| path.ends_with(Path::new("new").join(name))));
+		save(w);
+		assert_eq!(std::fs::read_to_string(new.join(name)).unwrap(), "unsaved text\n");
+	}
+	assert!(!old.exists(), "the old folder came back");
 }
 
 /// A stat the link dropped fails rather than staying asked forever (a
