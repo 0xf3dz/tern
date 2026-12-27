@@ -427,7 +427,7 @@ mod tests {
 
 	#[test]
 	fn a_picture_follows_the_grid_as_it_becomes_an_agent_and_clears_immediately() {
-		let (mut app, rx) = window(BackgroundSource::File(photo()));
+		let (mut app, rx) = window(BackgroundSource::File(photo().display().to_string()));
 		let (pane, _, grid) = app.stage.grid_handles().next().expect("shell");
 		let root = grid.root();
 		wait_for(&mut app, &rx, |bg| bg.frame.is_some());
