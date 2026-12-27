@@ -1987,6 +1987,16 @@ fn an_antigravity_model_is_switched_to_with_a_level_it_has() {
 }
 
 #[test]
+fn a_model_without_levels_keeps_an_empty_level_prop() {
+	// Without the prop a phone draws omp's thinking stops in the sheet, which
+	// do nothing in an ACP chat.
+	let mut chat = agy_choosing(&[agy_models("orchestrator-neon")]);
+	chat.app.open_model();
+	let node = chat.app.overlays.nodes().pop().expect("the switcher");
+	assert_eq!(node.props().get("level"), Some(&json!({"steps": []})));
+}
+
+#[test]
 fn a_model_antigravity_tells_no_levels_for_offers_the_sessions() {
 	let mut models = agy_models("gemini-4-neon");
 	models["options"][1] = json!({"value": "gemini-5", "name": "Gemini 5"});

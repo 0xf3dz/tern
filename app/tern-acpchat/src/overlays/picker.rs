@@ -907,18 +907,22 @@ impl Overlay for Picker {
 		} else {
 			picker.prop("title", &self.title).prop("size", "lg")
 		};
-		if let Some(level) = self
-			.level
-			.as_ref()
-			.zip(self.slider_model(selected.as_deref()))
-			.and_then(|(level, model)| level.prop(model))
-		{
-			picker = picker
-				.prop("level", level)
-				.on_action_with("level", move |a| {
-					let step = a.value.as_ref().and_then(Value::as_str).unwrap_or_default();
-					on(Action::Level(step.to_owned()))
-				});
+		if let Some(level) = &self.level {
+			let shown = self
+				.slider_model(selected.as_deref())
+				.and_then(|model| level.prop(model));
+			picker = match shown {
+				Some(level) => picker
+					.prop("level", level)
+					.on_action_with("level", move |a| {
+						let step = a.value.as_ref().and_then(Value::as_str).unwrap_or_default();
+						on(Action::Level(step.to_owned()))
+					}),
+				// No slider for a model without levels, but the prop stays: a
+				// phone draws omp's own thinking stops, which do nothing here,
+				// in a models sheet without one.
+				None => picker.prop("level", json!({"steps": []})),
+			};
 		}
 		if let Some(selected) = selected {
 			picker = picker.prop("selected", selected);

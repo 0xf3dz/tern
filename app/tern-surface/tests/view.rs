@@ -20748,62 +20748,145 @@ fn a_sheet_by_the_composer_hugs_the_rows_a_query_leaves() {
 	assert!((pane.app.ui.rect(sheet).raw().h - full.h).abs() < 0.5);
 }
 
+/// Lets a model sheet place itself and its height ease out.
+fn settle_model_sheet(pane: &mut Pane) {
+	for _ in 0..3 {
+		pane.sync();
+		pane.now += 2000.0;
+		pane.app.ui.update(pane.now);
+	}
+}
+
+/// A model sheet (`pk`) of five rows by the composer under `lines` lines of
+/// chat, with the slider `level`.
+fn model_sheet(lines: usize, level: &Value) -> Pane {
+	let mut pane = Pane::new();
+	pane.app.ui.set_viewport(1200.0, 700.0, 1.0);
+	let chat: Vec<Value> = (0..lines)
+		.map(|i| json!({"id": format!("m{i}"), "k": "text", "p": {"text": format!("line {i}")}}))
+		.collect();
+	let items: Vec<Value> = (0..5)
+		.map(|i| json!({"id": format!("i{i}"), "label": format!("item {i}")}))
+		.collect();
+	pane.frame(json!([
+		["add", "main", "s1", null, {"id": "main", "k": "col", "c": chat}],
+		["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "composer", "k": "col", "p": {"composerPart": "composer"}, "c": [
+				{"id": "ed", "k": "editor", "p": {"text": "", "cursor": 0}},
+			]},
+		]}],
+		["add", "layer", "s1", null, {"id": "layer", "k": "col", "c": [
+			{"id": "pk", "k": "picker", "p": {"size": "md", "search": "list", "anchor": "composer",
+				"query": "", "items": items, "selected": "i0", "level": level}},
+		]}],
+	]));
+	settle_model_sheet(&mut pane);
+	pane
+}
+
+/// Whether the model sheet hangs under the composer.
+fn model_sheet_drops(pane: &Pane) -> bool {
+	let picker = pane.el("pk").expect("the picker");
+	pane.app.ui.has_class(picker, "drop")
+}
+
+/// A thinking slider at its first step, with a step per id.
+fn thinking(ids: &[&str]) -> Value {
+	let steps: Vec<Value> = ids
+		.iter()
+		.map(|id| json!({"id": id, "label": id}))
+		.collect();
+	json!({"label": "Thinking", "value": ids.first(), "steps": steps})
+}
+
 #[test]
 fn a_model_sheet_stays_on_its_side_of_the_composer_as_its_slider_goes() {
 	// The model switcher's slider goes while a model without thinking levels
 	// is highlighted. Where only the sheet without it fits over the composer,
 	// the shorter sheet jumped from under the composer to over it.
-	fn settle(pane: &mut Pane) {
-		for _ in 0..3 {
-			pane.sync();
-			pane.now += 2000.0;
-			pane.app.ui.update(pane.now);
-		}
-	}
-	let level = json!({"label": "Thinking", "value": "low",
-		"steps": [{"id": "low", "label": "low"}, {"id": "high", "label": "high"}]});
-	let open = |lines: usize, level: &Value| {
-		let mut pane = Pane::new();
-		pane.app.ui.set_viewport(1200.0, 700.0, 1.0);
-		let chat: Vec<Value> = (0..lines)
-			.map(|i| json!({"id": format!("m{i}"), "k": "text", "p": {"text": format!("line {i}")}}))
-			.collect();
-		let items: Vec<Value> = (0..5)
-			.map(|i| json!({"id": format!("i{i}"), "label": format!("item {i}")}))
-			.collect();
-		pane.frame(json!([
-			["add", "main", "s1", null, {"id": "main", "k": "col", "c": chat}],
-			["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
-				{"id": "composer", "k": "col", "p": {"composerPart": "composer"}, "c": [
-					{"id": "ed", "k": "editor", "p": {"text": "", "cursor": 0}},
-				]},
-			]}],
-			["add", "layer", "s1", null, {"id": "layer", "k": "col", "c": [
-				{"id": "pk", "k": "picker", "p": {"size": "md", "search": "list", "anchor": "composer",
-					"query": "", "items": items, "selected": "i0", "level": level}},
-			]}],
-		]));
-		settle(&mut pane);
-		pane
-	};
-	let drops = |pane: &Pane| {
-		let picker = pane.el("pk").expect("the picker");
-		pane.app.ui.has_class(picker, "drop")
-	};
+	let level = thinking(&["low", "high"]);
 	let mut between = 0;
 	// Each line of chat seats the composer lower.
 	for lines in 1..20 {
-		let mut pane = open(lines, &level);
-		let side = drops(&pane);
-		between += usize::from(side != drops(&open(lines, &Value::Null)));
+		let mut pane = model_sheet(lines, &level);
+		let side = model_sheet_drops(&pane);
+		between += usize::from(side != model_sheet_drops(&model_sheet(lines, &Value::Null)));
 		pane.frame(json!([["set", "pk", {"level": null, "selected": "i4"}]]));
-		settle(&mut pane);
-		assert_eq!(drops(&pane), side, "without the slider, {lines} lines");
+		settle_model_sheet(&mut pane);
+		assert_eq!(model_sheet_drops(&pane), side, "without the slider, {lines} lines");
 		pane.frame(json!([["set", "pk", {"level": level, "selected": "i0"}]]));
-		settle(&mut pane);
-		assert_eq!(drops(&pane), side, "with it again, {lines} lines");
+		settle_model_sheet(&mut pane);
+		assert_eq!(model_sheet_drops(&pane), side, "with it again, {lines} lines");
 	}
 	assert!(between > 0, "no seat where only the shorter sheet fits over the composer");
+}
+
+#[test]
+fn a_model_sheet_stays_on_its_side_of_the_composer_as_its_slider_comes() {
+	// Opened on a model without thinking levels, the sheet grows by the slider
+	// of the next model highlighted: where only the shorter sheet fits over
+	// the composer, it jumped under it.
+	let level = thinking(&["low", "high"]);
+	let mut between = 0;
+	for lines in 1..20 {
+		let mut pane = model_sheet(lines, &json!({"steps": []}));
+		let side = model_sheet_drops(&pane);
+		between += usize::from(side != model_sheet_drops(&model_sheet(lines, &level)));
+		for (level, selected) in [(&level, "i4"), (&Value::Null, "i0"), (&level, "i4")] {
+			pane.frame(json!([["set", "pk", {"level": level, "selected": selected}]]));
+			settle_model_sheet(&mut pane);
+			assert_eq!(model_sheet_drops(&pane), side, "level {level}, {lines} lines");
+		}
+	}
+	assert!(between > 0, "no seat where only the shorter sheet fits over the composer");
+}
+
+#[test]
+fn a_slider_drag_ends_when_its_steps_are_replaced() {
+	// The keys move the highlight to another model while the pointer holds
+	// the slider: the release indexed the new steps with the old step.
+	/// Presses the slider's last step; returns where.
+	fn press_top(pane: &mut Pane) -> Vec2 {
+		let track = all(pane, ".pk-lv-track")[0];
+		let r = pane.app.ui.rect(track).raw();
+		let at = Vec2::new(r.right() - 2.0, r.center().y);
+		pane.press(at, 1);
+		assert!(pane.app.ui.has_class(all(pane, ".pk-level")[0], "drag"));
+		at
+	}
+	/// The steps the slider sent.
+	fn sent(pane: &mut Pane) -> Vec<Value> {
+		pane
+			.events()
+			.into_iter()
+			.filter(|ev| ev["act"] == "level")
+			.map(|ev| ev["value"].clone())
+			.collect()
+	}
+	let neon = thinking(&["low", "high", "xhigh"]);
+	let mut pane = model_sheet(3, &neon);
+	let at = press_top(&mut pane);
+	pane.release(at);
+	assert_eq!(sent(&mut pane), [json!("xhigh")]);
+
+	for next in [
+		thinking(&["low", "high"]),
+		thinking(&["low", "medium", "max"]),
+		json!({"steps": []}),
+		Value::Null,
+	] {
+		let mut pane = model_sheet(3, &neon);
+		let at = press_top(&mut pane);
+		pane.frame(json!([["set", "pk", {"level": next, "selected": "i4"}]]));
+		settle_model_sheet(&mut pane);
+		pane.release(at);
+		assert_eq!(sent(&mut pane), Vec::<Value>::new(), "{next}");
+		assert!(!pane.app.ui.has_class(all(&pane, ".pk-level")[0], "drag"), "{next}");
+		// Back on the first model the slider shows the program's step.
+		pane.frame(json!([["set", "pk", {"level": neon, "selected": "i0"}]]));
+		settle_model_sheet(&mut pane);
+		assert_eq!(only_text(&pane, ".pk-lv-name"), "low", "{next}");
+	}
 }
 
 #[test]

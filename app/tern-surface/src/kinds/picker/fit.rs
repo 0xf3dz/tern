@@ -45,6 +45,7 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		// A height held for an unrestricted pane (or a different row budget)
 		// must not pick the side of this sheet.
 		ps.hold_h = 0.0;
+		ps.level_held = ps.level.as_ref().is_some_and(|lv| lv.shown());
 	}
 	let layer_w = ui.box_size(cx.st.regions[2]).w / zoom;
 	if ps.layout == Layout::Tiles && fit_tiles(ui, root, dom, ps, layer_w, zoom) {
@@ -56,8 +57,9 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		let caret = caret.filter(|&c| ui.contains(c) && ui.is_attached(c));
 		ui.toggle_class(root, "at-composer", composer.is_some());
 		// Choose a side for the held height, so filtering or a slider that
-		// goes cannot flip it.
-		let held = if ps.hold_h == 0.0 && limit.is_some() {
+		// comes or goes cannot flip it. A sheet fitted before (`fit_h`) has
+		// rows laid out to measure when nothing is held.
+		let held = if ps.hold_h == 0.0 && (limit.is_some() || (md && ps.fit_h > 0.0)) {
 			fitted_height(ui, root, dom, ps, zoom)
 		} else {
 			ps.hold_h
@@ -176,23 +178,28 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	}
 	// An md sheet is as tall as its chrome and rows (CSS caps it): a short
 	// list is not a mostly empty sheet. While a query narrows the rows, and
-	// once another scope or tab shows or the level slider goes, a centered
-	// sheet keeps its height, so typing or switching does not make it jump. A
-	// sheet anchored to the composer hugs its rows (its edge by the composer
-	// stays, the height eases) and is placed for the height held.
+	// once another scope or tab shows or the level slider comes or goes, a
+	// centered sheet keeps its height, so typing or switching does not make it
+	// jump. A sheet anchored to the composer hugs its rows (its edge by the
+	// composer stays, the height eases) and is placed for the height held.
 	let mut resized = false;
 	if md {
 		let fit = fitted_height(ui, root, dom, ps, zoom);
+		let anchored = ps.placed.is_some() || limit.is_some();
+		// The fit is rounded up: less the slider it rounds down, so it is
+		// never above the height held before the slider came.
+		let asked = match &ps.level {
+			Some(lv) if anchored && !ps.level_held && lv.shown() => {
+				(fit - lv.height(ui) / zoom).floor()
+			},
+			_ => fit,
+		};
 		ps.hold_h = if ps.filtering || ps.reshaped {
-			fit.max(ps.hold_h)
+			asked.max(ps.hold_h)
 		} else {
-			fit
+			asked
 		};
-		let fit = if ps.placed.is_some() || limit.is_some() {
-			fit
-		} else {
-			ps.hold_h
-		};
+		let fit = if anchored { fit } else { ps.hold_h };
 		if (fit - ps.fit_h).abs() > 0.5 {
 			ps.fit_h = fit;
 			ui.style(dom.sheet).var("--pk-fit", Length::Px(fit));
