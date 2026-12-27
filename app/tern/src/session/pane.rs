@@ -1055,6 +1055,23 @@ pub struct PaneSignals {
 	pub since:        Option<jiff::Timestamp>,
 	/// Progress the program reported (OSC 9;4): state and percent.
 	pub progress:     Option<(ProgressState, u8)>,
+	/// The state of its program's status reports as plugins last heard it
+	/// ([`PaneSignals::report`]) and read it (`cx.session:panes()`), so the
+	/// two always agree.
+	pub status:       AttentionState,
+}
+
+impl PaneSignals {
+	/// Takes `state` as what the program of pane `pane` reports now; the
+	/// event telling plugins when that is another state.
+	pub(super) fn report(
+		&mut self,
+		pane: u64,
+		state: AttentionState,
+	) -> Option<crate::plugins::Event> {
+		(std::mem::replace(&mut self.status, state) != state)
+			.then_some(crate::plugins::Event::StatusChanged { pane, state })
+	}
 }
 
 /// What views other than a pane's surface views read of its program's
@@ -1210,6 +1227,7 @@ impl Pane {
 				failure_seen: false,
 				since:        None,
 				progress:     None,
+				status:       AttentionState::Idle,
 			},
 			ended: None,
 			body: Body::Program,

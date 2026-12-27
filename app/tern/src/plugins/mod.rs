@@ -34,11 +34,14 @@ use parking_lot::Mutex;
 #[cfg(native)]
 use tern_plugins::manifest::{Paths, Switches};
 
-use crate::session::{Pane, Session, Tab, file::Where};
 #[cfg(native)]
 use crate::settings::Settings;
 #[cfg(wasm)]
 use crate::view::Tern;
+use crate::{
+	attention::AttentionState,
+	session::{Pane, Session, Tab, file::Where},
+};
 
 /// The directories [`use_dir`] or [`use_paths`] put in place of the user's,
 /// for goldens and tests (world commands `plugins fixtures` and `plugins
@@ -519,6 +522,14 @@ pub enum Event {
 		/// The state now.
 		new:  &'static str,
 	},
+	/// The state of a pane's most urgent program status record (OSC 7501, or
+	/// the progress standing in for it) changed (`status_changed`).
+	StatusChanged {
+		/// The pane.
+		pane:  u64,
+		/// The state now.
+		state: AttentionState,
+	},
 	/// What a git review shows changed (`review_changed`).
 	ReviewChanged {
 		/// The review's pane.
@@ -615,6 +626,7 @@ impl Event {
 			Self::Title { .. } => "title",
 			Self::AgentFinished { .. } => "agent_finished",
 			Self::AgentState { .. } => "agent_state",
+			Self::StatusChanged { .. } => "status_changed",
 			Self::ReviewChanged { .. } => "review_changed",
 			Self::GitChanged { .. } => "git_changed",
 			Self::FloatMoved { .. } => "float_moved",
@@ -1273,6 +1285,9 @@ pub struct PaneInput {
 	pub error:     Option<String>,
 	/// Whether it has an unseen alert.
 	pub alert:     bool,
+	/// What its program reports it is doing, as `status_changed` last told
+	/// it; `None` for a native block, which runs none.
+	pub status:    Option<AttentionState>,
 	/// The browser address.
 	pub url:       Option<String>,
 	/// The native block's path.
@@ -1353,6 +1368,7 @@ impl PaneInput {
 			exited: pane.exited,
 			error: pane.error.clone(),
 			alert: pane.signals.alert.is_some(),
+			status: pane.body.is_program().then_some(pane.signals.status),
 			url: pane.page().map(|page| page.url.clone()),
 			path: path.map(|path| path.to_string_lossy().into_owned()),
 			block: pane.plugin.as_ref().map(|plugin| plugin.kind.clone()),
@@ -1370,6 +1386,8 @@ impl PaneInput {
 			"last": self.last.as_ref().map(|(line, status, ms)| serde_json::json!({
 				"line": line, "status": status, "took_ms": ms })),
 			"exited": self.exited, "error": self.error, "alert": self.alert,
+			"status": self.status.map(|status| serde_json::json!({
+				"state": status.agent_state(), "outcome": status.outcome() })),
 			"url": self.url, "path": self.path, "block": self.block,
 		})
 	}
