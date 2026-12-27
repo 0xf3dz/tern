@@ -37,6 +37,7 @@ mod quick_chat;
 mod read_dwell;
 mod remote;
 mod retro;
+mod settings_width;
 mod sound_in_front;
 mod stale_notifications;
 mod structures;
