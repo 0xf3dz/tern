@@ -249,7 +249,7 @@ fn clock(mtm: MainThreadMarker) -> Option<Clock> {
 	if !screen.respondsToSelector(sel!(displayLinkWithTarget:selector:)) {
 		return None;
 	}
-	if LINK.with_borrow(Option::is_none) {
+	if LINK.with_borrow(|slot| slot.as_ref().is_none_or(|link| link.stale)) {
 		install_link(&screen, mtm);
 	}
 	let size = screen.frame().size;
@@ -308,6 +308,10 @@ fn run(tick: Option<Tick>) {
 	*TICK.lock() = tick;
 	DispatchQueue::main().post(|| {
 		let paused = TICK.lock().is_none();
+		// A page can resume in a window whose occlusion never changed.
+		if !paused && let Some(mtm) = MainThreadMarker::new() {
+			retry_display_link(mtm);
+		}
 		LINK.with_borrow(|link| {
 			if let Some(slot) = link {
 				slot.link.setPaused(paused);

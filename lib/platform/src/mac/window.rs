@@ -299,6 +299,8 @@ define_class!(
 		#[unsafe(method(windowDidChangeScreen:))]
 		fn window_did_change_screen(&self, _notification: &NSNotification) {
 			self.ivars().screen_changed();
+			#[cfg(feature = "webview")]
+			super::wpe::retry_display_link(self.mtm());
 		}
 
 		#[unsafe(method(windowDidChangeOcclusionState:))]
