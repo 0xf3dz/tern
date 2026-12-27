@@ -1291,8 +1291,8 @@ fn lay_out(
 		.map(|(previous, _)| (previous, standing));
 	let mut paragraph =
 		prepared.build(fonts, items, &lines, max_width, para, false, shaped.widths, None, copied);
-	paragraph.breaks =
-		BreakRecord(Some(Breaks { room: available.is_some(), lines: ends.as_slice().into() }));
+	let lines = ends.into_vec().into_boxed_slice();
+	paragraph.breaks = BreakRecord(Some(Breaks { room: available.is_some(), lines }));
 	Some(paragraph)
 }
 
