@@ -19,8 +19,8 @@
 //! Each message box's answer runs `answer` with what it asked.
 //!
 //! Every message box Tern shows goes through [`message_box_then`]: a Linux
-//! window, and any window whose system has none to show, draws it as an
-//! alert over the panel instead. What a close or quit asks goes through
+//! window, and any window whose system has none to show (Android), draws it
+//! as an alert over the panel instead. What a close or quit asks goes through
 //! [`message_box_once`], so asking to close again opens no second question.
 //! Only [`super::hangs`] asks the system first everywhere
 //! ([`system_box_then`]).
@@ -974,8 +974,8 @@ pub fn message_box_once(
 /// A Linux window asks in an alert Tern draws instead ([`drawn`]): a
 /// `zenity` or `kdialog` box is a window of its own (`zenity` 4 takes no
 /// parent, a Wayland window has none to give), which can open behind Tern's.
-/// So does any other window whose system has no box to show
-/// ([`system_box_then`]).
+/// So does any other window whose system has no box to show, Android's
+/// included ([`system_box_then`]).
 pub fn message_box_then(
 	app: &mut Tern,
 	question: impl Into<Question>,
