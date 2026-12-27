@@ -651,7 +651,8 @@ pub fn wanted(session: &Session) -> Option<(HostId, PathBuf, bool)> {
 			// Keep the expanded tree when a file inside it takes focus.
 			if let Some(root) = session.files.root()
 				&& root.key.host == host
-				&& dir.starts_with(&root.key.path)
+				&& !root.failed()
+				&& crate::pathlink::below(&dir, &root.key.path).is_some()
 			{
 				return (host, root.key.path.clone(), true);
 			}
@@ -1894,11 +1895,11 @@ pub fn under_root(root: &Root, host: HostId, path: &Path) -> Option<RelPath> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::session::file::{FileRef, Open, Where};
 
+	#[cfg(native)]
 	#[test]
 	fn opening_a_file_keeps_the_tree_that_contains_it() {
-		use crate::session::file::{FileRef, Open, Where};
-
 		let dir = tempfile::tempdir().unwrap();
 		let project = dir.path().join("project");
 		let repo = project.join("repo");
@@ -1922,6 +1923,24 @@ mod tests {
 				assert_eq!(shown.scroll, 120.0);
 			}
 		}
+	}
+
+	#[test]
+	fn a_windows_file_keeps_its_tree_only_while_the_folder_is_readable() {
+		let mut session =
+			Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		let path = PathBuf::from("C:/Work");
+		session
+			.files
+			.roots
+			.push(Root::new(RootKey { host: LOCAL, path: path.clone() }));
+		let file = FileRef::local(r"c:\work\repo\src\main.rs");
+		let dir = file.dir();
+		session.open_file(&Open::new(file, Where::Tab)).unwrap();
+		assert_eq!(wanted(&session), Some((LOCAL, path, true)));
+
+		session.files.root_mut().unwrap().error = Some(String::from("Permission denied"));
+		assert_eq!(wanted(&session), Some((LOCAL, dir, false)));
 	}
 
 	#[cfg(windows)]
