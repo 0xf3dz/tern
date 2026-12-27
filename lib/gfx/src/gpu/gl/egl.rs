@@ -301,35 +301,24 @@ impl Display {
 		offered
 	}
 
-	/// All EGL configs matching `attributes`, in EGL's sort order.
-	fn choose_all_configs(&self, attributes: &[egl::Int]) -> Result<Vec<egl::Config>, egl::Error> {
+	/// Selects from every match, reading only the attributes needed to rank it.
+	fn choose_config(
+		&self,
+		attributes: &[egl::Int],
+		usage: ConfigUse,
+	) -> Result<Option<egl::Config>, egl::Error> {
 		let count = self.lib.matching_config_count(self.handle, attributes)?;
-		if count == 0 {
-			return Ok(Vec::new());
-		}
-		let mut configs = Vec::with_capacity(count);
-		self
-			.lib
-			.choose_config(self.handle, attributes, &mut configs)?;
-		Ok(configs)
-	}
-
-	/// Reads the attributes [`pick_config`] inspects for `config`.
-	fn config_attrs(&self, config: egl::Config) -> ConfigAttrs {
-		let attribute = |name| {
-			self
-				.lib
-				.get_config_attrib(self.handle, config, name)
-				.unwrap_or(-1)
-		};
-		ConfigAttrs {
-			red:              attribute(egl::RED_SIZE),
-			green:            attribute(egl::GREEN_SIZE),
-			blue:             attribute(egl::BLUE_SIZE),
-			alpha:            attribute(egl::ALPHA_SIZE),
-			sample_buffers:   attribute(egl::SAMPLE_BUFFERS),
-			native_visual_id: attribute(egl::NATIVE_VISUAL_ID),
-		}
+		select_config(
+			count,
+			|configs| self.lib.choose_config(self.handle, attributes, configs),
+			usage,
+			|config, name| {
+				self
+					.lib
+					.get_config_attrib(self.handle, config, name)
+					.unwrap_or(-1)
+			},
+		)
 	}
 
 	/// An RGBA8 config of the API, window-capable where windows present,
@@ -344,24 +333,35 @@ impl Display {
 		if !self.surfaceless {
 			surfaces |= egl::PBUFFER_BIT;
 		}
-		let attributes = [
-			egl::RED_SIZE,
-			8,
-			egl::GREEN_SIZE,
-			8,
-			egl::BLUE_SIZE,
-			8,
-			egl::RENDERABLE_TYPE,
-			renderable,
-			egl::SURFACE_TYPE,
-			surfaces,
-			egl::NONE,
-		];
-		let configs = self.choose_all_configs(&attributes).ok()?;
-		let attrs: Vec<_> = configs.iter().map(|&c| self.config_attrs(c)).collect();
-		pick_config(&attrs, None)
-			.map(|i| configs[i])
-			.or_else(|| configs.first().copied())
+		[8, 0].into_iter().find_map(|alpha| {
+			let attributes = [
+				egl::RED_SIZE,
+				8,
+				egl::GREEN_SIZE,
+				8,
+				egl::BLUE_SIZE,
+				8,
+				egl::ALPHA_SIZE,
+				alpha,
+				egl::RENDERABLE_TYPE,
+				renderable,
+				egl::SURFACE_TYPE,
+				surfaces,
+				egl::NONE,
+			];
+			// Only a fixed window config also has to receive the frame blit.
+			// Keep EGL's alpha-first fallback if there is no exact fit.
+			if windows && !self.no_config && alpha == 8
+				&& let Ok(config) = self.choose_config(&attributes, ConfigUse::Fixed)
+			{
+				return config;
+			}
+			self
+				.lib
+				.choose_first_config(self.handle, &attributes)
+				.ok()
+				.flatten()
+		})
 	}
 
 	/// A context of the chosen API, config and robustness.
@@ -612,9 +612,6 @@ impl Display {
 			egl::WINDOW_BIT,
 			egl::NONE,
 		];
-		let configs = self
-			.choose_all_configs(&base)
-			.map_err(|e| Error::CreateSurface(format!("eglChooseConfig: {e}")))?;
 		let visual: Option<u32> = match window {
 			#[cfg(target_os = "linux")]
 			Window::Xcb { connection, window } => self
@@ -623,9 +620,9 @@ impl Display {
 				.and_then(|xcb| xcb.visual(connection, window)),
 			_ => None,
 		};
-		let attrs: Vec<_> = configs.iter().map(|&c| self.config_attrs(c)).collect();
-		pick_config(&attrs, visual)
-			.map(|i| configs[i])
+		self
+			.choose_config(&base, ConfigUse::Window(visual))
+			.map_err(|e| Error::CreateSurface(format!("eglChooseConfig: {e}")))?
 			.ok_or_else(|| {
 				Error::CreateSurface(
 					stencil_i18n::tr!("error.no_egl_config_draws_to_the_window").into_owned(),
@@ -802,32 +799,47 @@ fn swap_buffers_with_damage(
 		.or_else(|| load("EGL_EXT_swap_buffers_with_damage", "eglSwapBuffersWithDamageEXT"))
 }
 
-/// The attributes of an EGL config inspected when choosing one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ConfigAttrs {
-	red:              i32,
-	green:            i32,
-	blue:             i32,
-	alpha:            i32,
-	sample_buffers:   i32,
-	native_visual_id: i32,
+/// A context restricted to a single config, or a separately chosen window
+/// surface (with its X11 visual when known).
+#[derive(Clone, Copy)]
+enum ConfigUse {
+	Fixed,
+	Window(Option<u32>),
 }
 
-/// Picks the best single-sampled config matching `visual` (if any):
-/// RGBA8 (`8-8-8-8`) first, then any `alpha == 8`, then RGB8 (`8-8-8`),
-/// then any remaining fit; ties preserve EGL's order (fewest depth/stencil
-/// bits first).
-fn pick_config(configs: &[ConfigAttrs], visual: Option<u32>) -> Option<usize> {
-	configs
-		.iter()
-		.enumerate()
-		.filter(|(_, c)| {
-			// A multisampled window takes no blit of the frame
-			// (`glBlitFramebuffer` into it fails): the window would stay black.
-			c.sample_buffers == 0 && visual.is_none_or(|v| c.native_visual_id == v as i32)
-		})
-		.min_by_key(|(_, c)| (c.alpha != 8, (c.red, c.green, c.blue) != (8, 8, 8)))
-		.map(|(i, _)| i)
+/// EGL writes at most the vector's capacity. Keep its order on ties and
+/// stop querying the driver as soon as a single-sampled RGBA8 config fits.
+fn select_config<C: Copy>(
+	count: usize,
+	choose: impl FnOnce(&mut Vec<C>) -> Result<(), egl::Error>,
+	usage: ConfigUse,
+	attribute: impl Fn(C, egl::Int) -> egl::Int,
+) -> Result<Option<C>, egl::Error> {
+	let mut configs = Vec::with_capacity(count);
+	choose(&mut configs)?;
+	let mut best = None;
+	for &config in &configs {
+		let get = |name| attribute(config, name);
+		// Blitting a frame to a multisampled window fails, leaving it black.
+		if get(egl::SAMPLE_BUFFERS) != 0
+			|| matches!(usage, ConfigUse::Window(Some(v)) if get(egl::NATIVE_VISUAL_ID) != v as i32)
+		{
+			continue;
+		}
+		let alpha = get(egl::ALPHA_SIZE) == 8;
+		let rgb = get(egl::RED_SIZE) == 8 && get(egl::GREEN_SIZE) == 8 && get(egl::BLUE_SIZE) == 8;
+		if alpha && rgb {
+			return Ok(Some(config));
+		}
+		let rank = (alpha, rgb);
+		if best.is_none_or(|(previous, _)| rank > previous) {
+			best = Some((rank, config));
+		}
+	}
+	Ok(match usage {
+		ConfigUse::Fixed => configs.first().copied(),
+		ConfigUse::Window(_) => best.map(|(_, config)| config),
+	})
 }
 
 /// The name of an API in messages.
@@ -1284,7 +1296,47 @@ impl Xcb {
 
 #[cfg(test)]
 mod tests {
-	use super::{ConfigAttrs, pick_config};
+	use super::{ConfigUse, egl, select_config};
+
+	#[derive(Clone, Copy)]
+	struct ConfigAttrs {
+		red:              i32,
+		green:            i32,
+		blue:             i32,
+		alpha:            i32,
+		sample_buffers:   i32,
+		native_visual_id: i32,
+	}
+
+	/// Like eglChooseConfig, expose matching handles only up to the
+	/// capacity the caller supplied. A handle here indexes the driver's list.
+	fn select(configs: &[ConfigAttrs], usage: ConfigUse) -> Option<usize> {
+		select_config(
+			configs.len(),
+			|out| {
+				out.extend(0..configs.len().min(out.capacity()));
+				Ok(())
+			},
+			usage,
+			|i, name| {
+				let c = configs[i];
+				match name {
+					egl::RED_SIZE => c.red,
+					egl::GREEN_SIZE => c.green,
+					egl::BLUE_SIZE => c.blue,
+					egl::ALPHA_SIZE => c.alpha,
+					egl::SAMPLE_BUFFERS => c.sample_buffers,
+					egl::NATIVE_VISUAL_ID => c.native_visual_id,
+					_ => unreachable!(),
+				}
+			},
+		)
+		.unwrap()
+	}
+
+	fn pick_config(configs: &[ConfigAttrs], visual: Option<u32>) -> Option<usize> {
+		select(configs, ConfigUse::Window(visual))
+	}
 
 	const fn cfg(red: i32, green: i32, blue: i32, alpha: i32) -> ConfigAttrs {
 		ConfigAttrs { red, green, blue, alpha, sample_buffers: 0, native_visual_id: 0 }
@@ -1303,6 +1355,14 @@ mod tests {
 		configs.extend(std::iter::repeat_n(cfg(8, 8, 8, 8), 20));
 
 		assert_eq!(pick_config(&configs, None), Some(100));
+	}
+
+	#[test]
+	fn fixed_context_keeps_egls_first_alpha_match_unless_rgba8_fits() {
+		let wide = [cfg(16, 16, 16, 16), cfg(10, 10, 10, 8)];
+		assert_eq!(select(&wide, ConfigUse::Fixed), Some(0));
+		let exact = [wide[0], wide[1], cfg(8, 8, 8, 8)];
+		assert_eq!(select(&exact, ConfigUse::Fixed), Some(2));
 	}
 
 	#[test]
