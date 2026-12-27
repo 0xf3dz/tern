@@ -13,6 +13,8 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+## 1.0.5
+
 ### Changed
 
 - Scrolling chats, moving over tabs and typing in the command palette use less CPU and GPU
