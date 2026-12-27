@@ -32,6 +32,8 @@ pub struct Queued {
 	pub attachments: Vec<Attachment>,
 	/// When it reaches the agent.
 	pub delivery:    Delivery,
+	/// An interrupt waiting for a command to run, or the command itself.
+	pub held:        bool,
 }
 
 /// When a prompt submitted while a turn runs reaches the agent, as omp's

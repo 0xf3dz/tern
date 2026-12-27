@@ -210,6 +210,7 @@ fn queued(text: &str) -> Queued {
 		text:        text.to_owned(),
 		attachments: Vec::new(),
 		delivery:    Delivery::Interrupt,
+		held:        false,
 	}
 }
 
@@ -1110,6 +1111,14 @@ fn codex_commands_wait_for_the_turn_while_other_agents_steer_them() {
 		]
 	};
 
+	// The first turn can start before available_commands_update arrives.
+	let mut early = Chat::opened(init("@agentclientprotocol/codex-acp"));
+	early.submit("A", Delivery::Interrupt);
+	early.submit("/STATUS", Delivery::Interrupt);
+	assert_eq!(texts(&early.app.prompts.queue), ["/STATUS"]);
+	early.answer(Some("A"), Ok(json!({"stopReason": "end_turn"})));
+	assert_eq!(early.prompted(2), ["A", "/STATUS"]);
+
 	let mut codex = Chat::opened(init("@agentclientprotocol/codex-acp"));
 	codex.app.transcript.session.commands = commands();
 	codex.submit("A", Delivery::Interrupt);
@@ -1137,6 +1146,12 @@ fn codex_commands_wait_for_the_turn_while_other_agents_steer_them() {
 	follow.submit("B", Delivery::Interrupt);
 	assert_eq!(follow.sent(3), ["session/new", "session/prompt", "_session/steering"]);
 	assert_eq!(texts(&follow.app.prompts.queue), ["/status"]);
+	// C queues while B is unanswered, but it isn't waiting on a command.
+	follow.submit("C", Delivery::Interrupt);
+	follow.reply(|p| matches!(p, Pending::Steer), Ok(json!({"outcome": "injected"})));
+	follow.submit("D", Delivery::Interrupt);
+	assert_eq!(texts(&follow.app.prompts.queue), ["C", "/status"]);
+	assert_eq!(follow.sent(4)[3], "_session/steering");
 
 	let mut skill = Chat::opened(init("@agentclientprotocol/codex-acp"));
 	skill.app.transcript.session.commands = commands();

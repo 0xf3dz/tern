@@ -711,6 +711,7 @@ impl App {
 					text,
 					attachments: Vec::new(),
 					delivery: Delivery::Interrupt,
+					held: false,
 				});
 			}
 		}

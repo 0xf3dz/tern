@@ -296,8 +296,9 @@ impl App {
 			text: text.to_owned(),
 			attachments: self.draft.composer.take_attachments(),
 			delivery,
+			held: delivery == Delivery::Interrupt && self.held(text),
 		};
-		let gate = Gate { held: self.held(text), ..self.gate() };
+		let gate = Gate { held: prompt.held, ..self.gate() };
 		match gate.lane(delivery) {
 			Lane::Steer => self.steer(prompt),
 			Lane::Interrupt => {
@@ -364,7 +365,8 @@ impl App {
 		if ext::steers_commands(init) {
 			return false;
 		}
-		if ahead(&self.prompts.queue) > 0 {
+		let queue = &self.prompts.queue;
+		if queue[..ahead(queue)].last().is_some_and(|q| q.held) {
 			return true;
 		}
 		let Some(name) = text
@@ -373,10 +375,11 @@ impl App {
 		else {
 			return false;
 		};
-		self
-			.transcript
-			.session
-			.commands
+		let commands = &self.transcript.session.commands;
+		if commands.is_empty() {
+			return ext::codex_builtin(name);
+		}
+		commands
 			.iter()
 			.any(|command| !command.name.starts_with('$') && command.name.eq_ignore_ascii_case(name))
 	}

@@ -116,6 +116,25 @@ pub fn steers_commands(init: &acp::InitializeResponse) -> bool {
 		.is_none_or(|info| info.name != CODEX_ADAPTER)
 }
 
+/// Built-ins of codex-acp 2.13.0 (`getBuiltinCommands`). In ACP v1 the
+/// adapter publishes them asynchronously, after it finishes listing skills.
+pub fn codex_builtin(name: &str) -> bool {
+	const BUILTINS: &[&str] = &[
+		"plan",
+		"mcp",
+		"skills",
+		"status",
+		"review",
+		"review-branch",
+		"review-commit",
+		"compact",
+		"goal",
+		"rename",
+		"logout",
+	];
+	BUILTINS.iter().any(|c| c.eq_ignore_ascii_case(name))
+}
+
 /// `_session/steering` params: `{sessionId, prompt, _meta: {steering:
 /// {idleBehavior: "promptRequired"}}}`.
 #[derive(Clone, Debug, Serialize)]
