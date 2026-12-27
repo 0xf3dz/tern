@@ -180,17 +180,6 @@ pub enum Stage {
 	Project,
 }
 
-/// The steps of a close sequence a block has settled.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Cleared {
-	/// The cell edit.
-	cell:    bool,
-	/// The SQL tabs.
-	tabs:    bool,
-	/// The project.
-	project: bool,
-}
-
 /// What a close question lets go on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Then {
@@ -380,17 +369,22 @@ pub struct SqliteView {
 	/// of the SQL file being read.
 	startup:          Option<(crate::session::sqlite::Startup, Option<super::file::DocHandle>)>,
 	/// The project file's path and XML as last read or written (what
-	/// [`project::modified`] compares with).
+	/// [`project::unsaved`] compares with).
 	project_disk:     Option<(PathBuf, String)>,
-	/// Closing it was settled (written, or its loss accepted): the guard
-	/// lets it go.
-	settled:          bool,
+	/// Statuses the connection reported: any op that may have changed the
+	/// database reports one.
+	statuses:         u64,
+	/// Closing it was settled (written, or its loss accepted) as of this
+	/// many [`SqliteView::statuses`]: the guard lets it go while no other
+	/// came.
+	let_go:           Option<u64>,
+	/// The project changes a close may lose ([`project::unsaved`]): Don't
+	/// Save answered for these.
+	project_let_go:   Option<String>,
 	/// Close questions waiting for this block's write to land.
 	then:             Option<Then>,
 	/// The close its sequence waits on while a step's question is open.
 	closing:          Option<Then>,
-	/// The close sequence's steps settled since the close began.
-	cleared:          Cleared,
 	/// A collation question is open.
 	asking_collation: bool,
 	/// Collations the user refused (asked no more on this connection).
@@ -486,6 +480,7 @@ impl SqliteView {
 	/// Takes the connection's `status`; the grids' sources decide edits
 	/// and drops with the access it gives from now on.
 	pub(crate) fn set_status(&mut self, status: Status) {
+		self.statuses += 1;
 		self.status = status;
 		self.note_access();
 	}
@@ -1199,10 +1194,11 @@ fn mount(
 		project_io: None,
 		project_disk: None,
 		startup: None,
-		settled: false,
+		statuses: 0,
+		let_go: None,
+		project_let_go: None,
 		then: None,
 		closing: None,
-		cleared: Cleared::default(),
 		asking_collation: false,
 		refused: Vec::new(),
 		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -2173,7 +2169,7 @@ fn poll_jobs(app: &mut Tern, id: u64) -> bool {
 		.filter(|_| view.jobs.is_empty() && !view.status.dirty);
 	if then.is_some() {
 		view.then = None;
-		view.settled = true;
+		view.let_go = Some(view.statuses);
 	}
 	let failed_write = view.then.is_some() && view.jobs.is_empty() && view.status.dirty;
 	if failed_write {
@@ -2922,7 +2918,7 @@ pub fn toggle_read_only(app: &mut Tern, id: u64) {
 /// Whether block `id` needs asking before it closes: unwritten changes,
 /// or an in-memory database with something in it.
 fn needs_asking(view: &SqliteView, block: &SqliteBlock) -> bool {
-	if view.settled || !view.is_open() {
+	if view.let_go == Some(view.statuses) || !view.is_open() {
 		return false;
 	}
 	view.status.dirty || (matches!(block.target, Target::Memory) && !view.schema.is_empty())
@@ -2936,40 +2932,94 @@ fn needs_asking(view: &SqliteView, block: &SqliteBlock) -> bool {
 /// tabs"), a changed project file (Save / Don't Save / Cancel), then
 /// every block's unwritten changes or in-memory data at once (Write /
 /// Discard / Cancel). Returns true while a question is open (its answer
-/// goes on with the close, each settled step kept); false lets the guard
-/// go on. Cancelling any step keeps everything open, a project
-/// association included.
+/// goes on with the close, each settled step kept until what it was about
+/// changes); false lets the guard go on. Cancelling any step keeps
+/// everything open, a project association included.
 pub fn guard_close(app: &mut Tern, target: guard::Target) -> bool {
 	let blocks = blocks_of(app, target);
 	sequence(app, &blocks, Then::Close(target))
 }
 
-/// [`guard_close`] for quitting: true while it asks (the answer quits).
-pub fn guard_quit(app: &mut Tern) -> bool {
-	let blocks: Vec<u64> = app
-		.stage
+/// Every SQLite block of the window.
+fn all_blocks(app: &Tern) -> Vec<u64> {
+	app.stage
 		.registered_views::<crate::view::sqlite::SqliteView>()
 		.map(|v| v.id)
-		.collect();
+		.collect()
+}
+
+/// A quit begins: every block's steps start over.
+pub fn start_quit(app: &mut Tern) {
+	let blocks = all_blocks(app);
+	start_over(app, &blocks);
+}
+
+/// [`guard_close`] for quitting: true while it asks (the answer goes on
+/// with the quit [`start_quit`] began).
+pub fn guard_quit(app: &mut Tern) -> bool {
+	let blocks = all_blocks(app);
 	sequence(app, &blocks, Then::Quit)
 }
 
+/// Whether a question of the window's quit is open here, or work its answer
+/// started is under way.
+pub fn asks_quit(app: &Tern) -> bool {
+	app.stage
+		.registered_views::<crate::view::sqlite::SqliteView>()
+		.any(|v| v.closing == Some(Then::Quit) || v.then == Some(Then::Quit))
+}
+
+/// Whether quitting now loses something here its user did not let go of:
+/// whether [`guard_quit`] would ask.
+pub fn quit_loses(app: &Tern) -> bool {
+	all_blocks(app).into_iter().any(|id| {
+		let Some(view) = app.stage.registered::<crate::view::sqlite::SqliteView>(id) else {
+			return false;
+		};
+		view.cell.unresolved()
+			|| execute::asks_close(app, id)
+			|| project_loss(app, id).is_some()
+			|| app
+				.session
+				.pane(id)
+				.and_then(Pane::sqlite)
+				.is_some_and(|block| needs_asking(view, block))
+	})
+}
+
+/// Block `id`'s project changes closing would lose, unless Don't Save
+/// answered for them.
+fn project_loss(app: &Tern, id: u64) -> Option<String> {
+	let let_go = &app
+		.stage
+		.registered::<crate::view::sqlite::SqliteView>(id)?
+		.project_let_go;
+	project::unsaved(app, id).filter(|xml| let_go.as_ref() != Some(xml))
+}
+
+/// Forgets what earlier closes of `blocks` settled.
+fn start_over(app: &mut Tern, blocks: &[u64]) {
+	for &id in blocks {
+		if let Some(view) = app
+			.stage
+			.registered_mut::<crate::view::sqlite::SqliteView>(id)
+		{
+			view.closing = None;
+			view.let_go = None;
+			view.project_let_go = None;
+			view.execute.start_over();
+		}
+	}
+}
+
 /// The close sequence over `blocks` toward `then`: a fresh close starts
-/// every block's steps over, one going on after an answer keeps them.
+/// every block's steps over, one going on after an answer keeps them, as
+/// does a quit ([`start_quit`] starts those over).
 fn sequence(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
-	let continuing = std::mem::take(&mut app.sqlite.continuing);
+	let continuing = std::mem::take(&mut app.sqlite.continuing) || then == Then::Quit;
 	let _span = tracing::debug_span!("close_sequence", blocks = blocks.len(), continuing).entered();
 	if !continuing {
-		for &id in blocks {
-			if let Some(view) = app
-				.stage
-				.registered_mut::<crate::view::sqlite::SqliteView>(id)
-			{
-				view.cleared = Cleared::default();
-				view.closing = None;
-				view.settled = false;
-			}
-		}
+		start_over(app, blocks);
 	}
 	for &id in blocks {
 		if ask_steps(app, id, then) {
@@ -2980,45 +3030,33 @@ fn sequence(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 }
 
 /// Block `id`'s steps before its database's question; whether one asks
-/// now (its answer goes on with `then`).
+/// now (its answer goes on with `then`). Each looks at the block as it is:
+/// what was edited after its step was settled asks again.
 fn ask_steps(app: &mut Tern, id: u64, then: Then) -> bool {
-	let Some(done) = app
+	let Some(view) = app
 		.stage
-		.registered::<crate::view::sqlite::SqliteView>(id)
-		.map(|v| v.cleared)
+		.registered_mut::<crate::view::sqlite::SqliteView>(id)
 	else {
 		return false;
 	};
+	view.closing = None;
 	// Each guard runs its `then` at once when it has nothing to ask.
-	if !done.cell && cell::resolve_then(app, id, move |app: &mut Tern| cleared(app, id, Stage::Cell))
+	if cell::resolve_then(app, id, move |app: &mut Tern| cleared(app, id, Stage::Cell))
+		|| execute::guard_close(app, id, move |app: &mut Tern| cleared(app, id, Stage::Tabs))
 	{
 		wait_on(app, id, then);
 		return true;
 	}
-	if !done.tabs
-		&& execute::guard_close(app, id, move |app: &mut Tern| cleared(app, id, Stage::Tabs))
-	{
+	if let Some(xml) = project_loss(app, id)
+		&& project::ask_close(app, id, move |app, result| {
+			let button = match result {
+				DialogResult::Message { button, .. } => button,
+				_ => 2,
+			};
+			answer_project(app, id, button, xml);
+		}) {
 		wait_on(app, id, then);
 		return true;
-	}
-	if !done.project {
-		if project::modified(app, id)
-			&& project::ask_close(app, id, move |app, result| {
-				let button = match result {
-					DialogResult::Message { button, .. } => button,
-					_ => 2,
-				};
-				answer_project(app, id, button);
-			}) {
-			wait_on(app, id, then);
-			return true;
-		}
-		if let Some(view) = app
-			.stage
-			.registered_mut::<crate::view::sqlite::SqliteView>(id)
-		{
-			view.cleared.project = true;
-		}
 	}
 	false
 }
@@ -3043,32 +3081,40 @@ pub fn cleared(app: &mut Tern, id: u64, stage: Stage) {
 	else {
 		return;
 	};
-	match stage {
-		Stage::Cell => view.cleared.cell = true,
-		Stage::Tabs => view.cleared.tabs = true,
-		Stage::Project => view.cleared.project = true,
-	}
 	if let Some(then) = view.closing.take() {
 		tracing::debug!(id, ?stage, "close step answered, going on");
 		continue_close(app, then);
 	}
 }
 
-/// The close sequence's project question answered with `button`.
-fn answer_project(app: &mut Tern, id: u64, button: usize) {
+/// A step of block `id`'s close sequence was cancelled, or the save it
+/// waited for failed: the close waiting on it stops.
+pub fn stay(app: &mut Tern, id: u64) {
+	if let Some(view) = app
+		.stage
+		.registered_mut::<crate::view::sqlite::SqliteView>(id)
+		&& view.closing.take().is_some()
+	{
+		tracing::debug!(id, "close stopped");
+	}
+}
+
+/// The close sequence's question about the project changes `xml` answered
+/// with `button`.
+fn answer_project(app: &mut Tern, id: u64, button: usize, xml: String) {
 	match button {
 		// The save lands in `project::saved`, which goes on.
 		0 => project::save(app, id, true),
-		1 => cleared(app, id, Stage::Project),
-		_ => {
-			tracing::debug!(id, "close cancelled at the project");
+		1 => {
 			if let Some(view) = app
 				.stage
 				.registered_mut::<crate::view::sqlite::SqliteView>(id)
 			{
-				view.closing = None;
+				view.project_let_go = Some(xml);
 			}
+			cleared(app, id, Stage::Project);
 		},
+		_ => stay(app, id),
 	}
 }
 
@@ -3099,23 +3145,28 @@ fn blocks_of(app: &Tern, target: guard::Target) -> Vec<u64> {
 
 /// Asks about closing `blocks` when any needs it; whether it asked.
 fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
-	let asking: Vec<(u64, String, bool)> = blocks
+	let asking: Vec<(u64, u64, String, bool)> = blocks
 		.iter()
 		.filter_map(|&id| {
 			let view = app
 				.stage
 				.registered::<crate::view::sqlite::SqliteView>(id)?;
 			let block = app.session.pane(id)?.sqlite()?;
-			needs_asking(view, block).then(|| (id, block.name().to_owned(), view.status.dirty))
+			needs_asking(view, block)
+				.then(|| (id, view.statuses, block.name().to_owned(), view.status.dirty))
 		})
 		.collect();
 	if asking.is_empty() {
 		return false;
 	}
-	let writes = asking.iter().any(|(_, _, dirty)| *dirty);
+	let writes = asking.iter().any(|(.., dirty)| *dirty);
 	let ids: Vec<u64> = asking.iter().map(|(id, ..)| *id).collect();
+	let blocks: Vec<(u64, u64)> = asking
+		.iter()
+		.map(|(id, statuses, ..)| (*id, *statuses))
+		.collect();
 	let (message, detail, buttons) = match asking.as_slice() {
-		[(_, name, true)] => (
+		[(.., name, true)] => (
 			tr!(
 				"sqlite.database.write_the_changes_to_name_before_closing",
 				name = stencil_i18n::Arg::display(&(name))
@@ -3127,7 +3178,7 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 				tr!("sqlite.database.cancel"),
 			],
 		),
-		[(_, _, false)] => (
+		[(.., false)] => (
 			tr!("sqlite.database.close_this_in_memory_database").into_owned(),
 			tr!("sqlite.database.all_of_its_data_is_lost"),
 			vec![tr!("sqlite.database.close"), tr!("sqlite.database.cancel")],
@@ -3179,7 +3230,6 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 	} else {
 		message.into()
 	};
-	let blocks = ids.clone();
 	message_box_once(app, &ids, question, move |app, result| {
 		if let DialogResult::Message { button, .. } = result {
 			answer_close(app, &blocks, writes, then, button);
@@ -3188,15 +3238,16 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 	true
 }
 
-/// The close question answered with `button`.
-fn answer_close(app: &mut Tern, blocks: &[u64], writes: bool, then: Then, button: usize) {
+/// The close question answered with `button`. `blocks`: those it was about,
+/// each with its [`SqliteView::statuses`] as it asked.
+fn answer_close(app: &mut Tern, blocks: &[(u64, u64)], writes: bool, then: Then, button: usize) {
 	let write_all = writes && button == 0;
 	let discard = (writes && button == 1) || (!writes && button == 0);
 	if !write_all && !discard {
 		return;
 	}
 	let mut waiting = false;
-	for &id in blocks {
+	for &(id, statuses) in blocks {
 		let Some(view) = app
 			.stage
 			.registered_mut::<crate::view::sqlite::SqliteView>(id)
@@ -3208,10 +3259,10 @@ fn answer_close(app: &mut Tern, blocks: &[u64], writes: bool, then: Then, button
 			waiting = true;
 			continue;
 		}
-		view.settled = true;
+		view.let_go = Some(statuses);
 	}
 	if write_all {
-		for &id in blocks {
+		for &(id, _) in blocks {
 			if app
 				.stage
 				.registered::<crate::view::sqlite::SqliteView>(id)
@@ -3246,7 +3297,7 @@ fn continue_close(app: &mut Tern, then: Then) {
 		Then::Close(target) => {
 			guard::close(app, target);
 		},
-		Then::Quit => super::commands::Command::Quit.run(app),
+		Then::Quit => super::windows::quit::go_on(app),
 		Then::Text(id) => swap_to_text(app, id),
 	}
 	// A guard that returned before reaching the sequence (a locked
@@ -4785,7 +4836,7 @@ mod host_tests {
 			super::block_of(&app.session, id).and_then(|b| b.project_file.clone()),
 			Some(file.clone())
 		);
-		assert!(!super::project::modified(&app, id), "the file holds what the block saved");
+		assert_eq!(super::project::unsaved(&app, id), None, "the file holds what the block saved");
 	}
 
 	/// A database on a host whose daemon predates SQLite sessions shows the
