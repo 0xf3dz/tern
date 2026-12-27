@@ -15,6 +15,7 @@ use crate::{
 	CssBox, CssList, CssShared, CssText,
 	diagnostic::{Cause, ResultAt, Text, reject, unexpected},
 	keywords::Keyword as K,
+	parse::parse_comma_small,
 	registry::Syntax,
 	timing::TimingFunction,
 	values::{
@@ -1120,24 +1121,6 @@ fn length_or<'i>(input: &mut Parser<'i>, allowed: &[K], unitless: bool) -> Resul
 		return Ok(Value::Keyword(k));
 	}
 	values::length(input, unitless).map(Value::Length)
-}
-
-/// Parses a comma-separated list into a stack-backed `SmallVec`, avoiding a
-/// heap allocation for short lists.
-fn parse_comma_small<'i, T, const N: usize>(
-	input: &mut Parser<'i>,
-	mut parse: impl FnMut(&mut Parser<'i>) -> ResultAt<'i, T>,
-) -> ResultAt<'i, SmallVec<[T; N]>> {
-	let mut values = SmallVec::new();
-	loop {
-		input.skip_whitespace();
-		values.push(input.parse_until_before(Delimiter::Comma, &mut parse)?);
-		match input.next() {
-			Err(_) => return Ok(values),
-			Ok(&Token::Comma) => {},
-			Ok(_) => unreachable!(),
-		}
-	}
 }
 
 /// Converts a stack-backed `SmallVec<[T; 4]>` into a [`CssShared`] without

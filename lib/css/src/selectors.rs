@@ -15,13 +15,14 @@ use std::{
 	sync::Arc,
 };
 
-use cssparser::{CowRcStr, Delimiter, Parser, Token};
+use cssparser::{CowRcStr, Parser, Token};
 use parking_lot::Mutex;
 use smallvec::SmallVec;
 
 use crate::{
 	CssList, CssText, ParseError,
 	diagnostic::{ResultAt, Text, reject, unexpected},
+	parse::parse_comma_small,
 };
 
 /// How a compound relates to the one before it.
@@ -966,30 +967,17 @@ pub fn nested_selector_list<'i>(
 	if parents.iter().any(|p| p.pseudo_element.is_some()) {
 		return reject!("error.rules_cannot_nest_inside_a_pseudo_element_s");
 	}
-	let amp = unpack(parents.iter().map(|p| p.specificity).max().unwrap_or(0));
-	// Stream directly when there is at most one parent (1:1 expansion, never
-	// fans out). With multiple parents, parse and validate the full comma list
-	// before expanding so a later error cannot trigger Cartesian-product work.
-	if parents.len() <= 1 {
-		let mut out = Vec::new();
-		loop {
-			input.skip_whitespace();
-			let draft = input.parse_until_before(Delimiter::Comma, |i| draft(i, Place::Nested))?;
-			draft.nest(parents, amp, &mut out)?;
-			match input.next() {
-				Err(_) => return Ok(out),
-				Ok(&Token::Comma) => {},
-				Ok(_) => unreachable!(),
-			}
-		}
-	}
-	let drafts = input.parse_comma_separated(|i| draft(i, Place::Nested))?;
+	// Even one parent can be expensive to copy. Validate the whole list before
+	// expanding any draft, keeping the common single draft on the stack.
+	let drafts = parse_comma_small::<Draft, 1>(input, |i| draft(i, Place::Nested))?;
 	for draft in &drafts {
 		draft.validate_nested()?;
 	}
-	let mut out = Vec::with_capacity(drafts.len() * parents.len());
+	let amp = unpack(parents.iter().map(|p| p.specificity).max().unwrap_or(0));
+	// Conflicting types and IDs can discard every parent/draft combination.
+	let mut out = Vec::new();
 	for draft in drafts {
-		draft.nest(parents, amp, &mut out)?;
+		draft.nest(parents, amp, &mut out);
 	}
 	Ok(out)
 }
@@ -1073,13 +1061,7 @@ impl Draft {
 
 	/// Pushes this selector resolved against `parents` (`amp`: what one `&`
 	/// counts) onto `out`.
-	fn nest<'i>(
-		self,
-		parents: &[Selector],
-		amp: (u32, u32, u32),
-		out: &mut Vec<Selector>,
-	) -> ResultAt<'i, ()> {
-		self.validate_nested()?;
+	fn nest(self, parents: &[Selector], amp: (u32, u32, u32), out: &mut Vec<Selector>) {
 		let amps = count(self.amps.len());
 		let mut specificity = self.own_specificity();
 		for _ in 0..amps.max(1) {
@@ -1105,7 +1087,7 @@ impl Draft {
 					pseudo_element: self.pseudo_element,
 					specificity,
 				});
-				return Ok(());
+				return;
 			}
 			if amps == 1 {
 				let amp_index = self.amps[0];
@@ -1115,7 +1097,7 @@ impl Draft {
 					if i != amp_index {
 						parts.push((combinator, compound));
 					} else if !splice_into(&mut parts, combinator, &parent.parts, Cow::Owned(compound)) {
-						return Ok(());
+						return;
 					}
 				}
 				out.push(Selector {
@@ -1123,7 +1105,7 @@ impl Draft {
 					pseudo_element: self.pseudo_element,
 					specificity,
 				});
-				return Ok(());
+				return;
 			}
 		}
 		let mut partial: Vec<Vec<(Combinator, Compound)>> = if amps == 0 {
@@ -1132,12 +1114,13 @@ impl Draft {
 		} else {
 			vec![Vec::new()]
 		};
+		let mut amp_indices = self.amps.iter().copied().peekable();
 		for (i, (combinator, compound)) in self.parts.into_iter().enumerate() {
 			let combinator = match self.leading {
 				Some(leading) if i == 0 => leading,
 				_ => combinator,
 			};
-			if !self.amps.contains(&i) {
+			if amp_indices.next_if_eq(&i).is_none() {
 				for parts in &mut partial {
 					parts.push((combinator, compound.clone()));
 				}
@@ -1158,7 +1141,6 @@ impl Draft {
 			pseudo_element: self.pseudo_element,
 			specificity,
 		}));
-		Ok(())
 	}
 }
 

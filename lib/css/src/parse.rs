@@ -8,6 +8,7 @@ use cssparser::{
 	Parser, ParserState, QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, SourceLocation,
 	StyleSheetParser, Token,
 };
+use smallvec::SmallVec;
 
 use crate::{
 	CssList, CssText, DeclValue, Declaration, Deferred, FontFace, Keyframe, Keyframes, MediaQuery,
@@ -70,6 +71,24 @@ impl Ctx<'_> {
 				ellipsis = ellipsis
 			),
 		});
+	}
+}
+
+/// Parses a comma-separated list into a stack-backed `SmallVec`, avoiding a
+/// heap allocation for short lists.
+pub(crate) fn parse_comma_small<'i, T, const N: usize>(
+	input: &mut Parser<'i>,
+	mut parse: impl FnMut(&mut Parser<'i>) -> ResultAt<'i, T>,
+) -> ResultAt<'i, SmallVec<[T; N]>> {
+	let mut values = SmallVec::new();
+	loop {
+		input.skip_whitespace();
+		values.push(input.parse_until_before(Delimiter::Comma, &mut parse)?);
+		match input.next() {
+			Err(_) => return Ok(values),
+			Ok(&Token::Comma) => {},
+			Ok(_) => unreachable!(),
+		}
 	}
 }
 
