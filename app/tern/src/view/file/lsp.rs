@@ -30,7 +30,7 @@ use stencil_kit::{
 };
 use stencil_lsp::{
 	ServerStatus,
-	position::text_edits_to_changeset,
+	position::{byte_to_position, text_edits_to_changeset},
 	registry::{ServerPreference, language_id_for_path, language_id_for_text, preferred_server},
 	types::{
 		CodeActionOrCommand, CompletionContext, CompletionItem, CompletionList,
@@ -70,8 +70,14 @@ enum Pending {
 	SignatureHelp { block: u64, doc: u64 },
 	/// Jump to definition / type definition / implementation.
 	Goto(Navigation),
-	/// Find references list.
-	References { block: u64, doc: u64, host: HostId },
+	/// Find references list. An automatic fallback carries the definition
+	/// query's text version.
+	References {
+		block:              u64,
+		doc:                u64,
+		host:               HostId,
+		definition_version: Option<u64>,
+	},
 	/// Code actions quick-fix popup.
 	CodeActions { block: u64, host: HostId },
 	/// `prepareRename` before opening the inline rename input.
@@ -103,13 +109,23 @@ struct Navigation {
 }
 
 impl Navigation {
+	fn is_self_definition(&self, doc: &Doc, loc: &Location) -> bool {
+		if self.method != "definition" || self.beside {
+			return false;
+		}
+		let Some(text) = &doc.text else { return false };
+		let text = text.borrow();
+		// The host's path is also the one given to the server, even if the
+		// window opened the file by a different path (e.g. remote `~`).
+		if !uri_to_path(&loc.uri).is_ok_and(|path| path == Path::new(&text.meta.path)) {
+			return false;
+		}
+		let at = byte_to_position(&text.text, self.byte);
+		(loc.range.start..loc.range.end).contains(&at)
+	}
+
 	fn current(&self, app: &Tern) -> bool {
-		current_source(app, self.block, self.doc)
-			&& app
-				.files
-				.doc(self.doc)
-				.and_then(|d| d.text.as_ref())
-				.is_some_and(|t| t.borrow().version == self.version)
+		current_source(app, self.block, self.doc) && current_text_version(app, self.doc, self.version)
 	}
 }
 
@@ -559,10 +575,14 @@ pub(super) fn on_response(app: &mut Tern, ticket: u64, ok: bool, payload_json: S
 	let Some(pending) = app.files.lsp.pending.remove(&ticket) else {
 		return false;
 	};
-	if let Pending::Goto(nav) = &pending
-		&& !nav.current(app)
-	{
-		return false;
+	match &pending {
+		Pending::Goto(nav) if !nav.current(app) => return false,
+		Pending::References { block, doc, definition_version: Some(version), .. }
+			if !current_source(app, *block, *doc) || !current_text_version(app, *doc, *version) =>
+		{
+			return false;
+		},
+		_ => {},
 	}
 	if !ok {
 		let msg = serde_json::from_str::<String>(&payload_json).unwrap_or(payload_json);
@@ -652,32 +672,46 @@ pub(super) fn on_response(app: &mut Tern, ticket: u64, ok: bool, payload_json: S
 			}
 			close_signature(app);
 		},
-		Pending::Goto(Navigation { block, doc, beside, fallback, .. }) => {
-			let host = app
-				.files
-				.doc(doc)
-				.expect("current navigation document")
-				.file
-				.host;
+		Pending::Goto(nav) => {
+			let Navigation { block, doc, byte, version, beside, .. } = nav;
+			let source = app.files.doc(doc).expect("current navigation document");
+			let host = source.file.host;
 			if let Ok(locs) = serde_json::from_str::<Vec<Location>>(&payload_json) {
-				if locs.is_empty() {
-					missing_target(app, block, doc, fallback, tr!("files_carly.editor.no_definition"));
-				} else if locs.len() == 1 {
-					jump_to_location(app, block, host, &locs[0], beside);
-				} else {
-					show_references(
+				match locs.as_slice() {
+					[] => missing_target(
+						app,
+						block,
+						doc,
+						nav.fallback,
+						tr!("files_carly.editor.no_definition"),
+					),
+					[loc] => {
+						if nav.is_self_definition(source, loc)
+							&& app
+								.files
+								.lsp
+								.capabilities(doc)
+								.is_some_and(|caps| caps.references)
+							&& app.files.client.lsp_synced(doc)
+							&& find_references(app, block, doc, host, byte, Some(version))
+						{
+							return true;
+						}
+						jump_to_location(app, block, host, loc, beside);
+					},
+					_ => show_references(
 						app,
 						block,
 						host,
 						locs,
 						&stencil_i18n::tr!("files_carly.editor.definitions"),
 						beside,
-					);
+					),
 				}
 				return true;
 			}
 		},
-		Pending::References { block, doc, host } => {
+		Pending::References { block, doc, host, .. } => {
 			if !current_source(app, block, doc) {
 				return false;
 			}
@@ -1095,6 +1129,13 @@ fn current_source(app: &Tern, block: u64, doc: u64) -> bool {
 	focused(app) == Some(block) && app.files.doc_of_block(block).is_some_and(|d| d.id == doc)
 }
 
+fn current_text_version(app: &Tern, doc: u64, version: u64) -> bool {
+	app.files
+		.doc(doc)
+		.and_then(|d| d.text.as_ref())
+		.is_some_and(|t| t.borrow().version == version)
+}
+
 /// A dotted expression can also be a filename. Only follow the latter if the
 /// host confirms it exists; `open` alone would create an empty `value.member`
 /// buffer.
@@ -1160,10 +1201,9 @@ fn navigate(
 		beside,
 		fallback,
 	};
-	app.files
-		.lsp
-		.pending
-		.retain(|_, req| !matches!(req, Pending::Goto(_)));
+	app.files.lsp.pending.retain(|_, req| {
+		!matches!(req, Pending::Goto(_) | Pending::References { definition_version: Some(_), .. })
+	});
 	app.files.lsp.navigation = Some(nav);
 	sync_queries(app);
 	true
@@ -1176,13 +1216,29 @@ fn request_references(app: &mut Tern) {
 	let Some((block, doc, host, byte)) = focused_code_context(app) else {
 		return;
 	};
-	let params = json!({ "byte": byte, "includeDeclaration": true }).to_string();
-	if let Some(ticket) = app.files.client.lsp_request(doc, "references", params) {
-		app.files
-			.lsp
-			.pending
-			.insert(ticket, Pending::References { block, doc, host });
-	}
+	find_references(app, block, doc, host, byte, None);
+}
+
+fn find_references(
+	app: &mut Tern,
+	block: u64,
+	doc: u64,
+	host: HostId,
+	byte: usize,
+	definition_version: Option<u64>,
+) -> bool {
+	let params =
+		json!({ "byte": byte, "includeDeclaration": definition_version.is_none() }).to_string();
+	let Some(ticket) = app.files.client.lsp_request(doc, "references", params) else {
+		return false;
+	};
+	app.files.lsp.pending.insert(ticket, Pending::References {
+		block,
+		doc,
+		host,
+		definition_version,
+	});
+	true
 }
 
 fn request_code_actions(app: &mut Tern) {

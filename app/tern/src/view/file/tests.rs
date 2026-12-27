@@ -56,6 +56,101 @@ fn dropping_a_path_query_cancels_its_outstanding_rpc() {
 }
 
 #[test]
+fn go_to_definition_lists_uses_only_at_the_definition() {
+	use stencil_ui::{Key, KeyPress, Modifiers};
+
+	use crate::view::commands::Command;
+
+	let dir = tempfile::tempdir().unwrap();
+	let root = dir.path();
+	std::fs::write(root.join("Cargo.toml"), "").unwrap();
+	let source = "/*🙂*/ fn twice() {\n    twice();\n}\nfn unused() {}\nfn main() { twice(); }\n";
+	let file = file_in(root, "symbol example.rs", source);
+	let hub = hub();
+	let (mut app, block) = window_on(&hub, root);
+	app.session.settings.lsp.servers = crate::files::tests::mock_lsp().servers;
+	app.session.settings.lsp.idle_timeout_secs = 0;
+	open(&mut app, Open::new(file, Where::Replace(block))).expect("source editor");
+	app.render();
+	until(&mut app, "ready language server", |app| {
+		lsp::supports(app, block, Command::LspGoToDefinition)
+			&& views::code_handle(app, block).is_some()
+	});
+
+	let definition = source.find("twice").unwrap();
+	let recursive = source.find("    twice").unwrap() + 4;
+	let unused = source.find("unused").unwrap();
+	let head = |app: &Tern| {
+		views::code_handle(app, block)
+			.unwrap()
+			.view(&app.ui)
+			.unwrap()
+			.primary_head()
+	};
+	let set_head = |app: &mut Tern, at| {
+		let text = app
+			.files
+			.doc_of_block(block)
+			.unwrap()
+			.text
+			.as_ref()
+			.unwrap();
+		views::code_handle(app, block)
+			.unwrap()
+			.with_view(&mut app.ui, |ui, view| view.set_caret(ui, &text.borrow(), at));
+	};
+	let click = |app: &mut Tern, byte| {
+		let mods = Modifiers { primary: true, ..Modifiers::default() };
+		assert!(lsp::on_cmd_click(app, block, byte, mods, None));
+	};
+	let list = |app: &Tern| app.ui.get_element_by_id("tn-lsp-list");
+	let pick_first = |app: &mut Tern| {
+		assert!(lsp::on_key(app, block, &KeyPress::new(Key::Enter, Modifiers::default())));
+		assert!(list(app).is_none());
+	};
+	let check_uses = |app: &mut Tern| {
+		until(app, "references", |app| list(app).is_some());
+		pick_first(app);
+		assert_eq!(head(app), recursive, "the first reference is the recursive call");
+	};
+
+	click(&mut app, recursive + 1);
+	until(&mut app, "jump to declaration from the function body", |app| head(app) == definition);
+	assert!(list(&app).is_none());
+
+	click(&mut app, definition + 1);
+	check_uses(&mut app);
+
+	set_head(&mut app, definition + 2);
+	lsp::run_command(&mut app, Command::LspGoToDefinition);
+	check_uses(&mut app);
+
+	set_head(&mut app, definition + 2);
+	lsp::run_command(&mut app, Command::LspFindReferences);
+	until(&mut app, "explicit references", |app| list(app).is_some());
+	pick_first(&mut app);
+	assert_eq!(head(&app), definition, "explicit Find References still includes the declaration");
+
+	set_head(&mut app, definition + "twice".len());
+	lsp::run_command(&mut app, Command::LspGoToDefinition);
+	until(&mut app, "jump from the exclusive end of the definition range", |app| {
+		head(app) == definition
+	});
+	assert!(list(&app).is_none());
+
+	click(&mut app, unused + 1);
+	let empty = stencil_i18n::tr!("files_carly.editor.no_references");
+	until(&mut app, "no references for the unused symbol", |app| {
+		let ui = &app.ui;
+		ui.children(ui.body()).iter().any(|&node| {
+			ui.has_class(node, "toast") && ui.text_content(node).ends_with(empty.as_ref())
+		})
+	});
+	assert!(list(&app).is_none());
+	assert_eq!(head(&app), unused + 1);
+}
+
+#[test]
 fn markdown_images_resolve_against_the_file() {
 	let tmp = tempfile::tempdir().expect("a temporary folder");
 	let repo = tmp.path().join("repo");

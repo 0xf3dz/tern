@@ -193,6 +193,7 @@ versions (`src/changelog.rs`).
 ### Changed
 
 - **One project name**: rename a new window’s first tab once to update the tab, session and window together.
+- **Find uses from a definition**: ⌘/Ctrl-click or F12 on a symbol’s definition lists its uses without the declaration
 
 ## 1.0.4
 
