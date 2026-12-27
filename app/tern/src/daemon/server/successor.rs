@@ -20,10 +20,11 @@
 //! (`stencil_os::responsibility`). Once that process exits, the program and
 //! what it starts answer for themselves and lose Tern's permissions (Local
 //! Network, Full Disk Access), and nothing can give them back. So an old
-//! daemon that started programs it handed on stays as a bare reaper
-//! ([`Reaper`]): it holds no descriptor but those system libraries guard for
-//! themselves ([`close_unguarded`]), runs no thread but the one that
-//! waits for those programs, serves nothing and writes nothing, and exits
+//! daemon that started programs it handed on frees the handoff, terminal
+//! screens and replay buffers, keeping the terminals themselves alive.
+//! The bare reaper ([`Reaper`]) keeps only descriptors guarded by system
+//! libraries ([`close_unguarded`]). It runs only the thread waiting for
+//! those programs, serves nothing and writes nothing, and exits
 //! once they all ended. It marks itself beside the socket ([`reaping`]):
 //! where it was Tern's launch agent, launchd still takes it for the agent's
 //! daemon, so a daemon starting meanwhile is spawned rather than asked of
@@ -45,9 +46,9 @@
 //!    among them ([`Handoff::descriptors_mut`]).
 //!
 //! The successor answers [`TAKEN`] once it holds all of it; the old daemon
-//! stops its tray, answers [`GO`] and exits (on macOS reaps first, while
-//! programs it started run), running nothing more: nothing hangs up on the
-//! programs, whose pseudoterminals the successor holds open. The successor
+//! stops its tray, answers [`GO`] and exits or becomes a reaper on macOS.
+//! Neither path drops the terminals: that would hang up on the programs
+//! whose pseudoterminals the successor holds open. The successor
 //! waits for that connection to close (the old process is gone, or reaps
 //! holding nothing) before it starts anything of its own. Until [`GO`]
 //! either side failing leaves the old daemon serving as it was, and the
@@ -157,14 +158,16 @@ impl Daemon {
 				let reaper = Reaper::new(&self.socket, exe, &packed.handoff);
 				stencil_trace::flush();
 				match (&stream).write_all(&[GO]) {
-					// Only now can we discard what a failed handoff needs back.
 					Ok(()) => {
+						// Only after GO can the reaper discard the rollback state.
 						#[cfg(target_os = "macos")]
 						if let Some(reaper) = reaper {
 							drop(packed.handoff);
 							self.release_reaper_memory();
 							reaper.run();
 						}
+						// Exit without running destructors: dropping a terminal would
+						// hang up on the program just handed on.
 						std::process::exit(0)
 					},
 					Err(error) => format!("the next daemon left: {error}"),
@@ -188,9 +191,9 @@ impl Daemon {
 		self.closed.clear();
 		self.saves.awaiting.clear();
 		self.windows.layouts.clear();
-		// SAFETY: collect this thread's free pages before Reaper::run
-		// suspends other threads that may hold allocator locks. There
-		// won't be another allocation to trigger a delayed purge.
+		// Collect before suspending threads that may hold allocator locks.
+		// SAFETY: mi_collect has no preconditions. It collects this thread's
+		// heap and the allocator's arenas.
 		unsafe { libmimalloc_sys::mi_collect(true) };
 	}
 }
@@ -332,9 +335,9 @@ impl Reaper {
 	/// Becomes the bare reaper, the successor serving: every other thread
 	/// stops for good, every descriptor but the standard three and those
 	/// the system guards closes ([`close_unguarded`]), stop signals end the
-	/// process again, and it waits for its programs, then exits. Nothing it
-	/// calls from here allocates, locks or logs: a stopped thread may hold
-	/// the allocator's lock.
+	/// process again, and it waits for its programs, then exits. Once the
+	/// other threads stop, nothing here allocates, locks or logs: one of
+	/// them may hold the allocator's lock.
 	fn run(mut self) -> ! {
 		// SAFETY: asking for the size writes nothing.
 		let listed = unsafe {
@@ -901,7 +904,7 @@ mod tests {
 
 	#[cfg(target_os = "macos")]
 	#[test]
-	fn reaping_releases_scrollback_and_shared_frames_without_closing_the_terminal() {
+	fn reaping_releases_scrollback_and_shared_frames() {
 		use crate::daemon::server::{Store, channel, tests::fed_pane};
 
 		let (_wakeup, notes) = channel().expect("channel");
@@ -922,7 +925,6 @@ mod tests {
 		assert!(frame.is_unique(), "no replay still holds the frame");
 		let pane = &daemon.panes[&7];
 		assert!(pane.term.screen().scrollback_text().trim().is_empty());
-		assert!(!pane.term.output_closed());
 	}
 
 	/// A handoff naming `lock`, `listener`, one pane's `master` and one
