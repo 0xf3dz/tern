@@ -24,8 +24,9 @@ const PROMPT: &str = "\x1b]133;A\x07$ ";
 /// A pane's far end: what it was written, and whether its link is lost.
 #[derive(Clone, Default)]
 struct Far {
-	written: Arc<Mutex<Vec<u8>>>,
-	lost:    Arc<AtomicBool>,
+	written:  Arc<Mutex<Vec<u8>>>,
+	lost:     Arc<AtomicBool>,
+	password: Arc<AtomicBool>,
 }
 
 impl Link for Far {
@@ -42,6 +43,10 @@ impl Link for Far {
 	}
 
 	fn clear(&mut self) {}
+
+	fn password_input(&self) -> bool {
+		self.password.load(Ordering::Relaxed)
+	}
 
 	fn holds_input(&self) -> bool {
 		self.lost.load(Ordering::Relaxed)
@@ -164,6 +169,15 @@ fn run_again_types_only_at_a_prompt() {
 	let mut rests = EntryPage::open();
 	rests.print("\x1b]133;C;cmdline=tool\x07\x1b]7501;state=done\x07");
 	assert_refused(rests.run_again(), "busy");
+
+	// Neither program's shell reported a command start.
+	let mut full = EntryPage::open();
+	full.print("\x1b[?1049h");
+	assert_refused(full.run_again(), "busy");
+
+	let password = EntryPage::open();
+	password.far.password.store(true, Ordering::Relaxed);
+	assert_refused(password.run_again(), "busy");
 }
 
 #[test]

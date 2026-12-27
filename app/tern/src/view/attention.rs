@@ -1091,16 +1091,23 @@ pub(super) fn run_in(app: &mut Tern, pane: u64, line: &str) {
 	};
 	// What a lost link holds back, or a sleeping pane, is typed later, to
 	// whatever runs then.
-	let ready = !p.hibernated && !p.waking && p.term.as_ref().is_some_and(|t| !t.input_held());
+	let term = p.term.as_ref();
+	let ready =
+		!p.hibernated && !p.waking && term.is_some_and(|t| !t.deferring_input() && !t.input_held());
 	// A program that rests between turns takes input too. After a reattach
 	// the screen alone knows of a command its shell started without naming it.
+	// Even without shell marks a program can own the screen or ask for a
+	// password.
 	let busy = p.busy()
 		|| p.commands.running.is_some()
 		|| p.is_agent()
-		|| p
-			.term
-			.as_ref()
-			.is_some_and(|t| t.screen().command_running());
+		|| term.is_some_and(|t| {
+			let screen = t.screen();
+			screen.command_running()
+				|| screen.alt_screen()
+				|| screen.surfaces().live().is_some()
+				|| t.password_input()
+		});
 	let Some(term) = p.term.as_mut().filter(|_| ready && !busy) else {
 		let name = p.label();
 		let why = if ready {
