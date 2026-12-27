@@ -1,5 +1,6 @@
 //! Restart shell in the phone's pane & tab sheet (⋯ in the top bar) asks
 //! before it ends a program.
+#![cfg(all(unix, hosts))]
 
 use std::{
 	path::Path,

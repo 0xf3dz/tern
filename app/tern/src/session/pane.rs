@@ -1777,6 +1777,12 @@ impl Pane {
 			.filter(|word| !word.is_empty())
 	}
 
+	/// What a restart would replace. Another window can start a new command
+	/// or replace the terminal without changing this pane's id.
+	pub(crate) const fn restart_target(&self) -> (u64, u64, u64, bool) {
+		(self.id, self.instance, self.commands.generation, self.hibernated)
+	}
+
 	/// The name of the program the block's own command runs (`claude` of
 	/// `FOO=1 claude`); `None` in a login shell's pane.
 	pub(crate) fn block_word(&self) -> Option<&str> {

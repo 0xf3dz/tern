@@ -167,6 +167,21 @@ fn build(app: &mut Tern, page: NodeId, id: u64) {
 		.mount(ui, shell);
 }
 
+/// What a restart will launch. A remote daemon picks its own login shell;
+/// the phone's environment cannot name it.
+fn restart_name(app: &Tern, pane: Option<&crate::session::Pane>) -> String {
+	use crate::session::hosts;
+
+	if let Some(word) = pane.and_then(|p| p.block_word()) {
+		return word.to_owned();
+	}
+	if pane.is_some_and(|p| hosts::on_this_machine(hosts::host_of(p.id))) {
+		let shell = app.session.settings.shell_program();
+		return shell.rsplit(['/', '\\']).next().unwrap_or(&shell).to_owned();
+	}
+	tr!("phone.term_actions.shell_fallback").into_owned()
+}
+
 /// Restarts the focused pane `id`'s shell, from here and the pane & tab
 /// sheet: at once at a prompt; while a program runs only after a confirmation
 /// naming it, as restarting ends it. Does nothing once `id` lost focus: its
@@ -174,19 +189,38 @@ fn build(app: &mut Tern, page: NodeId, id: u64) {
 /// the pane focused next was never asked about.
 pub(super) fn restart(app: &mut Tern, id: u64) {
 	phone_sheet::close(app);
-	if app.session.focus_id() != Some(id) {
-		return;
-	}
-	let Facts { shell: name, running, asleep, .. } = Facts::of(app, id);
-	let Some(line) = running else {
-		Command::Restart.run(app);
+	let Some(pane) = app.session.focused().filter(|p| p.id == id) else {
 		return;
 	};
+	// A restored screen can have the start mark without a command line.
+	// Without shell integration the program may only announce its title.
+	let asleep = pane.hibernated;
+	let running = asleep
+		|| pane.commands.running.is_some()
+		|| pane.agent.command.is_some()
+		|| pane.term.as_ref().is_some_and(|t| t.screen().command_running())
+		|| pane.runs_program();
+	if !pane.alive() || !running {
+		Command::Restart.run(app);
+		return;
+	}
+	let target = pane.restart_target();
+	let name = restart_name(app, Some(pane));
+	let line = pane
+		.commands
+		.running
+		.as_ref()
+		.map(|r| r.line.as_str())
+		.filter(|line| !line.is_empty())
+		.or(pane.agent.command.as_deref())
+		.or_else(|| pane.title())
+		.unwrap_or(&name)
+		.to_owned();
 	let ask = term_run::Confirm::new(
 		tr!("phone.term_actions.restart_shell_question"),
 		tr!("phone.term_actions.restart", name = &name),
 		move |app: &mut Tern| {
-			if app.session.focus_id() == Some(id) {
+			if app.session.focused().is_some_and(|p| p.restart_target() == target) {
 				Command::Restart.run(app);
 			}
 		},
@@ -219,11 +253,6 @@ struct Facts {
 	blocks:   bool,
 	/// The shell's name: `zsh`.
 	shell:    String,
-	/// The command line running in it (an agent block's own, or the shell's
-	/// name where neither is known), if any.
-	running:  Option<String>,
-	/// The pane sleeps: `running` is what waking it would go on with.
-	asleep:   bool,
 }
 
 impl Facts {
@@ -236,33 +265,8 @@ impl Facts {
 			screen.history_len() + usize::from(screen.rows())
 		});
 		let blocks = pane.is_some_and(|p| p.commands.running.is_some() || p.commands.last.is_some());
-		let shell = pane
-			.and_then(|p| p.block_word())
-			.map(str::to_owned)
-			.or_else(|| {
-				std::env::var("SHELL")
-					.ok()
-					.and_then(|s| s.rsplit('/').next().map(str::to_owned))
-			})
-			.unwrap_or_else(|| tr!("phone.term_actions.shell_fallback").into_owned());
-		// An agent block's program runs without the shell reporting it, and a
-		// sleeping pane always holds one to wake.
-		let asleep = pane.is_some_and(|p| p.hibernated);
-		let running = pane
-			.filter(|p| p.alive())
-			.filter(|p| asleep || p.commands.running.is_some() || p.agent.command.is_some())
-			.map(|p| {
-				p.commands
-					.running
-					.as_ref()
-					.map(|r| r.line.clone())
-					.filter(|line| !line.is_empty())
-					.or_else(|| p.agent.command.clone())
-					.unwrap_or_else(|| p.program_name())
-			});
+		let shell = restart_name(app, pane);
 		Self {
-			running,
-			asleep,
 			commands: term_history::count(app),
 			folder: term_history::folder_label(app, id),
 			lines,
@@ -304,8 +308,8 @@ pub fn state(app: &Tern) -> Value {
 	json!({ "open": phone_sheet::is_open(app) && !app.ui.query_all(".ps-sheet.ta-acts").unwrap_or_default().is_empty() })
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(all(test, native))]
+mod restart_tests {
 	use super::{super::stage::tests, *};
 	use crate::view::{phone, phone_actions};
 
@@ -388,6 +392,45 @@ mod tests {
 			assert!(screen.surfaces().hibernated().is_some(), "and its transcript");
 		}
 	}
+
+	#[test]
+	fn a_restart_question_does_not_cover_the_next_command_in_the_same_pane() {
+		use stencil_term::{Inbox, Screen, Terminal};
+
+		use crate::{
+			session::{Session, tests::Played},
+			settings::Settings,
+		};
+
+		let settings = Settings { shell: String::from("/bin/fish"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.ui.set_viewport(393.0, 852.0, 1.0);
+		phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone client");
+		let id = app.session.focus_id().expect("a shell");
+		// Attached after a command started without reporting its line.
+		let mut screen = Screen::new(80, 24);
+		screen.feed(b"\x1b]133;C\x07");
+		let screen = Screen::restore(&screen.save(), stencil_term::Config::default()).unwrap();
+		let inbox = Inbox::new();
+		app.session.pane_mut(id).unwrap().term = Some(Terminal::remote(screen, Played, &inbox));
+		open(&mut app, id);
+		click(&mut app, "[data-key=restart]");
+		assert_eq!(named(&app), ["fish", "fish"]);
+
+		// The other window starts another command before this one answers.
+		inbox.push(b"\x1b]133;D;0\x07\x1b]133;C;cmdline=make\x07");
+		app.session.poll();
+		click(&mut app, ".ta-cf-act");
+		let pane = app.session.pane(id).expect("the pane");
+		assert_eq!(pane.commands.running.as_ref().map(|r| r.line.as_str()), Some("make"));
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::grouped;
 
 	#[test]
 	fn counts_group_thousands() {
