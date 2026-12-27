@@ -723,18 +723,20 @@ fn link_count(meta: &Metadata) -> u64 {
 	}
 }
 
-/// The device and inode that identify a file, used to spot hard links.
+/// The device and inode that identify a file, used to spot hard links; `None`
+/// where the platform reports no such identity.
+#[cfg_attr(unix, expect(clippy::unnecessary_wraps, reason = "other platforms report no inode"))]
 #[cfg_attr(not(unix), expect(clippy::missing_const_for_fn, reason = "only Unix reports inodes"))]
-fn inode_key(meta: &Metadata) -> (u64, u64) {
+fn inode_key(meta: &Metadata) -> Option<(u64, u64)> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::MetadataExt as _;
-		(meta.dev(), meta.ino())
+		Some((meta.dev(), meta.ino()))
 	}
 	#[cfg(not(unix))]
 	{
 		let _ = meta;
-		(0, 0)
+		None
 	}
 }
 
@@ -2468,19 +2470,27 @@ impl Listing {
 			parent: parent.to_owned(),
 			..Ftc::new(Act::File, "")
 		};
-		let index = self.items.len();
-		self.items.push(ftc);
-		let key = inode_key(meta);
-		let next_group = self.first_of_group.len();
-		let group = *self.groups.entry(key).or_insert(next_group);
-		if group == next_group {
-			self.first_of_group.push(index);
-		}
-		self.group_of_entry.push(group);
+		self.enter(ftc, inode_key(meta));
 		if ftype == FileType::Directory {
 			self.add_directory(file_id, path, &status);
 		}
 		Ok(())
+	}
+
+	/// Lists an entry in the group of the file its key identifies. An entry
+	/// without a key gets a group of its own: nothing shows that it is a link.
+	fn enter(&mut self, ftc: Ftc, key: Option<(u64, u64)>) {
+		let index = self.items.len();
+		self.items.push(ftc);
+		let next_group = self.first_of_group.len();
+		let group = match key {
+			Some(key) => *self.groups.entry(key).or_insert(next_group),
+			None => next_group,
+		};
+		if group == next_group {
+			self.first_of_group.push(index);
+		}
+		self.group_of_entry.push(group);
 	}
 
 	/// Recursively adds the entries of a directory, ignoring failures.
@@ -2531,7 +2541,7 @@ impl Listing {
 	fn symlink_target_index(&self, name: &str) -> Option<usize> {
 		let real = std::fs::canonicalize(name).ok()?;
 		let meta = std::fs::symlink_metadata(&real).ok()?;
-		let group = *self.groups.get(&inode_key(&meta))?;
+		let group = *self.groups.get(&inode_key(&meta)?)?;
 		let index = self.first_of_group[group];
 		(self.items[index].ftype != FileType::Symlink).then_some(index)
 	}
@@ -3219,6 +3229,28 @@ mod tests {
 		// A hard link must not be requested: it is an error.
 		let actions = step(&mut t, &[("ac", "finish"), ("id", "r1")]);
 		assert_eq!(dones(&actions), vec![("r1".to_owned(), true)]);
+	}
+
+	#[test]
+	fn files_without_an_identity_are_not_listed_as_links() {
+		// Windows reports no device and inode: nothing shows that two such
+		// files are one, so each keeps its own content.
+		let entry = |status: &str| Ftc { status: status.to_owned(), ..Ftc::new(Act::File, "") };
+		let mut listing = Listing::default();
+		listing.enter(entry("0"), Some((1, 7)));
+		listing.enter(entry("1"), None);
+		listing.enter(entry("2"), None);
+		listing.enter(entry("3"), Some((1, 7)));
+		listing.resolve_links();
+
+		let types: Vec<FileType> = listing.items.iter().map(|item| item.ftype).collect();
+		assert_eq!(
+			types,
+			[FileType::Regular, FileType::Regular, FileType::Regular, FileType::Link],
+			"only the second listing of a known file is a link"
+		);
+		assert_eq!(listing.items[3].data, b"0", "it points at the first listing of that file");
+		assert!(listing.items[1].data.is_empty() && listing.items[2].data.is_empty());
 	}
 
 	#[test]
