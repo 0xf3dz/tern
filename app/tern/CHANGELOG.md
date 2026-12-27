@@ -59,6 +59,9 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Hovering over a file path followed by a long run of punctuation in the terminal could make Tern pause
+### Fixed
+
+- Task boards could slow down when card text contained many unmatched brackets or backticks
 
 ## 1.0.5
 
