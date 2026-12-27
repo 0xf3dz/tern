@@ -15,6 +15,10 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Encrypted PDFs that declare a longer key than their encryption uses failed to open
+
+### Fixed
+
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
 
 #### omp & agent chats
