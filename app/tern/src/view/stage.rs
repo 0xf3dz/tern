@@ -758,7 +758,25 @@ impl PaneView {
 		if pane.hibernated {
 			return pane.term.is_some() || !self.surfaces.is_empty();
 		}
+		if self.surfaces.holds_input() {
+			return false;
+		}
 		session.can_outline(self.id) || (!self.surfaces.is_empty() && pane.outlined())
+	}
+
+	/// Whether it holds input its program does not have: in its views
+	/// ([`super::surface::Views::holds_input`]), or typing its grid keeps until
+	/// the program is ready ([`super::composer::hold`]).
+	fn holds_input(&self, ui: &Document) -> bool {
+		self.surfaces.holds_input()
+			|| self.tmux.holds_input()
+			|| self.body.grid(ui).is_some_and(Grid::holds)
+	}
+
+	/// Whether the user scrolled back in its grid, away from the end it
+	/// follows.
+	fn scrolled_back(&self, ui: &Document) -> bool {
+		self.body.grid(ui).is_some_and(|grid| !grid.follows())
 	}
 
 	/// The live surface owns key dispatch and, while a sheet covers it,
@@ -1826,10 +1844,11 @@ fn let_go(app: &mut Tern) {
 
 /// Tells the session which panes a phone keeps whole besides the current
 /// tab's ([`Session::keep_whole`]): those the stage lays out, the one the
-/// Watch card draws, those holding a draft or waiting for the user, whose
-/// answers come from what they show, the parked ones whose faces show, and
-/// in the overview those of the cards in view. Nothing off a phone, where
-/// every pane stays whole.
+/// Watch card draws, those holding input their programs do not have, those
+/// waiting for the user, whose answers come from what they show, those the
+/// user scrolled back in, whose place no fresh screen has ([`shed`] lets it
+/// go), the parked ones whose faces show, and in the overview those of the
+/// cards in view. Nothing off a phone, where every pane stays whole.
 pub(super) fn keep_whole(app: &mut Tern) {
 	if !super::phone::client(app) {
 		return;
@@ -1859,7 +1878,8 @@ pub(super) fn keep_whole(app: &mut Tern) {
 				|| pictured.contains(&view.id)
 				|| super::park::shows_face(app, view.id)
 				|| app.needs.model.waiting_since(view.id).is_some()
-				|| view.surfaces.has_draft(&app.ui)
+				|| view.holds_input(&app.ui)
+				|| view.scrolled_back(&app.ui)
 		})
 		.map(|view| view.id)
 		.collect();
@@ -1877,18 +1897,17 @@ struct Held {
 	mounted: bool,
 	/// Asleep: its daemon keeps its program, and its draft rides its wake.
 	asleep:  bool,
-	/// Its composer holds text, which an awake program may not have taken
-	/// yet (its host unreachable, its edits on their way).
-	draft:   bool,
+	/// It holds input its program does not have ([`PaneView::holds_input`]).
+	unsent:  bool,
 }
 
 /// The panes a memory warning lets go of their views: those with views
-/// that the last sync did not lay out, but an awake pane whose composer
-/// holds text, which keeps its views so no keystroke is lost.
+/// that the last sync did not lay out, but an awake pane with unsent
+/// input, which keeps its views so no keystroke is lost.
 fn sheddable(panes: impl IntoIterator<Item = Held>) -> Vec<u64> {
 	panes
 		.into_iter()
-		.filter(|p| !p.placed && p.mounted && (p.asleep || !p.draft))
+		.filter(|p| !p.placed && p.mounted && (p.asleep || !p.unsent))
 		.map(|p| p.id)
 		.collect()
 }
@@ -1898,6 +1917,7 @@ fn sheddable(panes: impl IntoIterator<Item = Held>) -> Vec<u64> {
 /// in sight of the pictures scrolled out of them; all come back as they
 /// show. The window then lets go of what it no longer draws.
 pub(super) fn shed(app: &mut Tern) {
+	let phone = super::phone::client(app);
 	let held: Vec<Held> = app
 		.stage
 		.panes
@@ -1905,19 +1925,46 @@ pub(super) fn shed(app: &mut Tern) {
 		.map(|view| Held {
 			id:      view.id,
 			placed:  view.placed,
-			mounted: !view.surfaces.is_empty() || app.session.can_outline(view.id),
+			mounted: !view.surfaces.is_empty()
+				|| app.session.can_outline(view.id)
+				|| phone && view.scrolled_back(&app.ui),
 			asleep:  app.session.pane(view.id).is_some_and(|p| p.hibernated),
-			draft:   view.surfaces.has_draft(&app.ui),
+			unsent:  view.holds_input(&app.ui),
 		})
 		.collect();
 	let dropped = sheddable(held);
 	tracing::info!(panes = dropped.len(), "memory short: dropping the views out of sight");
 	drop_views(app, &dropped);
+	if phone {
+		let_places_go(app, &dropped);
+	}
 	let Tern { ui, stage, .. } = app;
 	for view in &stage.panes {
 		view.surfaces.release_idle_images(ui);
 	}
 	app.render();
+}
+
+/// Takes the grids of `panes` back to their ends, so the places the user
+/// scrolled back to no longer keep their screens whole ([`keep_whole`]), and
+/// cuts those down to outlines.
+fn let_places_go(app: &mut Tern, panes: &[u64]) {
+	for &id in panes {
+		let Tern { ui, session, stage, .. } = app;
+		if let Some(handle) = stage.grid_handle(id)
+			&& let Some(term) = session.pane_mut(id).and_then(|p| p.term.as_mut())
+		{
+			handle.with_term(ui, Some(term), |grid, ui, term| {
+				if let Some(term) = term {
+					grid.scroll_to_end(ui, term);
+				}
+			});
+		}
+	}
+	keep_whole(app);
+	for &id in panes {
+		app.session.outline_pane(id);
+	}
 }
 
 /// Lays the theme each pane's omp profile shows over its body.
@@ -2868,9 +2915,9 @@ fn sync(app: &mut Tern, change: Change) {
 				// pane's edge once its tab shows.
 				view.turns = pane.signals.turns;
 				if let Some(term) = pane.term.as_mut() {
-					super::surface::hide(&mut view.surfaces, term);
+					super::surface::hide(&mut view.surfaces, term, ui.now);
 				}
-				super::tmux::hide(&mut view.tmux, pane);
+				super::tmux::hide(&mut view.tmux, pane, ui.now);
 			}
 			continue;
 		};
@@ -4576,8 +4623,7 @@ fn wait_of(session: &Session, id: u64) -> Option<Wait> {
 		.filter(|p| p.body.is_program() && p.alive())?;
 	// An outline's cells are a shell's screen, but no chat's.
 	let screen = pane.term.as_ref().is_none_or(|term| {
-		let screen = term.screen();
-		screen.is_outline() && !screen.surfaces().is_empty()
+		term.with_screen_summary(|s| s.outline && (s.live || s.chat_doc.is_some()))
 	});
 	let link = matches!(host.link.state, HostState::Stalled | HostState::Reconnecting { .. });
 	(screen || link).then(|| Wait { host: host.name.clone(), screen, link })
