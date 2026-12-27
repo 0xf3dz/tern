@@ -21,7 +21,7 @@
 //! .tn-tab.on { font-weight: 600; }
 //! ```
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use stencil_color::Rgb8;
 use stencil_ui::css::{
@@ -29,9 +29,6 @@ use stencil_ui::css::{
 };
 
 use super::{ANSI_TOKENS, Variant};
-
-/// How many `var()` references [`Sheet::color`] follows.
-const DEPTH: u8 = 8;
 
 /// A CSS theme file, parsed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -114,12 +111,15 @@ impl Sheet {
 		let tokens: BTreeMap<_, _> = variant
 			.tokens()
 			.map(|(name, color)| (name, color.rgb()))
+			.chain(
+				variant
+					.omp_tokens()
+					.filter_map(|(name, color)| Some((name, color?))),
+			)
 			.collect();
 		let scheme = if dark { Scheme::Dark } else { Scheme::Light };
 		let set = |slot: &mut Rgb8, name: &str| {
-			if self.vars.contains_key(name)
-				&& let Some(color) = self.color(name, &tokens, scheme, 0)
-			{
+			if let Some(color) = self.color(name, &tokens, scheme) {
 				*slot = color;
 			}
 		};
@@ -135,33 +135,19 @@ impl Sheet {
 		variant
 	}
 
-	/// Custom property `name` as a color: this sheet's value, else the
-	/// base's `tokens`, with `light-dark()` picked for `scheme` and `var()`
-	/// followed the same way (its fallback when that leads nowhere).
-	fn color(
-		&self,
-		name: &str,
-		tokens: &BTreeMap<&str, Rgb8>,
-		scheme: Scheme,
-		depth: u8,
-	) -> Option<Rgb8> {
-		if depth > DEPTH {
-			return None;
-		}
-		let Some(raw) = self.vars.get(name) else {
-			return tokens.get(name).copied();
-		};
-		let text = css::pick_light_dark(raw, scheme);
-		let text = text.trim();
-		let Some(inner) = text.strip_circumfix("var(", ')') else {
-			return parse(text);
-		};
-		let (var, fallback) = inner
-			.split_once(',')
-			.map_or((inner, None), |(var, fallback)| (var, Some(fallback)));
-		self
-			.color(var.trim(), tokens, scheme, depth + 1)
-			.or_else(|| fallback.and_then(|f| parse(f.trim())))
+	/// This sheet's custom property `name` as a color, `light-dark()` picked
+	/// for `scheme` and every `var()` in it replaced by this sheet's value,
+	/// else the base's of `tokens`. `None` when the sheet doesn't set it or
+	/// its value is no color.
+	fn color(&self, name: &str, tokens: &BTreeMap<&str, Rgb8>, scheme: Scheme) -> Option<Rgb8> {
+		// Picked before substituting: the branch left out may name a variable
+		// only the stylesheets know.
+		let raw = css::pick_light_dark(self.vars.get(name)?, scheme);
+		let text = css::substitute_vars(&raw, &|var: &str| match self.vars.get(var) {
+			Some(raw) => Some(css::pick_light_dark(raw, scheme)),
+			None => tokens.get(var).map(|color| Cow::Owned(color.to_string())),
+		})?;
+		parse(text.trim())
 	}
 }
 
@@ -279,5 +265,42 @@ mod tests {
 		// Only bare :root rules count.
 		assert_eq!(v.cursor_text, titanium.variant.cursor_text);
 		assert_eq!(v.chrome.accent, titanium.variant.chrome.accent);
+	}
+
+	/// The glow is worked out from the ends the stylesheets show, however a
+	/// theme writes them: a missed one would leave it to cross green.
+	#[test]
+	fn a_glow_follows_ends_set_through_omp_tokens_and_nested_vars() {
+		let themes = super::super::Themes::builtin();
+		let light = themes
+			.get(themes.find("light", false).expect("light"))
+			.expect("theme")
+			.variant;
+		let heading = light
+			.omp_tokens()
+			.find_map(|(name, color)| color.filter(|_| name == "--omp-mdHeading"))
+			.expect("the heading's color");
+		let applied = |root: &str| {
+			let (sheet, errors) =
+				Sheet::parse(&format!(":root {{ {root} }}"), "t.css").expect("parses");
+			assert!(errors.is_empty(), "{errors:?}");
+			sheet.apply(light, false)
+		};
+		let live = applied("--live: var(--omp-mdHeading);");
+		assert_eq!(live.chrome.live, heading);
+		let mixed = applied(
+			"--warm: #b58900; --accent: color-mix(in srgb, var(--warm) 100%, var(--tv-fg) 0%);",
+		);
+		assert_eq!(mixed.chrome.accent, Rgb8::from_u32(0xb5_89_00));
+		let from = applied("--warm: #b58900; --live: rgb(from var(--warm) r g b);");
+		assert_eq!(from.chrome.live, Rgb8::from_u32(0xb5_89_00));
+		for variant in [live, mixed, from] {
+			let stops: Vec<_> = variant
+				.tokens()
+				.filter(|(name, _)| name.starts_with("--tn-glow-"))
+				.map(|(_, color)| color.rgb())
+				.collect();
+			assert_eq!(stops, super::super::glow(variant.chrome.accent, variant.chrome.live));
+		}
 	}
 }

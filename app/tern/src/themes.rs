@@ -1505,10 +1505,12 @@ fn live(orange: Rgb8, blue: Rgb8, cyan: Rgb8, taken: [Rgb8; 4], bg: Rgb8) -> Rgb
 	lch(l, 0.13, h).with_contrast(bg, 4.5)
 }
 
-/// Halfway from `accent` to `live` round the hue circle, on the arc that
-/// stays clear of green: an agent's glow (`themes.css`) runs through it, and
-/// green would read as done. A gray end has no hue, so it takes the other's.
-fn glow_mid(accent: Rgb8, live: Rgb8) -> Rgb8 {
+/// The stops of an agent's glow (`themes.css`) between `accent` and `live`,
+/// 40%, 50% and 75% of the way round the hue circle on the arc that stays
+/// clear of green, which would read as done. A gray end has no hue, so it
+/// takes the other's; CSS counts a near-gray's faint hue and would mix
+/// toward it across green, so no stop is left for it to mix.
+fn glow(accent: Rgb8, live: Rgb8) -> [Rgb8; 3] {
 	/// Between [`HUES`]' yellow and green; exactly one arc crosses it.
 	const LIME: f64 = 118.0;
 	let (Oklch([l1, c1, h1]), Oklch([l2, c2, h2])) = (accent.to_oklch(), live.to_oklch());
@@ -1519,7 +1521,9 @@ fn glow_mid(accent: Rgb8, live: Rgb8) -> Rgb8 {
 	} else {
 		up
 	};
-	lch(f64::midpoint(l1, l2), f64::midpoint(c1, c2), (h1 + arc / 2.0).rem_euclid(360.0))
+	[0.4, 0.5, 0.75].map(|t: f64| {
+		lch((l2 - l1).mul_add(t, l1), (c2 - c1).mul_add(t, c1), arc.mul_add(t, h1).rem_euclid(360.0))
+	})
 }
 
 /// The theme's orange, the hue ANSI lacks: the palette color nearest it
@@ -1930,10 +1934,13 @@ impl Variant {
 			.reduce(|a, b| if (a.1 < b.1) == dark { b } else { a })
 			.expect("six surfaces");
 		let (grad_ink, grad_face) = gradient_label(c.grad);
+		let [glow_near, glow_mid, glow_far] = glow(c.accent, c.live);
 		[
 			("--live", c.live),
 			("--live-fill", c.live.with_contrast(Rgb8::WHITE, 4.5)),
-			("--tn-glow-mid", glow_mid(c.accent, c.live)),
+			("--tn-glow-near", glow_near),
+			("--tn-glow-mid", glow_mid),
+			("--tn-glow-far", glow_far),
 			("--bg-1", bg1),
 			("--tn-bg-2", bg2),
 			("--bg-4", bg4),
@@ -2609,11 +2616,10 @@ mod tests {
 
 	#[test]
 	fn an_agents_glow_goes_round_green() {
-		let mid = |accent: u32, live: u32| {
-			glow_mid(Rgb8::from_u32(accent), Rgb8::from_u32(live))
-				.to_oklch()
-				.0[2]
+		let stops = |accent: u32, live: u32| {
+			glow(Rgb8::from_u32(accent), Rgb8::from_u32(live)).map(|c| c.to_oklch().0[2])
 		};
+		let mid = |accent: u32, live: u32| stops(accent, live)[1];
 		// Teal to orange through violet, pink to cyan through violet, purple
 		// to blue the short way.
 		assert!((290.0..340.0).contains(&mid(0x00_b4_c8, 0xfb_91_57)));
@@ -2623,6 +2629,18 @@ mod tests {
 		// round.
 		for (accent, live) in [(0xc8_c8_c8, 0xfb_91_57), (0xfb_91_57, 0xc8_c8_c8)] {
 			assert!((35.0..65.0).contains(&mid(accent, live)));
+		}
+		// No stop is green, beside a warm near-gray either.
+		for (accent, live) in [
+			(0x00_b4_c8, 0xfb_91_57),
+			(0xe9_53_78, 0x26_bb_d9),
+			(0xc8_c8_c8, 0xfb_91_57),
+			(0x5a_b8_e6, 0xb2_b0_ad),
+			(0xb2_b0_ad, 0x5a_b8_e6),
+		] {
+			for hue in stops(accent, live) {
+				assert!(hue_gap(hue, 145.0) >= 40.0, "{accent:06x} to {live:06x}: {hue}");
+			}
 		}
 	}
 
