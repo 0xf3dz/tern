@@ -345,7 +345,9 @@ pub enum Request {
 	/// Give note `handle` back the text a window held when another buffer of
 	/// the note went away before writing it (its hub was replaced):
 	/// [`Reply::Resumed`] with `id` once the buffer holds what it lacked of
-	/// it. Sent to hubs from [`RECOVER_LEVEL`] on.
+	/// it, or [`Reply::Failed`] when the buffer has another text neither is
+	/// known to be newer than: the window keeps its own. Sent to hubs from
+	/// [`RECOVER_LEVEL`] on.
 	///
 	/// [`RECOVER_LEVEL`]: crate::daemon::wire::RECOVER_LEVEL
 	Recover {

@@ -165,6 +165,15 @@ pub enum FileEvent {
 		/// The replica held text the disk did not: unsaved, or never sent.
 		dirty:   bool,
 	},
+	/// A note's text from a lost buffer that its hub has another text for,
+	/// neither known to be the newer one: this window's to keep, as a note of
+	/// its own.
+	Draft {
+		/// The note's host.
+		host: HostId,
+		/// The text.
+		text: Rope,
+	},
 	/// Bytes [`Files::bytes`] or [`Files::thumbnail`] asked for.
 	Bytes {
 		/// The request.
@@ -568,6 +577,17 @@ fn is_windows(path: &str) -> bool {
 /// Whether `a` and `b` are one path, whichever way a Windows one separates.
 pub fn same_path(a: &str, b: &str) -> bool {
 	a == b || is_windows(a) && is_windows(b) && a.replace('\\', "/") == b.replace('\\', "/")
+}
+
+/// The path for a copy beside `path` (`name copy.ext`).
+fn beside(path: &str) -> String {
+	let separates = |c| c == '/' || is_windows(path) && c == '\\';
+	let name = path.rfind(separates).map_or(0, |at| at + 1);
+	let end = path[name..]
+		.rfind('.')
+		.filter(|&at| at > 0)
+		.map_or(path.len(), |at| name + at);
+	format!("{} copy{}", &path[..end], &path[end..])
 }
 
 /// Where `path` is once `from`, itself or a folder holding it, is `to`.
@@ -2029,6 +2049,16 @@ impl Files {
 				// A note is never dirty, yet its text can be in conflict with
 				// its file.
 				let clean = !(d.dirty() || kind == DiskChange::Modified && d.differs());
+				if kind == DiskChange::Binary && !d.sync.is_synced() && !d.is_note() {
+					// The buffer went with a change under way: the text here goes
+					// on as a new file beside it.
+					let to = beside(&d.path);
+					d.path.clone_from(&to);
+					d.create = true;
+					self.events.push(FileEvent::Moved { doc, to });
+					self.read_again(doc);
+					return;
+				}
 				if kind == DiskChange::Binary {
 					// The hub let go of the buffer.
 					self.let_go(doc);
@@ -2050,6 +2080,20 @@ impl Files {
 				// Its daemon has no file hub: no buffer to follow.
 				if let Some(at) = self.renames.iter().position(|r| r.id == id) {
 					self.renames.remove(at);
+					return;
+				}
+				if let Some(&Ticket::Recover(doc, was, replica)) = self.tickets.get(&id) {
+					self.tickets.remove(&id);
+					if let Some(d) = self.docs.get_mut(&doc)
+						&& let Some(at) = d
+							.lost
+							.iter()
+							.position(|l| (l.handle, l.replica) == (was, replica))
+						&& let Some(text) = d.lost.remove(at).text
+					{
+						self.events.push(FileEvent::Draft { host, text });
+						self.pump(doc);
+					}
 					return;
 				}
 				// Asked by the name the file had: once more by the new one.

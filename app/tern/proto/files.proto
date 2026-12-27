@@ -214,7 +214,8 @@ message Request {
   }
   // Give note `handle` back the text a window held when another buffer of
   // the note (`was`) went away before writing it: `Reply.Resumed` with `id`
-  // once the buffer holds what it lacked of it.
+  // once the buffer holds what it lacked of it, `Reply.Failed` when the note
+  // has another text and neither is known to be the newer one.
   message Recover {
     uint64 id = 1;
     // The note, as the window has it open now.

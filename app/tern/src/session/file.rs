@@ -1450,8 +1450,13 @@ impl Session {
 	/// host) and focuses it; its block id, `None` when the host is not
 	/// attached.
 	pub fn new_note(&mut self) -> Option<u64> {
+		self.new_note_on(self.current_host())
+	}
+
+	/// [`Self::new_note`] on `host`.
+	pub fn new_note_on(&mut self, host: HostId) -> Option<u64> {
 		let id = self.new_note_id();
-		let file = FileRef::note(self.current_host(), &id);
+		let file = FileRef::note(host, &id);
 		self
 			.open_file(&Open::new(file, Where::Beside))
 			.map(|o| o.id)

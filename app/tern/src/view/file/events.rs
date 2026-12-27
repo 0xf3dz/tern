@@ -16,6 +16,7 @@ pub fn poll(app: &mut Tern) {
 	}
 	let events: Vec<FileEvent> = app.files.client.poll().collect();
 	let mut render = poll_io(app);
+	render |= open_drafts(app);
 	if events.is_empty() && !render {
 		return;
 	}
@@ -26,6 +27,7 @@ pub fn poll(app: &mut Tern) {
 		}
 		render |= apply(app, event, now);
 	}
+	render |= open_drafts(app);
 	// Loads that ended let the handles' waiting text and saves go.
 	render |= flush_handles(app);
 	// Saves that ended let a tab or session waiting on them close.
@@ -130,6 +132,10 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			true
 		},
 		FileEvent::Moved { doc, to } => doc_moved(app, doc, &to),
+		FileEvent::Draft { host, text } => {
+			app.files.drafts.push((host, text));
+			false
+		},
 		FileEvent::Chunk { doc, offset, text, done, total } => {
 			let Some(d) = app.files.doc_mut(doc) else {
 				return false;
