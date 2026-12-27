@@ -1130,14 +1130,17 @@ impl SurfaceFacts {
 
 /// The step on the open chat's working row
 /// ([`crate::agent_snapshot::working_step`]) while its program reports that
-/// it works but not at what, as omp does.
+/// it works but not at what, as omp does. An empty string means the chat
+/// has no specific step. Keep that distinct from `None` in `SurfaceFacts`:
+/// the tabs can start showing the step between frames, when the setting
+/// changes or a status message clears.
 fn silent_step(screen: &stencil_term::Screen) -> Option<String> {
 	let record = screen.status().current()?;
 	if record.state != State::Working || crate::attention::record_text(record).is_some() {
 		return None;
 	}
 	let chat = crate::agent_snapshot::chat_surface(screen).filter(|chat| chat.is_open())?;
-	crate::agent_snapshot::working_step(chat.doc())
+	Some(crate::agent_snapshot::working_step(chat.doc()).unwrap_or_default())
 }
 
 /// A chat agent's `hello` name. Protocol names are usually lowercase:
@@ -1311,14 +1314,18 @@ impl Pane {
 
 	/// What its program says it is doing while [mid-work](Self::working):
 	/// its current status record's text ([`crate::attention::record_text`]),
-	/// else the [step](silent_step) its chat shows.
+	/// else the [step](crate::agent_snapshot::working_step) its chat shows.
 	pub fn activity(&self) -> Option<Cow<'_, str>> {
 		if !self.working() {
 			return None;
 		}
 		crate::attention::record_text(self.status()?)
 			.map(Cow::Borrowed)
-			.or_else(|| silent_step(self.term.as_ref()?.screen()).map(Cow::Owned))
+			.or_else(|| {
+				silent_step(self.term.as_ref()?.screen())
+					.filter(|step| !step.is_empty())
+					.map(Cow::Owned)
+			})
 	}
 
 	/// Whether it works: while the running command reports its status (omp

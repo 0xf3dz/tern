@@ -1452,6 +1452,16 @@ fn a_new_step_on_the_working_row_is_state_only_while_tabs_show_it() {
 	assert_eq!(play(&mut s, &frame(3, set("label", "Testing"))), Polled::State);
 	assert_eq!(play(&mut s, &frame(4, set("main", "b"))), Polled::Screens, "the same step");
 	assert_eq!(play(&mut s, &frame(5, set("label", "Linting"))), Polled::State);
+
+	// Enabling the setting shows the current step without a surface frame.
+	// The very next frame can clear it rather than supply another step.
+	s.settings.tab_activity = false;
+	play(&mut s, &frame(6, set("label", "Building")));
+	s.settings.tab_activity = true;
+	assert_eq!(s.pane(id).expect("pane").activity().as_deref(), Some("Building"));
+	assert_eq!(play(&mut s, &frame(7, set("label", "Working…"))), Polled::State);
+	assert!(s.pane(id).expect("pane").activity().is_none());
+	assert_eq!(play(&mut s, &frame(8, set("main", "c"))), Polled::Screens);
 }
 
 #[test]
