@@ -203,6 +203,9 @@ versions (`src/changelog.rs`).
 
 - Columns can sit side by side on a computer and stack on a phone showing the same block, with a `basis` such as `"60ch"` in a wrapping row
 - **Markdown Contents**: jump between nested headings in Rendered or Source view and see which section you’re editing
+#### iOS & Android
+
+- Pull a hidden picture-in-picture block inward from either screen edge and release to bring it back, or tap its edge tab as before
 
 ## 1.0.5
 
