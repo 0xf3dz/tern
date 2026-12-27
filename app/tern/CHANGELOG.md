@@ -100,6 +100,10 @@ versions (`src/changelog.rs`).
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
 - A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
 
+#### macOS
+
+- Update checks and tool downloads ignored the web proxies and bypass list in System Settings when Tern was opened from Finder or the Dock
+
 ## 1.0.5
 
 ### Changed
