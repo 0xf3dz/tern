@@ -37,7 +37,7 @@ versions (`src/changelog.rs`).
 - Font names starting with `İ`, invalid font variations, oversized SVG glyphs or extremely small color emoji could crash Tern
 - Cutting lines or toggling comments with multiple cursors, regular expression searches and Vim block surrounds could crash the code editor or change the wrong text
 - Replace in the code editor could skip the next match, and Take disk in Compare with disk could join lines or do nothing at the end of a file
-- Some custom CSS themes could crash or freeze Tern, or use up its memory, while loading or when deleting text in a multiline field
+- Some custom CSS themes and stylesheets from programs or plugins could crash or freeze Tern, or use up its memory, while loading or when deleting text in a multiline field
 - Custom CSS themes could lose styles, style the wrong element, or ignore fallback colors and spacing
 - Spreadsheets with certain custom number formats could fail to open, and Org files with accented or non-Latin letters in a `#+` line could not be shown formatted
 - MediaWiki pages with a stray slash inside a tag never finished rendering, and ASAR archives with many non-ASCII file names could be slow to open
