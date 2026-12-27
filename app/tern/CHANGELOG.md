@@ -15,7 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
-- **Copy working directory** takes the full path from the focused pane via the palette, a custom shortcut or the pane menu; you can also click it in the Native prompt.
+- **Copy working directory**: copy the focused pane's full path from the palette, its menu or a shortcut you set, or click the directory in the Native prompt
 - Relayout on close setting (Settings › General › Tabs and splits): re-arrange remaining blocks into an even layout when closing one leaves fewer than the set count (off by default)
 - **Markdown Contents**: jump between nested headings in Rendered or Source view and see which section you're editing
 - **Find uses from a definition**: ⌘/Ctrl-click or F12 on a symbol's definition lists its uses without the declaration
@@ -78,6 +78,7 @@ versions (`src/changelog.rs`).
 #### macOS
 
 - After an update, Tern could hold on to a second copy of terminal history until the programs it started ended
+- Update checks and tool downloads ignored the web proxies and bypass list in System Settings when Tern was opened from Finder or the Dock
 
 #### Windows
 
@@ -100,10 +101,6 @@ versions (`src/changelog.rs`).
 - An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
 - A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
-
-#### macOS
-
-- Update checks and tool downloads ignored the web proxies and bypass list in System Settings when Tern was opened from Finder or the Dock
 
 ## 1.0.5
 
