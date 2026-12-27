@@ -15,6 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- In Git Bash or MSYS2 panes the shell's own prompt showed instead of the native prompt, and `tern` completion, git aliases and the ssh wrapper never loaded
 - Cutting the last two lines with multiple cursors could crash the code editor when the file had no trailing newline
 - The editor could crash when toggling an empty block comment or toggling comments with multiple cursors on the same line in files such as CSS and HTML
 - Searching a font picker could crash Tern when a listed font's name starts with `İ`
