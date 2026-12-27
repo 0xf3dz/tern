@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### iOS & Android
+
+- Android foldables can show split panes on the inner screen with Settings › Appearance › Desktop layout when unfolded, without changing system DPI
+
 ### Fixed
 
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
