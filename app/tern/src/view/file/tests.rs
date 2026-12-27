@@ -62,43 +62,14 @@ fn go_to_definition_lists_uses_only_at_the_definition() {
 	use crate::view::commands::Command;
 
 	let dir = tempfile::tempdir().unwrap();
-	let root = dir.path();
-	std::fs::write(root.join("Cargo.toml"), "").unwrap();
-	let source = "/*🙂*/ fn twice() {\n    twice();\n}\nfn unused() {}\nfn main() { twice(); }\n";
-	let file = file_in(root, "symbol example.rs", source);
 	let hub = hub();
-	let (mut app, block) = window_on(&hub, root);
-	app.session.settings.lsp.servers = crate::files::tests::mock_lsp().servers;
-	app.session.settings.lsp.idle_timeout_secs = 0;
-	open(&mut app, Open::new(file, Where::Replace(block))).expect("source editor");
-	app.render();
-	until(&mut app, "ready language server", |app| {
-		lsp::supports(app, block, Command::LspGoToDefinition)
-			&& views::code_handle(app, block).is_some()
-	});
+	let (mut app, block) = window_on_source(&hub, dir.path(), "symbol example.rs");
 
-	let definition = source.find("twice").unwrap();
-	let recursive = source.find("    twice").unwrap() + 4;
-	let unused = source.find("unused").unwrap();
-	let head = |app: &Tern| {
-		views::code_handle(app, block)
-			.unwrap()
-			.view(&app.ui)
-			.unwrap()
-			.primary_head()
-	};
-	let set_head = |app: &mut Tern, at| {
-		let text = app
-			.files
-			.doc_of_block(block)
-			.unwrap()
-			.text
-			.as_ref()
-			.unwrap();
-		views::code_handle(app, block)
-			.unwrap()
-			.with_view(&mut app.ui, |ui, view| view.set_caret(ui, &text.borrow(), at));
-	};
+	let definition = TWICE.find("twice").unwrap();
+	let recursive = TWICE.find("    twice").unwrap() + 4;
+	let unused = TWICE.find("unused").unwrap();
+	let head = |app: &Tern| code_head(app, block);
+	let set_head = |app: &mut Tern, at| set_code_head(app, block, at);
 	let click = |app: &mut Tern, byte| {
 		let mods = Modifiers { primary: true, ..Modifiers::default() };
 		assert!(lsp::on_cmd_click(app, block, byte, mods, None));
@@ -148,6 +119,83 @@ fn go_to_definition_lists_uses_only_at_the_definition() {
 	});
 	assert!(list(&app).is_none());
 	assert_eq!(head(&app), unused + 1);
+}
+
+#[test]
+fn a_definitions_uses_give_way_to_what_the_user_did_since() {
+	use stencil_ui::{Key, KeyPress, Modifiers};
+
+	use crate::view::commands::Command;
+
+	let dir = tempfile::tempdir().unwrap();
+	let hub = hub();
+	let (mut app, block) = window_on_source(&hub, dir.path(), "symbol example.rs");
+	let definition = TWICE.find("twice").unwrap();
+	let unused = TWICE.find("unused").unwrap();
+	let ask = |app: &mut Tern| {
+		set_code_head(app, block, definition + 2);
+		lsp::run_command(app, Command::LspGoToDefinition);
+		until(app, "the uses asked for", lsp::awaits_uses);
+	};
+	let list = |app: &Tern| app.ui.get_element_by_id("tn-lsp-list");
+
+	ask(&mut app);
+	set_code_head(&mut app, block, unused);
+	until(&mut app, "the late answer", |app| !lsp::awaits_uses(app));
+	assert!(list(&app).is_none(), "uses of a symbol the caret left");
+	assert_eq!(code_head(&app, block), unused);
+
+	ask(&mut app);
+	lsp::run_command(&mut app, Command::LspFindReferences);
+	assert!(!lsp::awaits_uses(&app), "the newer request replaces the older one");
+	until(&mut app, "explicit references", |app| list(app).is_some());
+	assert!(lsp::on_key(&mut app, block, &KeyPress::new(Key::Enter, Modifiers::default())));
+	assert_eq!(code_head(&app, block), definition, "the list includes the declaration");
+}
+
+/// The server answers with a plain `Location` over the whole function, which
+/// its recursive call is inside of too.
+#[test]
+fn a_use_inside_its_definitions_range_goes_to_the_definition() {
+	use crate::view::commands::Command;
+
+	let dir = tempfile::tempdir().unwrap();
+	let hub = hub();
+	let (mut app, block) = window_on_source(&hub, dir.path(), "enclosing.rs");
+	let definition = TWICE.find("twice").unwrap();
+	let recursive = TWICE.find("    twice").unwrap() + 4;
+	let list = |app: &Tern| app.ui.get_element_by_id("tn-lsp-list");
+
+	set_code_head(&mut app, block, recursive + 1);
+	lsp::run_command(&mut app, Command::LspGoToDefinition);
+	until(&mut app, "jump from the recursive call", |app| code_head(app, block) == definition);
+	assert!(list(&app).is_none());
+
+	set_code_head(&mut app, block, definition + 1);
+	lsp::run_command(&mut app, Command::LspGoToDefinition);
+	until(&mut app, "uses from the name itself", |app| list(app).is_some());
+}
+
+#[test]
+fn a_renamed_files_text_knows_its_new_path() {
+	let dir = tempfile::tempdir().unwrap();
+	let hub = hub();
+	let (mut app, block) = window_on(&hub, dir.path());
+	let old = file_in(dir.path(), "old.txt", "text\n");
+	open(&mut app, Open::new(old.clone(), Where::Replace(block))).expect("a block");
+	until(&mut app, "loaded text", |app| text(app, block).as_deref() == Some("text\n"));
+	let new = FileRef::local(old.path.with_file_name("new.txt"));
+	std::fs::rename(&old.path, &new.path).unwrap();
+	app.files.client.moved(&old, &new);
+	until(&mut app, "the new path", |app| {
+		app.files.doc_of_block(block).is_some_and(|d| {
+			d.file == new
+				&& d
+					.text
+					.as_ref()
+					.is_some_and(|t| Path::new(&t.borrow().meta.path) == new.path)
+		})
+	});
 }
 
 #[test]
@@ -966,6 +1014,51 @@ fn window_on(hub: &Arc<crate::files::hub::Hub>, dir: &Path) -> (Tern, u64) {
 	let block = open(&mut app, Open::new(file, Where::Default)).expect("a block");
 	until(&mut app, "bound document", |app| app.files.doc_of_block(block).is_some());
 	(app, block)
+}
+
+/// A function that calls itself, one nobody calls and a call from outside,
+/// where the mock language server expects them.
+const TWICE: &str =
+	"/*🙂*/ fn twice() {\n    twice();\n}\nfn unused() {}\nfn main() { twice(); }\n";
+
+/// A window on a file `name` holding [`TWICE`] in `root`, focused and served
+/// by the mock language server, which answers by the file's name.
+fn window_on_source(hub: &Arc<crate::files::hub::Hub>, root: &Path, name: &str) -> (Tern, u64) {
+	use crate::view::commands::Command;
+
+	std::fs::write(root.join("Cargo.toml"), "").expect("fixture");
+	let file = file_in(root, name, TWICE);
+	let (mut app, block) = window_on(hub, root);
+	app.session.settings.lsp.servers = crate::files::tests::mock_lsp().servers;
+	app.session.settings.lsp.idle_timeout_secs = 0;
+	open(&mut app, Open::new(file, Where::Replace(block))).expect("source editor");
+	app.render();
+	until(&mut app, "ready language server", |app| {
+		lsp::supports(app, block, Command::LspGoToDefinition)
+			&& views::code_handle(app, block).is_some()
+	});
+	views::code_handle(&app, block)
+		.expect("a code view")
+		.focus(&mut app.ui);
+	(app, block)
+}
+
+/// The caret of file block `id`'s code view, in bytes.
+fn code_head(app: &Tern, id: u64) -> usize {
+	views::code_handle(app, id)
+		.expect("a code view")
+		.view(&app.ui)
+		.expect("mounted")
+		.primary_head()
+}
+
+/// Puts the caret of file block `id`'s code view at byte `at`.
+fn set_code_head(app: &mut Tern, id: u64, at: usize) {
+	let doc = app.files.doc_of_block(id).expect("a document");
+	let text = doc.text.as_ref().expect("its text");
+	views::code_handle(app, id)
+		.expect("a code view")
+		.with_view(&mut app.ui, |ui, view| view.set_caret(ui, &text.borrow(), at));
 }
 
 /// A hub without journals.

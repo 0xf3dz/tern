@@ -1748,6 +1748,19 @@ fn serve_queries() {
 							}
 						}])
 					},
+					"textDocument/definition"
+						if params["textDocument"]["uri"]
+							.as_str()
+							.is_some_and(|uri| uri.ends_with("/enclosing.rs")) =>
+					{
+						json!({
+							"uri": params["textDocument"]["uri"],
+							"range": {
+								"start": {"line": 0, "character": 10},
+								"end": {"line": 2, "character": 1}
+							}
+						})
+					},
 					"textDocument/definition" => {
 						let target = std::env::current_dir().unwrap().join("target.rs");
 						json!([

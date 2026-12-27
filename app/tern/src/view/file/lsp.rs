@@ -30,7 +30,7 @@ use stencil_kit::{
 };
 use stencil_lsp::{
 	ServerStatus,
-	position::{byte_to_position, text_edits_to_changeset},
+	position::{lsp_range_to_byte, text_edits_to_changeset},
 	registry::{ServerPreference, language_id_for_path, language_id_for_text, preferred_server},
 	types::{
 		CodeActionOrCommand, CompletionContext, CompletionItem, CompletionList,
@@ -71,12 +71,12 @@ enum Pending {
 	/// Jump to definition / type definition / implementation.
 	Goto(Navigation),
 	/// Find references list. An automatic fallback carries the definition
-	/// query's text version.
+	/// query's text version and byte offset.
 	References {
-		block:              u64,
-		doc:                u64,
-		host:               HostId,
-		definition_version: Option<u64>,
+		block:           u64,
+		doc:             u64,
+		host:            HostId,
+		definition_site: Option<(u64, usize)>,
 	},
 	/// Code actions quick-fix popup.
 	CodeActions { block: u64, host: HostId },
@@ -120,8 +120,17 @@ impl Navigation {
 		if !uri_to_path(&loc.uri).is_ok_and(|path| path == Path::new(&text.meta.path)) {
 			return false;
 		}
-		let at = byte_to_position(&text.text, self.byte);
-		(loc.range.start..loc.range.end).contains(&at)
+		// A plain `Location` may span the whole item, recursive uses included:
+		// only the name the range starts with is the definition. A name can hold
+		// more than an identifier does (`--a-b`, `$x`).
+		let range = lsp_range_to_byte(&text.text, loc.range);
+		let into_name: usize = text
+			.text
+			.chars_before(self.byte)
+			.take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | '-' | '$' | '@' | '#' | '\''))
+			.map(char::len_utf8)
+			.sum();
+		range.contains(&self.byte) && self.byte - into_name <= range.start
 	}
 
 	fn current(&self, app: &Tern) -> bool {
@@ -577,8 +586,10 @@ pub(super) fn on_response(app: &mut Tern, ticket: u64, ok: bool, payload_json: S
 	};
 	match &pending {
 		Pending::Goto(nav) if !nav.current(app) => return false,
-		Pending::References { block, doc, definition_version: Some(version), .. }
-			if !current_source(app, *block, *doc) || !current_text_version(app, *doc, *version) =>
+		Pending::References { block, doc, definition_site: Some((version, byte)), .. }
+			if !current_source(app, *block, *doc)
+				|| !current_text_version(app, *doc, *version)
+				|| !caret_rests_at(app, *block, *byte) =>
 		{
 			return false;
 		},
@@ -1136,6 +1147,17 @@ fn current_text_version(app: &Tern, doc: u64, version: u64) -> bool {
 		.is_some_and(|t| t.borrow().version == version)
 }
 
+/// Whether `block`'s caret is still at `byte` and nothing else (its find bar,
+/// a dialog) took the keyboard. A touch client reads with nothing focused.
+fn caret_rests_at(app: &Tern, block: u64, byte: usize) -> bool {
+	views::code_handle(app, block).is_some_and(|code| {
+		app.ui.focused().is_none_or(|node| node == code.root())
+			&& code
+				.view(&app.ui)
+				.is_some_and(|view| view.primary_head() == byte)
+	})
+}
+
 /// A dotted expression can also be a filename. Only follow the latter if the
 /// host confirms it exists; `open` alone would create an empty `value.member`
 /// buffer.
@@ -1201,12 +1223,30 @@ fn navigate(
 		beside,
 		fallback,
 	};
-	app.files.lsp.pending.retain(|_, req| {
-		!matches!(req, Pending::Goto(_) | Pending::References { definition_version: Some(_), .. })
-	});
+	drop_lookups(app);
 	app.files.lsp.navigation = Some(nav);
 	sync_queries(app);
 	true
+}
+
+/// Forgets every definition and references query under way: a late answer to
+/// one would replace what the newest gesture shows.
+fn drop_lookups(app: &mut Tern) {
+	app.files.lsp.navigation = None;
+	app.files
+		.lsp
+		.pending
+		.retain(|_, req| !matches!(req, Pending::Goto(_) | Pending::References { .. }));
+}
+
+/// Whether the uses of a definition were asked for and not answered yet.
+#[cfg(test)]
+pub(super) fn awaits_uses(app: &Tern) -> bool {
+	app.files
+		.lsp
+		.pending
+		.values()
+		.any(|req| matches!(req, Pending::References { definition_site: Some(_), .. }))
 }
 
 fn request_references(app: &mut Tern) {
@@ -1216,6 +1256,7 @@ fn request_references(app: &mut Tern) {
 	let Some((block, doc, host, byte)) = focused_code_context(app) else {
 		return;
 	};
+	drop_lookups(app);
 	find_references(app, block, doc, host, byte, None);
 }
 
@@ -1236,7 +1277,7 @@ fn find_references(
 		block,
 		doc,
 		host,
-		definition_version,
+		definition_site: definition_version.map(|version| (version, byte)),
 	});
 	true
 }
@@ -2087,7 +2128,7 @@ fn accept_completion(app: &mut Tern) {
 	let Some(text) = d.text.clone() else { return };
 	let mut doc = text.borrow_mut();
 	let bytes = |r| {
-		let range = stencil_lsp::position::lsp_range_to_byte(&doc.text, r);
+		let range = lsp_range_to_byte(&doc.text, r);
 		(stencil_lsp::position::byte_range_to_lsp(&doc.text, range.clone()) == r).then_some(range)
 	};
 	let (range, body) = if let Some(edit) = item.text_edit {
