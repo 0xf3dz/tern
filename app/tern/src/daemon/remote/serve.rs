@@ -948,21 +948,26 @@ fn asked_to_stop(held: &mut control::Held) -> io::Result<impl Future<Output = ()
 /// ([`relay::diag::hint_localized`]). The link keeps redialing either way.
 /// Runs until the service stops.
 async fn watch_relay(link: RelayLink, url: url::Url) {
+	let mut within = RELAY_UP;
 	loop {
-		if let Err(error) = link.wait_welcomed(RELAY_UP).await {
-			let hint = relay::diag::hint_localized(&error);
-			tracing::warn!(relay = %url, error = %error, "relay link not up: {hint}");
-			errln!(
-				"{}",
-				stencil_i18n::tr!(
-					"daemon.remote_serve.serve_relay_clients_endpoint_id_reach",
-					url = stencil_i18n::Arg::display(&url),
-					error = stencil_i18n::Arg::display(&error),
-					hint = stencil_i18n::Arg::display(&hint),
-				)
-			);
-			while link.wait_welcomed(Duration::MAX).await.is_err() {}
-		}
+		let number = match link.wait_welcomed(within).await {
+			Ok(number) => number,
+			Err(error) => {
+				let hint = relay::diag::hint_localized(&error);
+				tracing::warn!(relay = %url, error = %error, "relay link not up: {hint}");
+				errln!(
+					"{}",
+					stencil_i18n::tr!(
+						"daemon.remote_serve.serve_relay_clients_endpoint_id_reach",
+						url = stencil_i18n::Arg::display(&url),
+						error = stencil_i18n::Arg::display(&error),
+						hint = stencil_i18n::Arg::display(&hint),
+					)
+				);
+				within = Duration::MAX;
+				continue;
+			},
+		};
 		errln!(
 			"{}",
 			stencil_i18n::tr!(
@@ -970,7 +975,8 @@ async fn watch_relay(link: RelayLink, url: url::Url) {
 				url = stencil_i18n::Arg::display(&url),
 			)
 		);
-		link.wait_down().await;
+		link.wait_down(number).await;
+		within = RELAY_UP;
 	}
 }
 

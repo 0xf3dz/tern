@@ -104,8 +104,8 @@ const CHECK_WAIT: Duration = Duration::from_secs(1);
 /// How long the connection may take to accept one message before the link
 /// counts as dead. The relay (or a middlebox) can stop taking data without
 /// closing the connection, and no ping gets out behind a blocked write.
-/// Long enough for a full queue ([`OUT_CAP`]) at about 420 kbit/s.
-const WRITE_WAIT: Duration = Duration::from_secs(10);
+/// Leave time to redial before a relayed connection's idle timeout.
+const WRITE_WAIT: Duration = Duration::from_secs(5);
 /// A link that lived shorter than this counts as a failed dial (so a relay
 /// that drops every link at once is not redialed in a tight loop).
 const SHORT_LIVED: Duration = Duration::from_secs(5);
@@ -705,23 +705,24 @@ impl RelayLink {
 
 	/// Waits (at most `within`) for the relay to have welcomed the node on a
 	/// link that is up: it took the node's proof, and peers reach the node
-	/// there.
+	/// there. Returns that link's number for [`RelayLink::wait_down`].
 	///
 	/// # Errors
 	/// As [`RelayLink::wait_up`]'s.
-	pub async fn wait_welcomed(&self, within: Duration) -> Result<(), RelayError> {
+	pub async fn wait_welcomed(&self, within: Duration) -> Result<u64, RelayError> {
 		let mut up = self.shared.up.subscribe();
 		let welcomed = up.wait_for(|state| state.up && state.welcomed);
 		match tokio::time::timeout(within, welcomed).await {
-			Ok(Ok(_)) => Ok(()),
+			Ok(Ok(state)) => Ok(state.links),
 			_ => Err(self.last_error().unwrap_or(RelayError::Timeout(within))),
 		}
 	}
 
-	/// Waits until no link is up.
-	pub async fn wait_down(&self) {
-		// The sender lives as long as this handle.
-		let _ = self.shared.up.subscribe().wait_for(|state| !state.up).await;
+	/// Waits until the link numbered by [`RelayLink::wait_welcomed`] has
+	/// ended, even if its replacement is already up.
+	pub async fn wait_down(&self, number: u64) {
+		let mut up = self.shared.up.subscribe();
+		let _ = up.wait_for(|state| !state.up || state.links != number).await;
 	}
 
 	/// Sends `payload` to `peer` as a signal; whether it was queued: not
@@ -2059,11 +2060,8 @@ mod tests {
 		let (a_identity, b_identity) = (identity(), identity());
 		let (a_id, b_id) = (a_identity.id(), b_identity.id());
 		let (a, b) = (start(a_identity), start(b_identity));
-		a.wait_up(WITHIN).await.expect("a up");
-		b.wait_up(WITHIN).await.expect("b up");
-		while relay.registrations() < 2 {
-			tokio::time::sleep(Duration::from_millis(5)).await;
-		}
+		let first = a.wait_welcomed(WITHIN).await.expect("a up");
+		b.wait_welcomed(WITHIN).await.expect("b up");
 		let addr = a.reach(b_id, WITHIN).await.expect("a route to b");
 		assert!(relay.hang(&a_id), "a had a link");
 		let datagram = vec![0u8; 60_000];
@@ -2086,9 +2084,23 @@ mod tests {
 			tokio::time::sleep(Duration::from_millis(10)).await;
 		}
 		let took = blocked.elapsed();
+		let next = a.wait_welcomed(WITHIN).await.expect("a back up");
+		assert_ne!(first, next);
+		// A watcher can miss the whole outage between its two waits.
+		tokio::time::timeout(CHECK_WAIT, a.wait_down(first))
+			.await
+			.expect("the first link ended before the new welcome");
 		b.reach(a_id, WITHIN)
 			.await
 			.expect("b reaches a on its new link");
+		// A cached route on b need not belong to the replacement link.
+		assert!(b.send_signal(a_id, b"probe"));
+		let probe = tokio::time::timeout(WITHIN, a.incoming_signals().recv_async())
+			.await
+			.expect("the new link carries signals")
+			.expect("the signal queue is open");
+		assert_eq!(probe.from, b_id);
+		assert_eq!(&probe.payload[..], b"probe");
 		took
 	}
 
