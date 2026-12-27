@@ -1333,6 +1333,16 @@ fn malformed_and_truncated_input() {
 }
 
 #[test]
+fn oversized_compressed_vertices_are_skipped() {
+	// Only the declared double count exceeds 64 MiB. Keep the valid zlib stream tiny.
+	let mut bytes =
+		binary(&single(geometry(2, TRIANGLE.to_vec(), vec![0, 1, -3], vec![])), 7400, true);
+	let at = bytes.array_windows().position(|w| w == b"Verticesd").unwrap() + 9;
+	bytes[at..at + 4].copy_from_slice(&8_388_609u32.to_le_bytes());
+	assert!(matches!(parse_bytes(&bytes), Err(Error::Empty)));
+}
+
+#[test]
 fn unknown_property_types_are_skipped() {
 	let mut bytes = binary(
 		&single(geometry(2, TRIANGLE.to_vec(), vec![0, 1, -3], vec![n(
