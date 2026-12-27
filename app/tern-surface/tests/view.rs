@@ -20749,6 +20749,64 @@ fn a_sheet_by_the_composer_hugs_the_rows_a_query_leaves() {
 }
 
 #[test]
+fn a_model_sheet_stays_on_its_side_of_the_composer_as_its_slider_goes() {
+	// The model switcher's slider goes while a model without thinking levels
+	// is highlighted. Where only the sheet without it fits over the composer,
+	// the shorter sheet jumped from under the composer to over it.
+	fn settle(pane: &mut Pane) {
+		for _ in 0..3 {
+			pane.sync();
+			pane.now += 2000.0;
+			pane.app.ui.update(pane.now);
+		}
+	}
+	let level = json!({"label": "Thinking", "value": "low",
+		"steps": [{"id": "low", "label": "low"}, {"id": "high", "label": "high"}]});
+	let open = |lines: usize, level: &Value| {
+		let mut pane = Pane::new();
+		pane.app.ui.set_viewport(1200.0, 700.0, 1.0);
+		let chat: Vec<Value> = (0..lines)
+			.map(|i| json!({"id": format!("m{i}"), "k": "text", "p": {"text": format!("line {i}")}}))
+			.collect();
+		let items: Vec<Value> = (0..5)
+			.map(|i| json!({"id": format!("i{i}"), "label": format!("item {i}")}))
+			.collect();
+		pane.frame(json!([
+			["add", "main", "s1", null, {"id": "main", "k": "col", "c": chat}],
+			["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+				{"id": "composer", "k": "col", "p": {"composerPart": "composer"}, "c": [
+					{"id": "ed", "k": "editor", "p": {"text": "", "cursor": 0}},
+				]},
+			]}],
+			["add", "layer", "s1", null, {"id": "layer", "k": "col", "c": [
+				{"id": "pk", "k": "picker", "p": {"size": "md", "search": "list", "anchor": "composer",
+					"query": "", "items": items, "selected": "i0", "level": level}},
+			]}],
+		]));
+		settle(&mut pane);
+		pane
+	};
+	let drops = |pane: &Pane| {
+		let picker = pane.el("pk").expect("the picker");
+		pane.app.ui.has_class(picker, "drop")
+	};
+	let mut between = 0;
+	// Each line of chat seats the composer lower.
+	for lines in 1..20 {
+		let mut pane = open(lines, &level);
+		let side = drops(&pane);
+		between += usize::from(side != drops(&open(lines, &Value::Null)));
+		pane.frame(json!([["set", "pk", {"level": null, "selected": "i4"}]]));
+		settle(&mut pane);
+		assert_eq!(drops(&pane), side, "without the slider, {lines} lines");
+		pane.frame(json!([["set", "pk", {"level": level, "selected": "i0"}]]));
+		settle(&mut pane);
+		assert_eq!(drops(&pane), side, "with it again, {lines} lines");
+	}
+	assert!(between > 0, "no seat where only the shorter sheet fits over the composer");
+}
+
+#[test]
 fn a_list_reading_up_names_each_group_under_its_items() {
 	// omp's `@` list reads up from its bar, the first item by it: a group's
 	// header over its items read as the whole list's. Each header sits under
