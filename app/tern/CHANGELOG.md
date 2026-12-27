@@ -76,6 +76,7 @@ versions (`src/changelog.rs`).
 - In SQLite, declining a commit could mark a comment instead of the SQL keyword or crash on non-ASCII text
 - Some damaged RAR files could not be listed, or failed to open without saying what was wrong
 - Hovering over a file path followed by a long run of punctuation in the terminal could make Tern pause
+- Terminal programs that queried unsupported colors received their own queries back as replies
 - Task boards could slow down when card text contained many unmatched brackets or backticks
 - Pasting a long query into Manual search could freeze Tern; searches over 16 distinct words or 4096 bytes now return no results
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
