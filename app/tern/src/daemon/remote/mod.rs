@@ -271,7 +271,8 @@
 //! - **Logins installing code as root**: the system service updates over the
 //!   link only to the newest build the build service (its own `TERN_BUILD_URL`,
 //!   over TLS) names, never to a build, link or checksum a client sends; a
-//!   login can choose only when the host takes the newest build.
+//!   login can choose only when the host takes the newest build. Update
+//!   connections must pass PAM account checks, but open no PAM session.
 //!
 //! Trusted, not defended against:
 //! - The host's root, the target user's own processes (they can connect to

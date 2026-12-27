@@ -29,6 +29,9 @@
 //!
 //! The daemon outlives the helper, as a `tmux` started over SSH outlives its
 //! session: its programs keep running between connections.
+//!
+//! With `--account-only`, the helper validates the account for a service
+//! update and exits without opening a session or touching the daemon.
 
 use std::{
 	ffi::{CStr, CString, OsString},
@@ -339,25 +342,39 @@ fn set_groups(_name: &CStr, _gid: libc::gid_t, groups: &[libc::gid_t]) -> io::Re
 	Ok(())
 }
 
+/// What the system service is asking the helper to do.
+#[derive(Debug, PartialEq, Eq)]
+enum Login {
+	/// Verify the account without creating a session (`--account-only`).
+	Account,
+	/// Start a session for this identity (`--identity`).
+	Session(Identity),
+}
+
 /// Parsed `tern remote login` arguments.
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
 	/// `--user`.
-	user:     String,
+	user:  String,
 	/// `--from`.
-	from:     String,
-	/// `--identity` (JSON).
-	identity: Identity,
+	from:  String,
+	/// `--account-only` or `--identity` (JSON).
+	login: Login,
 	/// `--pam required|optional` (default required).
-	pam:      Pam,
+	pam:   Pam,
 }
 
-/// Parses `--user NAME --from ADDR --identity JSON [--pam
-/// required|optional]`.
+/// Parses `--user NAME --from ADDR (--identity JSON | --account-only)
+/// [--pam required|optional]`.
 fn parse(args: &[String]) -> Result<Args, String> {
 	let (mut user, mut from, mut identity, mut pam) = (None, None, None, Pam::Required);
+	let mut account_only = false;
 	let mut it = args.iter();
 	while let Some(arg) = it.next() {
+		if arg == "--account-only" {
+			account_only = true;
+			continue;
+		}
 		let value = it.next().ok_or_else(|| {
 			stencil_i18n::tr!(
 				"daemon.remote_login.needs_value",
@@ -392,14 +409,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
 			},
 		}
 	}
-	Ok(Args {
-		user: user.ok_or("--user is required")?,
-		from: from.unwrap_or_default(),
-		identity: identity
-			.filter(|i| !i.hops.is_empty())
-			.ok_or("--identity is required")?,
-		pam,
-	})
+	let user = user.ok_or("--user is required")?;
+	let login = match (account_only, identity) {
+		(true, None) => Login::Account,
+		(true, Some(_)) => return Err(String::from("--identity cannot be used with --account-only")),
+		(false, Some(identity)) if !identity.hops.is_empty() => Login::Session(identity),
+		(false, _) => return Err(String::from("--identity is required")),
+	};
+	Ok(Args { user, from: from.unwrap_or_default(), login, pam })
 }
 
 /// Attach to a running daemon even during a stop. Otherwise the child
@@ -462,19 +479,20 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	let Some(account) = Account::lookup(&args.user) else {
 		return fail("no such user");
 	};
+	let pid = std::process::id();
+	let line = format!("tern/{pid}");
+	let Login::Session(identity) = args.login else {
+		return match pam::check_account(&account.name, &args.from, &line, args.pam) {
+			Ok(()) => ExitCode::SUCCESS,
+			Err(error) => fail(&error),
+		};
+	};
 	let groups = match groups(&account) {
 		Ok(groups) => groups,
 		Err(error) => return fail(&error.to_string()),
 	};
-	let pid = std::process::id();
-	let line = format!("tern/{pid}");
-	let session = match pam::Session::open(&account.name, &args.from, &line) {
-		Ok(Some(session)) => Some(session),
-		Ok(None) if args.pam == Pam::Optional => {
-			tracing::warn!("libpam unavailable; continuing without a pam session");
-			None
-		},
-		Ok(None) => return fail("this host has no libpam and the policy requires PAM"),
+	let session = match pam::Session::open(&account.name, &args.from, &line, args.pam) {
+		Ok(session) => session,
 		Err(error) => return fail(&error),
 	};
 	let pam_env = session.as_ref().map_or_default(pam::Session::env);
@@ -482,7 +500,7 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	if record.is_none() && utmp::SUPPORTED {
 		tracing::warn!(pid, "cannot write login record");
 	}
-	let env = login_env(&account, &pam_env, &args.identity, |k| std::env::var(k).ok());
+	let env = login_env(&account, &pam_env, &identity, |k| std::env::var(k).ok());
 	let lookup = |key: &str| {
 		env.iter()
 			.find(|(k, _)| k == key)
@@ -614,10 +632,10 @@ mod tests {
 		let parsed = parse(&args(&["--user", "me", "--from", "100.64.0.2", "--identity", &json]))
 			.expect("parses");
 		assert_eq!(parsed, Args {
-			user: String::from("me"),
-			from: String::from("100.64.0.2"),
-			identity,
-			pam: Pam::Required
+			user:  String::from("me"),
+			from:  String::from("100.64.0.2"),
+			login: Login::Session(identity),
+			pam:   Pam::Required,
 		});
 		let optional =
 			parse(&args(&["--user", "me", "--identity", &json, "--pam", "optional"])).expect("parses");
@@ -626,6 +644,11 @@ mod tests {
 		assert!(parse(&args(&["--from", "x", "--identity", &json])).is_err());
 		assert!(parse(&args(&["--user", "me", "--identity", "{\"hops\":[]}"])).is_err());
 		assert!(parse(&args(&["--user"])).is_err());
+		let check = parse(&args(&["--user", "me", "--account-only", "--pam", "optional"]))
+			.expect("parses an account check without an identity");
+		assert_eq!(check.login, Login::Account);
+		assert_eq!(check.pam, Pam::Optional);
+		assert!(parse(&args(&["--user", "me", "--identity", &json, "--account-only"])).is_err());
 	}
 
 	#[test]
