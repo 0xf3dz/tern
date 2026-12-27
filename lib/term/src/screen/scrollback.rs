@@ -300,10 +300,12 @@ impl Page {
 
 	/// The page as snapshots store it: its lines deflated, packing changed
 	/// ones on the way, and their landmarks, unpacking the page only when
-	/// those are unknown.
+	/// those are unknown or its bytes are corrupt (saved as it reads).
 	fn save(&self) -> (Box<[u8]>, pb::Landmarks) {
 		let bytes = match (&self.packed, self.lines.get()) {
-			(Some(packed), _) => packed.deflated(self.links_cleared),
+			(Some(packed), _) => packed
+				.deflated(self.links_cleared)
+				.unwrap_or_else(|_| pack::pack_lines(&self.unpack())),
 			(None, Some(lines)) => pack::pack_lines(lines),
 			(None, None) => pack::pack_lines(&[]),
 		};
@@ -1653,6 +1655,19 @@ mod tests {
 		for history in [short, past, unordered, unnamed] {
 			assert_eq!(Scrollback::restore(history).err(), Some(Corrupt));
 		}
+	}
+
+	#[test]
+	fn corrupt_pages_with_cleared_links_save_as_blank_lines() {
+		let mut history = of((0..PAGE * 5).map(line).collect()).save();
+		// Not a deflate stream; a stream of bytes that are no lines.
+		history.pages[0] = vec![0xff; 8];
+		history.pages[1] = Codec::Deflate.compress(&[0xff; 8]).into_vec();
+		let mut sb = Scrollback::restore(history).expect("pages stay packed");
+		sb.clear_links();
+		let mut expected: Vec<Line> = (0..PAGE * 5).map(line).collect();
+		expected[..PAGE * 2].fill(Line::default());
+		assert_eq!(lines(Scrollback::restore(sb.save()).expect("a valid snapshot")), expected);
 	}
 
 	#[test]

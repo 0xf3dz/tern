@@ -78,6 +78,7 @@ versions (`src/changelog.rs`).
 - A program in the terminal offering a drag with a malformed preview picture could crash Tern by running it out of memory
 - In the web client, screen readers could still find a sheet page's buttons after you went back from it
 - On a host shared by several people, one account's unresponsive session daemon could keep everyone else from connecting
+- Damaged saved scrollback could crash Tern when it was saved again after a program had printed very many links
 
 #### Browser blocks
 
