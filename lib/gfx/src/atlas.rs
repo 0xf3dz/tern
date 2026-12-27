@@ -15,6 +15,7 @@ use stencil_math::Rect;
 use crate::{
 	Filter, Gpu, Layer, Renderer,
 	gpu::{self, Format, TextureCopy, TextureDesc, TextureWrite, Uses},
+	path::{PathAtlasKey, PathRaster},
 	scene::{GlyphFormat, GlyphImage, GlyphKey, GlyphScene, GlyphSource, Scene},
 };
 
@@ -185,13 +186,21 @@ impl Sheet {
 	/// once a canvas rebinds it ([`Atlas::textures`]). The first page gets at
 	/// least `need` rows, at most all. Returns whether it grew.
 	fn grow(&mut self, gpu: &Gpu, need: u32) -> bool {
+		self.grow_up_to(gpu, need, self.max_pages)
+	}
+
+	/// Like [`Self::grow`], capping layer count at `max_layers`.
+	fn grow_up_to(&mut self, gpu: &Gpu, need: u32, max_layers: u32) -> bool {
 		let old = self.pages.len() as u32;
+		let cap = max_layers.min(self.max_pages);
 		let (layers, rows) = if old == 0 {
 			(1, self.rows.max(need).min(self.edge))
 		} else if self.rows < self.edge {
 			(old, (self.rows * 2).max(need).min(self.edge))
+		} else if old < cap {
+			((old * 2).min(cap), self.rows)
 		} else {
-			((old * 2).min(self.max_pages), self.rows)
+			return false;
 		};
 		if (layers, rows) == (old, self.rows) {
 			return false;
@@ -338,6 +347,37 @@ impl Sheet {
 		let (x, y) = page.alloc(w, h, self.edge, self.rows)?;
 		Some((victim as u32, x, y, Some(victim as u32)))
 	}
+
+	/// Opportunistic allocation for cached paths: packs into existing free
+	/// space or grows while leaving the last page available for glyphs (when
+	/// `max_pages >= 2`), and never evicts any page.
+	fn alloc_no_evict(&mut self, gpu: &Gpu, w: u32, h: u32, frame: u64) -> Option<(u32, u32, u32)> {
+		let cap = self.max_pages.saturating_sub(1).max(1);
+		let mut from = 0;
+		loop {
+			for (i, p) in self.pages.iter_mut().enumerate().skip(from) {
+				if let Some((x, y)) = p.alloc(w, h, self.edge, self.rows) {
+					p.last_used = frame;
+					return Some((i as u32, x, y));
+				}
+			}
+			from = if self.rows < self.edge {
+				0
+			} else {
+				self.pages.len()
+			};
+			let need = if self.grown == frame {
+				self.edge
+			} else {
+				let used = self.pages.first().map_or(0, |page| page.next_y);
+				(used + h + 1).min(self.edge).next_power_of_two()
+			};
+			if !self.grow_up_to(gpu, need, cap) {
+				return None;
+			}
+			self.grown = frame;
+		}
+	}
 }
 
 /// A frame's glyph misses, gathered for batched rasterization. Collects the
@@ -406,6 +446,36 @@ const WHITE: [[f32; 5]; 4] =
 		0.0, 0.0, 0.0, 1.0, 0.0,
 	]];
 
+/// Where a rasterized monochrome path lives in the A8 atlas, plus its device-px
+/// origin relative to the path transform's translation.
+#[derive(Copy, Clone, Debug)]
+pub struct PathSlot {
+	pub page: u32,
+	pub x:    u32,
+	pub y:    u32,
+	pub w:    u32,
+	pub h:    u32,
+	pub ox:   i32,
+	pub oy:   i32,
+}
+
+impl PathSlot {
+	pub const fn page_set(&self) -> Option<PageSet> {
+		if self.page >= SET_PAGES {
+			return None;
+		}
+		Some(1 << self.page)
+	}
+}
+
+/// A path atlas key as the frame's prepass left it ([`Atlas::lookup_path`]).
+#[derive(Copy, Clone, Debug)]
+pub enum PathLookup {
+	Placed(PathSlot),
+	Empty,
+	Absent,
+}
+
 /// Glyph cache over the A8 and RGBA atlases, filled lazily from a
 /// [`GlyphSource`].
 #[derive(Debug)]
@@ -413,6 +483,7 @@ pub struct Atlas {
 	mono:       Sheet,
 	color:      Sheet,
 	glyphs:     HashMap<u64, Option<GlyphSlot>>,
+	paths:      HashMap<PathAtlasKey, PathLookup>,
 	/// Keys of the glyphs whose CPU rasters are pending in [`Self::batch`],
 	/// each its index there. Slots and uploads happen only when `get` visits
 	/// them.
@@ -479,6 +550,7 @@ impl Atlas {
 			mono:                     sheet(Format::R8, geo.mono_pages),
 			color:                    sheet(Format::Rgba8, geo.color_pages),
 			glyphs:                   HashMap::default(),
+			paths:                    HashMap::default(),
 			batch_keys:               HashMap::default(),
 			batch:                    Vec::new(),
 			epoch:                    0,
@@ -512,6 +584,7 @@ impl Atlas {
 	pub fn clear(&mut self) {
 		tracing::debug!(glyphs = self.glyphs.len(), "clearing the glyph atlas");
 		self.glyphs.clear();
+		self.paths.clear();
 		#[cfg(windows)]
 		self.subpixel.clear();
 		self.epoch += 1;
@@ -557,6 +630,9 @@ impl Atlas {
 				self
 					.glyphs
 					.retain(|_, slot| slot.is_none_or(|slot| slot.format.rgba() != rgba));
+				if !rgba {
+					self.paths.clear();
+				}
 				#[cfg(windows)]
 				self.subpixel.clear();
 				self.epoch += 1;
@@ -585,6 +661,69 @@ impl Atlas {
 	/// The A8 array (binding 4).
 	pub const fn mono(&self) -> &gpu::Texture {
 		&self.mono.texture
+	}
+
+	/// What [`Self::get_path`] did with `key`, read-only during planning.
+	pub(crate) fn lookup_path(&self, key: PathAtlasKey) -> PathLookup {
+		self.paths.get(&key).copied().unwrap_or(PathLookup::Absent)
+	}
+
+	/// Looks up or rasterizes a small monochrome path into the A8 atlas.
+	/// Returns [`PathLookup::Absent`] when the path should fall back to GPU path
+	/// coverage.
+	pub fn get_path(
+		&mut self,
+		gpu: &Gpu,
+		key: PathAtlasKey,
+		rasterize: impl FnOnce(u32) -> PathRaster,
+		frame: u64,
+	) -> PathLookup {
+		if let Some(&entry) = self.paths.get(&key) {
+			if let PathLookup::Placed(slot) = entry {
+				self.mono.pages[slot.page as usize].last_used = frame;
+			}
+			return entry;
+		}
+		let max_dim = self.mono.edge.saturating_sub(3).min(128);
+		let r = match rasterize(max_dim) {
+			PathRaster::Skip => {
+				if self.paths.len() < 4096 {
+					self.paths.insert(key, PathLookup::Absent);
+				}
+				return PathLookup::Absent;
+			},
+			PathRaster::Empty => {
+				if self.paths.len() < 4096 {
+					self.paths.insert(key, PathLookup::Empty);
+				}
+				return PathLookup::Empty;
+			},
+			PathRaster::Raster(r) => r,
+		};
+		if r.w == 0 || r.h == 0 || r.w >= self.mono.edge || r.h >= self.mono.edge {
+			if self.paths.len() < 4096 {
+				self.paths.insert(key, PathLookup::Absent);
+			}
+			return PathLookup::Absent;
+		}
+		let extent = (self.mono.pages.len(), self.mono.rows);
+		let placed = self.mono.alloc_no_evict(gpu, r.w, r.h, frame);
+		if (self.mono.pages.len(), self.mono.rows) != extent {
+			self.textures += 1;
+		}
+		let Some((page, x, y)) = placed else {
+			// Never evict glyph pages or perturb glyph overflow backoff: fall
+			// back to GPU path coverage instead.
+			return PathLookup::Absent;
+		};
+		gpu.device.write_texture(
+			&self.mono.texture,
+			&TextureWrite { at: [x, y], size: [r.w, r.h], layer: page, mip: 0, stride: r.w },
+			&r.data,
+		);
+		let slot = PathSlot { page, x, y, w: r.w, h: r.h, ox: r.ox, oy: r.oy };
+		self.paths.insert(key, PathLookup::Placed(slot));
+		PathLookup::Placed(slot)
 	}
 
 	/// The RGBA array (binding 5).
@@ -798,6 +937,11 @@ impl Atlas {
 			self
 				.glyphs
 				.retain(|_, s| s.is_none_or(|s| s.format.rgba() != rgba || s.page != p));
+			if !rgba {
+				self
+					.paths
+					.retain(|_, e| matches!(e, PathLookup::Placed(s) if s.page != p));
+			}
 			self.epoch += 1;
 		}
 		let slot = GlyphSlot { page, x, y, w, h, left, top, format };
