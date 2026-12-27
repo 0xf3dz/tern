@@ -137,12 +137,18 @@ fn chat_surface(turns: usize) -> Vec<u8> {
 
 /// A screen its program drew [`chat_surface`] of `turns` turns on.
 fn chat_screen(turns: usize) -> stencil_term::Screen {
+	let mut screen = surface_screen();
+	screen.feed(&chat_surface(turns));
+	screen
+}
+
+/// An empty screen that draws surfaces.
+fn surface_screen() -> stencil_term::Screen {
 	let mut screen = stencil_term::Screen::with_config(80, 24, surface_config());
 	screen.set_surface_env(stencil_term::SurfaceEnv {
 		enabled: true,
 		..stencil_term::SurfaceEnv::default()
 	});
-	screen.feed(&chat_surface(turns));
 	screen
 }
 
@@ -534,7 +540,19 @@ fn touch_client(width: f32) -> Tern {
 	crate::view::phone::Script::Phone(None)
 		.run(&mut app)
 		.unwrap();
+	play(&mut app);
 	app
+}
+
+/// Puts a played program ([`feed`]) in place of the focused pane's shell and
+/// returns the pane. The shell would echo the events Tern sends a surface's
+/// program onto the surface's anchor row, which closes the surface.
+fn play(app: &mut Tern) -> u64 {
+	let pane = app.session.focus_id().expect("the tab's pane");
+	app.stage.reclaim_terms(&mut app.session);
+	app.session.pane_mut(pane).expect("the pane").term =
+		Some(stencil_term::Terminal::remote(surface_screen(), Played, &stencil_term::Inbox::new()));
+	pane
 }
 
 /// Pane `pane`'s program writes `bytes`.
@@ -554,7 +572,7 @@ fn feed(app: &mut Tern, pane: u64, bytes: &[u8]) {
 fn first_open(width: f32, bytes: &[u8]) -> (Tern, u64, f64) {
 	let mut app = touch_client(width);
 	app.session.new_tab();
-	let pane = app.session.focus_id().expect("the second tab's pane");
+	let pane = play(&mut app);
 	feed(&mut app, pane, bytes);
 	app.session.select_tab(0);
 	app.render();
@@ -709,7 +727,7 @@ fn a_chat_started_in_sight_on_a_phone_shows_its_welcome_tip() {
 fn a_chat_started_in_a_tab_left_on_a_phone_shows_its_tip_without_its_old_notices() {
 	let mut app = touch_client(414.0);
 	app.session.new_tab();
-	let pane = app.session.focus_id().expect("the second tab's pane");
+	let pane = play(&mut app);
 	app.render();
 	frame_at(&mut app, 8.33);
 	app.session.select_tab(0);
@@ -768,7 +786,7 @@ fn a_phone_first_opens_any_surface_without_its_old_notices() {
 	for (width, mode) in [(414.0, "inline"), (414.0, "screen"), (1024.0, "screen")] {
 		let mut app = touch_client(width);
 		app.session.new_tab();
-		let pane = app.session.focus_id().expect("the second tab's pane");
+		let pane = play(&mut app);
 		app.session.select_tab(0);
 		app.render();
 		frame_at(&mut app, 8.33);
