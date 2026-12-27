@@ -337,7 +337,7 @@ fn required<'a>(value: &'a str, message: &str) -> Result<&'a str, GitError> {
 
 /// Rejects a revision or name shaped like a Git option, even on subcommands
 /// where `--` starts a path list rather than ending option parsing.
-pub(crate) fn operand(value: &str) -> Result<&str, GitError> {
+pub fn operand(value: &str) -> Result<&str, GitError> {
 	if value.starts_with('-') {
 		return Err(GitError::Invalid(tr!("error.option-like-operand").into_owned()));
 	}

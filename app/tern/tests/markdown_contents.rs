@@ -1,5 +1,7 @@
 //! Markdown Contents follows the real editor selection in both file modes.
 
+use std::fmt::Write as _;
+
 use stencil_harness::{Session, Viewport};
 use stencil_window::Json;
 use tern::view::Tern;
@@ -61,9 +63,10 @@ fn tab_to_toggle(session: &mut Session<Tern>) {
 fn the_keyboard_moves_through_contents_and_returns_to_the_text() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let path = dir.path().join("long.md");
-	let source: String = (1..=500)
-		.map(|i| format!("# Section {i}\n\nBody.\n\n"))
-		.collect();
+	let mut source = String::new();
+	for i in 1..=500 {
+		writeln!(source, "# Section {i}\n\nBody.\n").expect("write to a string");
+	}
 	std::fs::write(&path, source).expect("write Markdown");
 	let mut session = open(&dir, &path);
 	run(&mut session, "file goto 1:1");

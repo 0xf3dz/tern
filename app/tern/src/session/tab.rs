@@ -35,7 +35,7 @@ pub struct Space {
 }
 
 /// Renames a session independently, keeping the title on its linked tab.
-pub(crate) fn override_space_name<'a>(
+pub fn override_space_name<'a>(
 	name: &mut String,
 	shared_tab: &mut Option<u64>,
 	next: &str,
@@ -51,7 +51,7 @@ pub(crate) fn override_space_name<'a>(
 /// Renames the session along with its linked tab `tab` when that is its only
 /// one; otherwise (or with the name cleared) the two part. The caller gives
 /// the tab the name either way: a tab keeps it when it leaves the session.
-pub(crate) fn rename_shared_tab(
+pub fn rename_shared_tab(
 	name: &mut String,
 	shared_tab: &mut Option<u64>,
 	tab: u64,

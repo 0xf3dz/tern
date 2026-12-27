@@ -74,7 +74,7 @@ fn ch_basis_wraps_by_each_viewers_width() {
 	phone.app.ui.set_viewport(390.0, 844.0, 1.0);
 	phone.cell = Size::new(7.0, 16.0);
 	for pane in [&mut computer, &mut phone] {
-		pane.main(&[row.clone()]);
+		pane.main(std::slice::from_ref(&row));
 	}
 	let rects =
 		|pane: &mut Pane| ["row", "a", "b"].map(|id| pane.app.ui.rect(pane.el(id).unwrap()).raw());
@@ -117,8 +117,8 @@ fn basis_takes_extents_and_ignores_the_rest() {
 	assert!((width("n0".into()) - 20.0 * cell).abs() < 1.0);
 	assert!((width("n1".into()) - width("r1".into()) / 2.0).abs() < 1.0);
 	let own = width("n5".into());
-	for i in 2..5 {
-		assert_eq!(width(format!("n{i}")), own, "{} is ignored", bases[i]);
+	for (i, basis) in bases.iter().enumerate().take(5).skip(2) {
+		assert_eq!(width(format!("n{i}")), own, "{basis} is ignored");
 	}
 }
 

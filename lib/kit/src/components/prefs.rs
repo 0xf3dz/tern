@@ -2884,6 +2884,8 @@ fn feel(doc: &mut Document, root: NodeId, feel: Feel) {
 pub type Get<S, T> = fn(&S) -> T;
 /// Writes a setting.
 pub type Set<S, T> = fn(&mut S, T);
+/// The line under a switch for its value.
+pub type Footnote = fn(bool) -> Cow<'static, str>;
 
 /// Builds a titled section (detached), leaving its contents to the caller.
 pub fn section_frame(ui: &mut Document, title: &str) -> NodeId {
@@ -3868,7 +3870,7 @@ pub fn switch_with_note<M: PrefsModel>(
 	sec: NodeId,
 	label: &str,
 	hint: &str,
-	note: Option<fn(bool) -> Cow<'static, str>>,
+	note: Option<Footnote>,
 	get: Get<M::Settings, bool>,
 	set: Set<M::Settings, bool>,
 ) -> NodeId {
@@ -3920,7 +3922,7 @@ fn switch_control<M: PrefsModel>(
 	ctl: NodeId,
 	place: M::Place,
 	label: &str,
-	note: Option<(NodeId, fn(bool) -> Cow<'static, str>)>,
+	note: Option<(NodeId, Footnote)>,
 	get: Get<M::Settings, bool>,
 	set: Set<M::Settings, bool>,
 ) -> NodeId {
