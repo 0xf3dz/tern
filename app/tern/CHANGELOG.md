@@ -85,6 +85,9 @@ versions (`src/changelog.rs`).
 #### Windows
 
 - omp chats in WSL panes came back empty or as a bare shell after an update or restart, and `/fork` failed there
+#### Plugins
+
+- Columns can sit side by side on a computer and stack on a phone showing the same block, with a `basis` such as `"60ch"` in a wrapping row
 
 ## 1.0.5
 

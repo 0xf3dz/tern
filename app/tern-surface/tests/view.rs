@@ -56,6 +56,72 @@ fn phone_select_text_closes_on_the_first_outside_touch() {
 	assert!(pane.events().is_empty());
 }
 
+/// One document drawn by a wide and a narrow viewer: each wraps a row of `ch`
+/// bases by its own width and cell size.
+#[test]
+fn ch_basis_wraps_by_each_viewers_width() {
+	let row = json!({"id": "row", "k": "row", "p": {"wrap": true, "gap": "sm"}, "c": [
+		{"id": "a", "k": "col", "p": {"basis": "60ch", "grow": 1}, "c": [
+			{"id": "at", "k": "text", "p": {"text": "before ".repeat(40)}},
+		]},
+		{"id": "b", "k": "col", "p": {"basis": "60ch", "grow": 1}, "c": [
+			{"id": "bt", "k": "text", "p": {"text": "after"}},
+		]},
+	]});
+	let mut computer = Pane::new();
+	computer.app.ui.set_viewport(1440.0, 900.0, 1.0);
+	let mut phone = Pane::new();
+	phone.app.ui.set_viewport(390.0, 844.0, 1.0);
+	phone.cell = Size::new(7.0, 16.0);
+	for pane in [&mut computer, &mut phone] {
+		pane.main(&[row.clone()]);
+	}
+	let rects =
+		|pane: &mut Pane| ["row", "a", "b"].map(|id| pane.app.ui.rect(pane.el(id).unwrap()).raw());
+
+	let [row, a, b] = rects(&mut computer);
+	assert!(b.x >= a.x + a.w, "side by side: {a:?} {b:?}");
+	assert!((a.w - b.w).abs() < 1.0 && a.w >= 60.0 * 7.2, "equal columns: {a:?} {b:?}");
+	assert!((b.x + b.w - row.x - row.w).abs() < 1.0, "the line is filled: {b:?} in {row:?}");
+
+	let [row, a, b] = rects(&mut phone);
+	assert!(b.y >= a.y + a.h, "stacked: {a:?} {b:?}");
+	assert!(row.w < 60.0 * 7.0, "narrower than one basis: {row:?}");
+	for item in [a, b] {
+		assert!((item.w - row.w).abs() < 1.0, "as wide as there is room: {item:?} in {row:?}");
+	}
+
+	// The same viewer made wide unstacks without another frame from the program.
+	phone.app.ui.set_viewport(1440.0, 900.0, 1.0);
+	phone.sync();
+	let [_, a, b] = rects(&mut phone);
+	assert!(b.x >= a.x + a.w, "side by side again: {a:?} {b:?}");
+}
+
+#[test]
+fn basis_takes_extents_and_ignores_the_rest() {
+	let mut pane = Pane::new();
+	let bases = [json!("20ch"), json!(0.5), json!("-20ch"), json!("20px"), json!(-0.5), Value::Null];
+	let rows: Vec<Value> = bases
+		.iter()
+		.enumerate()
+		.map(|(i, basis)| {
+			json!({"id": format!("r{i}"), "k": "row", "c": [
+				{"id": format!("n{i}"), "k": "text", "p": {"text": "x", "basis": basis}},
+			]})
+		})
+		.collect();
+	pane.main(&rows);
+	let cell = pane.cell.w;
+	let mut width = |id: String| pane.app.ui.rect(pane.el(&id).unwrap()).raw().w;
+	assert!((width("n0".into()) - 20.0 * cell).abs() < 1.0);
+	assert!((width("n1".into()) - width("r1".into()) / 2.0).abs() < 1.0);
+	let own = width("n5".into());
+	for i in 2..5 {
+		assert_eq!(width(format!("n{i}")), own, "{} is ignored", bases[i]);
+	}
+}
+
 #[test]
 fn stylesheets_parse() {
 	<stencil_effects::Effects as stencil_ui::Plugin>::register();
