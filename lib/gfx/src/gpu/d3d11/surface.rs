@@ -496,8 +496,15 @@ impl backend::Surface<Direct3D11> for Surface {
 		};
 		let shared = Arc::clone(&self.shared);
 		if config.opaque && alpha == DXGI_ALPHA_MODE_PREMULTIPLIED && self.seal.is_none() {
-			let seal =
-				Seal::new(&shared).map_err(|error| shared.error("surface configuration", &error))?;
+			let seal = Seal::new(&shared).map_err(|error| {
+				// As on a failed swap, leave no previous drawable to acquire.
+				if self.swap.is_some() {
+					let mut immediate = shared.immediate.lock();
+					drop(self.swap.take());
+					flush_back_buffer(&mut immediate);
+				}
+				shared.error("surface configuration", &error)
+			})?;
 			self.seal = Some(Arc::new(seal));
 		}
 		// Swapchain calls are serialized with the immediate context's calls.
@@ -725,10 +732,12 @@ mod tests {
 			let chain = Arc::clone(&surface.raw.swap.as_ref().unwrap().chain);
 			// SAFETY: a plain description query.
 			let alpha = unsafe { chain.raw.GetDesc1() }.unwrap().AlphaMode;
-			let direct = pacing == Pacing::Immediate;
+			// Configuration itself can fall back to a window swapchain,
+			// which ignores alpha at every pacing.
+			let ignores_alpha = pacing == Pacing::Immediate || !surface.caps().translucent;
 			assert_eq!(
 				alpha,
-				if direct {
+				if ignores_alpha {
 					DXGI_ALPHA_MODE_IGNORE
 				} else {
 					DXGI_ALPHA_MODE_PREMULTIPLIED
@@ -749,7 +758,7 @@ mod tests {
 			// ignores it.
 			let [blue, _, red, alpha] = shown(&device, &chain);
 			assert_eq!((blue, red), (64, 0), "{pacing:?}");
-			assert_eq!(alpha, if direct { 64 } else { 255 }, "{pacing:?}");
+			assert_eq!(alpha, if ignores_alpha { 64 } else { 255 }, "{pacing:?}");
 		}
 		assert!(device.faults().take_since(mark).is_none());
 		drop(surface);
