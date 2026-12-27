@@ -1278,8 +1278,34 @@ fn a_steer_refused_for_a_sign_in_keeps_the_reply_and_asks_once_the_turn_settles(
 }
 
 #[test]
-fn a_long_new_prompt_leaves_antigravity_less_of_the_earlier_messages() {
+fn a_custom_antigravity_launch_keeps_the_edited_prompt_in_range() {
 	let mut chat = Chat::agy();
+	chat.app.launch.agent.id = "work-agy".to_owned();
+	chat.app.launch.agent.source = Source::Custom;
+	let end_turn = || Ok(json!({"stopReason": "end_turn"}));
+	chat.submit("first", Delivery::Interrupt);
+	chat.stream(&"x".repeat(200_000));
+	chat.answer(Some("first"), end_turn());
+	let second = chat.app.transcript.items().len();
+	chat.submit("second", Delivery::Interrupt);
+	chat.answer(Some("second"), end_turn());
+	chat.app.rewind(second);
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+	chat.submit("edited", Delivery::Interrupt);
+
+	// The traffic log clips long requests. Inspect the pending request itself.
+	let ids = chat.app.requests.ids(|p| matches!(p, Pending::Prompt(_)));
+	assert_eq!(ids.len(), 1, "requests in flight");
+	let request = chat.app.requests.answered(ids[0]).expect("in flight");
+	let blocks = &request.params["prompt"];
+	let history = blocks[0]["text"].as_str().expect("the context block");
+	assert!(history.contains("<truncated ") && history.len() < 132_000);
+	assert_eq!(blocks[1]["text"], "edited");
+}
+
+#[test]
+fn a_long_new_prompt_leaves_antigravity_less_of_the_earlier_messages() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
 	for n in 0..40 {
 		let text = format!("message {n}. {}", "soil, water, light\n".repeat(500));
 		chat.app.transcript.submit(text, 0, 1_000);

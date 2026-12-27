@@ -92,7 +92,7 @@ pub fn steering(init: &acp::InitializeResponse) -> bool {
 }
 
 /// Antigravity's `agentInfo.name` (`agy acp`).
-const ANTIGRAVITY: &str = "Antigravity ACP Server";
+pub const ANTIGRAVITY: &str = "Antigravity ACP Server";
 
 /// Whether the agent steers its running turn with another `session/prompt`.
 ///
