@@ -70,6 +70,7 @@ versions (`src/changelog.rs`).
 - A malformed TIFF image could crash Tern by running it out of memory
 - Emails with a stray slash inside a link or image tag never finished opening
 - A program in the terminal offering a drag with a malformed preview picture could crash Tern by running it out of memory
+- Commands whose lens was off in Settings › Lenses, such as `git diff`, printed everything at once instead of opening your pager
 
 #### Browser blocks
 
