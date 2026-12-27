@@ -424,6 +424,8 @@ pub use client::{
 };
 #[cfg(native)]
 pub use discover::{Peer, PeerSource, discover};
+#[cfg(all(unix, hosts))]
+pub(super) use login::upgrade_own;
 #[cfg(native)]
 pub use origin::FileAsk;
 #[cfg(native)]
