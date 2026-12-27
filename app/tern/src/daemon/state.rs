@@ -143,7 +143,9 @@ impl Handle {
 					&& wsl_at(Path::new(file), Path::new(cwd), true)
 						.is_none_or(|file| file.try_exists().unwrap_or(true))
 			},
-			Self::Omp(file) => Path::new(file).is_file(),
+			Self::Omp(file) => {
+				crate::session::shell_events::host_omp_session(file).is_some_and(Path::is_file)
+			},
 			Self::Acp(_) => true,
 		}
 	}

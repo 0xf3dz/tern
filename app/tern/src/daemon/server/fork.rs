@@ -94,6 +94,17 @@ impl Daemon {
 			}
 			(source.program.clone(), args, None)
 		} else {
+			// A wsl.exe with options of its own (`-d Debian -u me`) reads the
+			// session in that distribution; the fork's login would start in the
+			// default one.
+			if state::Flavor::of(&source.program) == Some(state::Flavor::Wsl)
+				&& !source.args.is_empty()
+				&& !source
+					.args
+					.starts_with(&profile::command_args(&source.program, ""))
+			{
+				return Err(ForkError::Unsupported("Tern cannot hand a session to this shell"));
+			}
 			// This host's shell by name: the daemon starts its Shell setting's
 			// (nu, say) where the login shell may be another, and the line is
 			// quoted for the shell that reads it.
