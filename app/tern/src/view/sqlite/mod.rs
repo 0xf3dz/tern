@@ -1388,7 +1388,7 @@ fn begin_open(app: &mut Tern, id: u64) {
 	let quotes = app.session.settings.sqlite.quotes;
 	view.opening = Some(db.submit(Op::Open { target, options, quotes, project }));
 	view.set_phase(Phase::Opening);
-	view.settled = false;
+	view.let_go = None;
 }
 
 /// Gives block `id` its engine on the block's host unless it has one: in
