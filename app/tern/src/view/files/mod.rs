@@ -1644,7 +1644,7 @@ fn clear_path(app: &mut Tern, i: usize) {
 	let z = zoom::factor(app);
 	for _ in 0..3 {
 		let scroll = app.ui.node(body).scroll[1] / z;
-		let named = rows::folders(flat, scroll, row_h);
+		let named = rows::folders(flat, scroll, row_h, app.tree.ops.naming());
 		let bottom = if named.is_empty() { 0.0 } else { row_h };
 		if named.contains(&i) || top >= scroll + bottom - 0.5 {
 			return;

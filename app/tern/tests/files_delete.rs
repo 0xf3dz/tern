@@ -328,6 +328,18 @@ fn a_new_entry_past_the_last_row_scrolls_into_view() {
 	let body = ui.rect(body).raw();
 	let (top, bottom) = folder.field();
 	assert!(body.y <= top && bottom <= body.y + body.h, "{top}..{bottom} in {body:?}");
+
+	// In Tiles the list runs past its last readable row, into the fade
+	// beside the widget bar. The field must clear it like the last file.
+	folder.press("Escape");
+	folder.run("layout tiles");
+	folder.run("widgets classic");
+	folder.run("files cursor f69.txt");
+	let (_, _, last) = folder.names().pop().expect("last row");
+	folder.press("cmd+n");
+	folder.run("wait 300");
+	let (_, bottom) = folder.field();
+	assert!(bottom <= last + 0.5, "field ends at {bottom}, last file at {last}");
 }
 
 /// ⇧⌘N makes a folder while a row of Files has the focus, though it starts a

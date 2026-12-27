@@ -337,7 +337,7 @@ impl Fill<'_> {
 				.as_ref()
 				.is_some_and(|(matched, _)| matched.contains(&tail)),
 			renamed: self.naming == Some(Naming::Rename(row)),
-			pushed: matches!(self.naming, Some(Naming::New(at)) if row >= at),
+			pushed: matches!(self.naming, Some(Naming::New(at, _)) if row >= at),
 		};
 		// The node key already includes the root, query generation and path.
 		// A scroll moves retained entries without changing their contents.
@@ -934,7 +934,7 @@ pub(super) fn path(app: &mut Tern) {
 	let was = std::mem::replace(&mut app.tree.top, scroll);
 	let (tree, flat, sel) = root.shown();
 	let (domain, _) = domain(root);
-	let rows = folders(flat, scroll, stencil_kit::TREE_ROW);
+	let rows = folders(flat, scroll, stencil_kit::TREE_ROW, app.tree.ops.naming());
 	doc.toggle_class(body, "scrolled", scroll >= 0.5);
 	doc.toggle_class(body, "pathed", !rows.is_empty());
 	let current: smallvec::SmallVec<[_; 8]> = doc
@@ -1053,26 +1053,23 @@ fn chain_name(tree: &Tree, r: Row) -> String {
 /// At scroll offset `scroll` (the sheet's px, rows `row_h` tall;
 /// [`super::zoom`]): those enclosing the row under the line's lower edge;
 /// none before the body scrolls.
-pub fn folders(flat: &Flat, scroll: f32, row_h: f32) -> Vec<usize> {
+pub(super) fn folders(flat: &Flat, scroll: f32, row_h: f32, naming: Option<Naming>) -> Vec<usize> {
 	if scroll < 0.5 || flat.is_empty() {
 		return Vec::new();
 	}
 	#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row index")]
-	let under = (((scroll + row_h) / row_h) as usize).min(flat.len() - 1);
-	let mut rows = ancestors(flat, under);
-	rows.reverse();
-	rows
-}
-
-/// Rows of the folders enclosing row `first` that start above it,
-/// innermost first (bounded: stops at the top level).
-pub fn ancestors(flat: &Flat, first: usize) -> Vec<usize> {
-	let mut out = Vec::new();
-	let Some(row) = flat.get(first) else {
-		return out;
+	let under = ((scroll + row_h) / row_h) as usize;
+	// The gap is a visual row, not a row of `flat`. At its own position
+	// the next real row can already be outside the field's folder.
+	let (mut i, mut depth) = match naming {
+		Some(Naming::New(at, depth)) if under == at => (at, depth),
+		_ => {
+			let pushed = matches!(naming, Some(Naming::New(at, _)) if under > at);
+			let i = (under - usize::from(pushed)).min(flat.len() - 1);
+			(i, flat.rows()[i].depth)
+		},
 	};
-	let mut depth = row.depth;
-	let mut i = first;
+	let mut out = Vec::new();
 	while depth > 0 && i > 0 {
 		i -= 1;
 		let r = flat.rows()[i];
@@ -1081,6 +1078,7 @@ pub fn ancestors(flat: &Flat, first: usize) -> Vec<usize> {
 			depth = r.depth;
 		}
 	}
+	out.reverse();
 	out
 }
 

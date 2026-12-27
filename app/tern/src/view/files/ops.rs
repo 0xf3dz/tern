@@ -62,7 +62,7 @@ impl OpsState {
 	pub(super) fn naming(&self) -> Option<Naming> {
 		self.field.as_ref().map(|f| {
 			if f.gap {
-				Naming::New(f.row)
+				Naming::New(f.row, f.depth)
 			} else {
 				Naming::Rename(f.row)
 			}
@@ -75,23 +75,27 @@ impl OpsState {
 pub(super) enum Naming {
 	/// The field stands in for this row's label.
 	Rename(usize),
-	/// The field takes this row's place: it and the ones after move down.
-	New(usize),
+	/// The field inserts a row at this index and depth.
+	New(usize, u16),
 }
 
 /// The inline name field.
 struct Field {
 	/// `input.ft-rename`.
-	input: NodeId,
+	input:    NodeId,
 	/// `div.ft-rename-msg`.
-	msg:   NodeId,
+	msg:      NodeId,
 	/// The row it stands at in the tree shown now ([`follow`]).
-	row:   usize,
+	row:      usize,
+	/// The indentation also determines the path over a new entry.
+	depth:    u16,
+	/// Tree and row generations at which the entry's place was found.
+	revision: (u64, u64),
 	/// Whether it has a row of its own there, pushing the others down: a new
 	/// entry's, or a renamed one's that no longer shows.
-	gap:   bool,
+	gap:      bool,
 	/// What committing does.
-	edit:  Edit,
+	edit:     Edit,
 }
 
 /// What the field edits.
@@ -365,9 +369,11 @@ fn show_field(
 	edit: Edit,
 ) {
 	let body = super::body(app);
-	let Some(main) = app.ui.parent(body) else {
+	let (Some(main), Some(root)) = (app.ui.parent(body), app.session.files.root()) else {
 		return;
 	};
+	let (tree, flat, _) = root.shown();
+	let revision = (tree.generation(), flat.generation());
 	let phantom = matches!(edit, Edit::New { .. });
 	let doc = &mut app.ui;
 	let input = doc.mount_component::<InlineEdit>(
@@ -412,7 +418,7 @@ fn show_field(
 		app.ui
 			.on(body, EventKind::Scroll, |doc, _| crate::view::defer(doc, place));
 	}
-	app.tree.ops.field = Some(Field { input, msg, row, gap: phantom, edit });
+	app.tree.ops.field = Some(Field { input, msg, row, depth, revision, gap: phantom, edit });
 	app.ui.toggle_class(body, "naming", phantom);
 	place(app);
 	super::rows::fill(app, None);
@@ -422,10 +428,16 @@ fn show_field(
 /// was. A renamed entry that no longer shows leaves the field a row of its
 /// own, so what was typed stays.
 pub(super) fn follow(app: &mut Tern) {
-	let (Some(field), Some(root)) = (app.tree.ops.field.as_ref(), app.session.files.root()) else {
+	let (Some(field), Some(root)) = (app.tree.ops.field.as_mut(), app.session.files.root()) else {
 		return;
 	};
 	let (tree, flat, _) = root.shown();
+	// Scrolling refills the viewport too. Only a changed model needs a search.
+	let revision = (tree.generation(), flat.generation());
+	if field.revision == revision {
+		return;
+	}
+	field.revision = revision;
 	let node = |path: &Path| tree.resolve(&filetree::under_root(root, root.key.host, path)?);
 	let (at, phantom) = match &field.edit {
 		Edit::Rename { from } => {
@@ -434,28 +446,29 @@ pub(super) fn follow(app: &mut Tern) {
 		},
 		Edit::New { parent, dir, name } => {
 			let view = filetree::view_of(&app.session.settings.file_tree);
-			let place = |n| new_place(tree, flat, view, flat.find(tree, n), *dir, name);
-			(node(parent).map(place), true)
+			let at = node(parent).and_then(|n| {
+				let folder = if n == tree.root() { None } else { Some(flat.find(tree, n)?) };
+				Some(new_place(tree, flat, view, folder, *dir, name))
+			});
+			(at, true)
 		},
 	};
 	let gap = phantom || at.is_none();
 	let row = at.map_or_else(|| field.row.min(flat.len()), |(row, _)| row);
-	if (row, gap) == (field.row, field.gap) {
+	let depth = at.map_or(field.depth, |(_, depth)| depth);
+	if (row, gap, depth) == (field.row, field.gap, field.depth) {
 		return;
 	}
-	let (input, msg) = (field.input, field.msg);
+	let (input, msg, old) = (field.input, field.msg, field.row);
+	field.row = row;
+	field.gap = gap;
+	field.depth = depth;
 	let body = super::body(app);
 	let stride = super::rows::stride(app);
-	let top = field.row as f32 * stride - app.ui.node(body).scroll[1];
+	let top = old as f32 * stride - app.ui.node(body).scroll[1];
 	let shown = top > -stride && top < app.ui.client_size(body).h;
-	if let Some(field) = app.tree.ops.field.as_mut() {
-		field.row = row;
-		field.gap = gap;
-	}
-	if let Some((_, depth)) = at {
-		app.ui.style(input).var("--d", u32::from(depth));
-		app.ui.style(msg).var("--d", u32::from(depth));
-	}
+	app.ui.style(input).var("--d", u32::from(depth));
+	app.ui.style(msg).var("--d", u32::from(depth));
 	app.ui.toggle_class(body, "naming", gap);
 	place(app);
 	if shown {
@@ -475,7 +488,9 @@ fn reveal(app: &mut Tern) {
 	app.ui.after_layout(items, move |doc| {
 		let scroll = doc.node(body).scroll[1];
 		let top = row as f32 * stride;
-		let to = scroll.max(top + stride - doc.client_size(body).h).min(top);
+		let height = doc.client_size(body).h;
+		let inset = doc.node(body).style().computed.px(P::ScrollPaddingBottom, height);
+		let to = scroll.max(top + stride + inset - height).min(top);
 		doc.scroll_to(body, 0.0, to, ScrollBehavior::Instant);
 		doc.emit(items, TreeAction::RevealDone { row, focus: false });
 	});
