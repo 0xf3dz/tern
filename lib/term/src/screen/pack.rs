@@ -76,6 +76,8 @@ const SEG_PEN_DELTA: u8 = 1 << 6;
 /// Live-only segment flag: reset active pen to `Style::DEFAULT` (0 payload
 /// bytes, replacing 5 zero bytes on SGR 0).
 const SEG_PEN_RESET: u8 = 1 << 7;
+/// The segment flags snapshot wire bytes may hold: every one not live-only.
+const SEG_WIRE: u8 = SEG_PLAIN | SEG_PEN | SEG_LINK | SEG_MARK;
 
 /// Whether `cells[i]` (and `cells[i + 1]` when wide) can be encoded inside a
 /// [`SEG_MIXED_TEXT`] run with `(style, link, mark)`, returning `Some(step)`
@@ -629,6 +631,13 @@ impl<'a> Reader<'a> {
 		})
 	}
 
+	/// A segment's flags. Snapshot bytes come from outside, so the live-only
+	/// flags are corrupt there: every parser must read a page the same way.
+	fn segment(&mut self, live: bool) -> Result<u8, Corrupt> {
+		let seg = self.u8()?;
+		(live || seg & !SEG_WIRE == 0).then_some(seg).ok_or(Corrupt)
+	}
+
 	/// A line (snapshot wire format).
 	pub(crate) fn line(&mut self) -> Result<Line, Corrupt> {
 		self.line_with(false)
@@ -669,7 +678,7 @@ impl<'a> Reader<'a> {
 		let mut style = Style::DEFAULT;
 		let mut pen = Pen::default();
 		while line.cells().len() < count {
-			let seg = self.u8()?;
+			let seg = self.segment(live)?;
 			if live && seg == SEG_BLANK {
 				let len = self.size()?;
 				if len == 0 || len > count - line.cells().len() {
@@ -2004,12 +2013,17 @@ pub(crate) fn decode_packed(codec: Codec, packed: &[u8]) -> Result<Vec<Line>, Co
 	}
 }
 
-/// Transcodes [`Codec::Live`] (or [`Codec::Wire`]) bytes directly into standard
+/// Transcodes the decompressed bytes of a `codec` page directly into standard
 /// snapshot wire bytes ([`encode_lines`]) without materializing [`Line`] or
 /// `Vec<Cell>` allocations. When `strip_links` is `true`, clears `SEG_LINK` and
 /// drops link id varints on the fly.
+///
+/// # Errors
+/// When the bytes do not parse, or hold live-only segments though `codec`
+/// stores wire bytes; `out` then holds a partial page.
 pub(crate) fn live_to_wire_ex(
 	live: &[u8],
+	codec: Codec,
 	out: &mut Vec<u8>,
 	strip_links: bool,
 ) -> Result<(), Corrupt> {
@@ -2042,7 +2056,7 @@ pub(crate) fn live_to_wire_ex(
 
 		while cells < count {
 			let seg_pos = r.at;
-			let seg = r.u8()?;
+			let seg = r.segment(!codec.is_wire())?;
 			if seg == SEG_BLANK {
 				let len = r.size()?;
 				if len == 0 || len > count - cells {
@@ -2200,6 +2214,9 @@ pub(crate) fn live_to_wire_ex(
 			if seg & SEG_WIDE_UTF8 != 0 {
 				let utf8 = r.bytes()?;
 				let text = std::str::from_utf8(utf8).map_err(|_| Corrupt)?;
+				if text.chars().count() * 2 != len {
+					return Err(Corrupt);
+				}
 				flush(out, &mut copied_up_to, seg_pos);
 				let mut wire_flags = (seg & !(SEG_WIDE_UTF8 | SEG_PEN | SEG_PEN_DELTA | SEG_PEN_RESET))
 					| if need_pen { SEG_PEN } else { 0 };
@@ -2223,22 +2240,16 @@ pub(crate) fn live_to_wire_ex(
 					let n = write_varint(len as u64, &mut len_buf);
 					out.extend_from_slice(&len_buf[..n]);
 				}
-				let mut emitted = 0usize;
 				// At most 6 bytes per wide pair (`[1, 3-byte varint, 2, 0]`),
 				// i.e. 3 bytes per cell (`len` cells = `len / 2` pairs).
-				out.reserve(len * 3);
+				out.reserve(len.checked_mul(3).ok_or(Corrupt)?);
 				let mut cur = out.len();
 				let dst = out.as_mut_ptr();
-				// SAFETY: `out` has reserved at least `len * 3` bytes past
-				// `cur`, and we check `emitted + 2 <= len` before each pair
-				// write (at most 6 bytes per pair = 3 bytes per cell).
+				// SAFETY: `text` has exactly `len / 2` characters (checked
+				// above), each writing at most 6 bytes, and `out` has reserved
+				// `len * 3` bytes (without wrapping) past `cur`.
 				unsafe {
 					for ch in text.chars() {
-						emitted += 2;
-						if emitted > len {
-							out.set_len(cur);
-							return Err(Corrupt);
-						}
 						let cp = u32::from(ch);
 						*dst.add(cur) = 1;
 						if cp >= 0x4000 {
@@ -2262,9 +2273,6 @@ pub(crate) fn live_to_wire_ex(
 						}
 					}
 					out.set_len(cur);
-				}
-				if emitted != len {
-					return Err(Corrupt);
 				}
 				copied_up_to = r.at;
 				wire_matches_live = true;
@@ -2316,7 +2324,7 @@ pub(crate) fn live_to_wire_ex(
 
 #[cfg(test)]
 pub(crate) fn live_to_wire(live: &[u8], out: &mut Vec<u8>) -> Result<(), Corrupt> {
-	live_to_wire_ex(live, out, false)
+	live_to_wire_ex(live, Codec::Live, out, false)
 }
 
 /// Packs `lines` into `w` in the standard snapshot wire format (uncompressed).
@@ -2606,7 +2614,7 @@ mod tests {
 				w.size(2);
 				w.str("cd");
 				assert_eq!(decode_live(&w.0), Err(Corrupt), "segment {seg:#x} of {len}");
-				assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), false), Err(Corrupt));
+				assert_eq!(live_to_wire(&w.0, &mut Vec::new()), Err(Corrupt));
 				assert!(remap_live_links(&w.0, &mut |id| id).is_err());
 				if seg == SEG_PLAIN {
 					assert_eq!(decode_lines(&w.0), Err(Corrupt));
@@ -2704,7 +2712,7 @@ mod tests {
 		encode_live(&mut live, &lines);
 
 		let mut stripped = Vec::new();
-		live_to_wire_ex(&live.0, &mut stripped, true).expect("transcodes");
+		live_to_wire_ex(&live.0, Codec::Live, &mut stripped, true).expect("transcodes");
 		let decoded = decode_lines(&stripped).expect("decodes");
 		assert!(
 			decoded
@@ -2820,6 +2828,50 @@ mod tests {
 		let mut scratch = Vec::new();
 		decompress_live_lz4_into(&lz4, &mut scratch).expect("decompresses");
 		assert_eq!(scratch, w.0);
+	}
+
+	#[test]
+	fn live_only_segments_are_corrupt_in_wire_bytes() {
+		let blank = [0, 1, SEG_BLANK, 1];
+		let wide = [0, 2, SEG_WIDE_UTF8, 2, 1, b'A'];
+		// The wide pair's bytes also parse as two cells stored one by one.
+		let either = [0, 2, SEG_WIDE_UTF8, 2, 1, b'A', 2, 0];
+		let mixed = [0, 1, SEG_MIXED_TEXT, 1, 1, b'A'];
+		let reset = [0, 1, SEG_PLAIN | SEG_PEN_RESET, 1, 1, b'A'];
+		let delta = [0, 1, SEG_PLAIN | SEG_PEN_DELTA, 0, 1, 1, b'A'];
+		for raw in [&blank[..], &wide, &either, &mixed, &reset, &delta] {
+			assert_eq!(decode_lines(raw), Err(Corrupt));
+			for codec in
+				[Codec::Wire, Codec::WireLz4, Codec::WireHuff, Codec::WireUtf8Bp, Codec::Deflate]
+			{
+				assert_eq!(live_to_wire_ex(raw, codec, &mut Vec::new(), true), Err(Corrupt));
+			}
+		}
+		for raw in [&blank[..], &wide, &mixed, &reset] {
+			let mut wire = Vec::new();
+			live_to_wire(raw, &mut wire).expect("transcodes");
+			assert_eq!(decode_lines(&wire), decode_live(raw));
+		}
+	}
+
+	#[test]
+	fn transcoding_refuses_wide_segments_whose_text_does_not_fill_them() {
+		for seg in [SEG_WIDE_UTF8, SEG_MIXED_TEXT] {
+			let segment = |len: usize, text: &str| {
+				let mut w = Writer::default();
+				w.u8(0);
+				w.size(len);
+				w.u8(seg);
+				w.size(len);
+				w.str(text);
+				live_to_wire(&w.0, &mut Vec::new())
+			};
+			assert_eq!(segment(2, "漢"), Ok(()));
+			// Three times the last length wraps to 2.
+			for (len, text) in [(1, "漢"), (4, "漢"), (2, "漢字"), (usize::MAX / 3 + 1, "漢")] {
+				assert_eq!(segment(len, text), Err(Corrupt), "{seg:#x}: {len} cells of {text}");
+			}
+		}
 	}
 
 	#[test]
@@ -2952,7 +3004,7 @@ mod tests {
 		assert!(live_w.0.contains(&EXTRA_LONG), "encoded live bytes must emit EXTRA_LONG");
 		assert_eq!(decode_live(&live_w.0), Ok(lines.clone()));
 		let mut wire = Vec::new();
-		live_to_wire_ex(&live_w.0, &mut wire, false).expect("transcodes");
+		live_to_wire(&live_w.0, &mut wire).expect("transcodes");
 		assert_eq!(decode_lines(&wire), Ok(lines));
 		let remapped = remap_live_links(&live_w.0, &mut |id| id + 7).expect("remaps");
 		assert!(remapped.has_links);
@@ -3272,7 +3324,7 @@ mod tests {
 	fn check_format(mut raw: Vec<u8>, base: Codec, rows: &[Line], salt: u32) {
 		check_codecs(&raw, base, rows);
 		let mut out = Vec::new();
-		assert_eq!(live_to_wire_ex(&raw, &mut out, true), Ok(()), "{base:?} stripped");
+		assert_eq!(live_to_wire_ex(&raw, base, &mut out, true), Ok(()), "{base:?} stripped");
 		assert_rows(
 			decode_lines(&out),
 			&relinked(rows, |_| 0),
@@ -3292,7 +3344,7 @@ mod tests {
 			rows = want;
 			assert_rows(decode_packed(base, &raw), &rows, &format!("{base:?} with new links"));
 			out.clear();
-			assert_eq!(live_to_wire_ex(&raw, &mut out, false), Ok(()), "{base:?} transcoded");
+			assert_eq!(live_to_wire_ex(&raw, base, &mut out, false), Ok(()), "{base:?} transcoded");
 			assert_rows(decode_lines(&out), &rows, &format!("{base:?} with new links, transcoded"));
 		}
 	}
@@ -3308,10 +3360,10 @@ mod tests {
 			assert_rows(decode_lines(&live.0), rows, "live bytes said to be wire bytes");
 		}
 		let mut transcoded = Vec::new();
-		assert_eq!(live_to_wire_ex(&live.0, &mut transcoded, false), Ok(()));
+		assert_eq!(live_to_wire(&live.0, &mut transcoded), Ok(()));
 		assert_rows(decode_lines(&transcoded), rows, "transcoded");
 		transcoded.clear();
-		assert_eq!(live_to_wire_ex(&wire.0, &mut transcoded, false), Ok(()));
+		assert_eq!(live_to_wire_ex(&wire.0, Codec::Wire, &mut transcoded, false), Ok(()));
 		assert!(transcoded == wire.0, "transcoding changed wire bytes");
 
 		check_format(live.0, Codec::Live, rows, salt);
@@ -3320,9 +3372,10 @@ mod tests {
 		assert_rows(unpack_lines(&pack_lines(rows)), rows, "a snapshot page");
 		let page = Packed::here(rows.to_vec());
 		assert_rows(page.decode_lines(), rows, "the packer's page");
-		assert_rows(unpack_lines(&page.deflated(false)), rows, "the packer's page, saved");
+		let saved = |strip| page.deflated(strip).expect("a valid page");
+		assert_rows(unpack_lines(&saved(false)), rows, "the packer's page, saved");
 		assert_rows(
-			unpack_lines(&page.deflated(true)),
+			unpack_lines(&saved(true)),
 			&relinked(rows, |_| 0),
 			"the packer's page, saved without links",
 		);

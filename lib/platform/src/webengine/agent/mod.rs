@@ -48,6 +48,7 @@ mod frames;
 mod mach;
 mod page;
 mod pool;
+mod shm;
 mod warm;
 mod wire;
 
@@ -75,13 +76,13 @@ use stencil_thread::{Builder, Qos, Wake};
 pub use wire::MenuEntry;
 use wire::{Answer, Fault, Message};
 
+#[cfg(not(target_os = "linux"))]
+use super::engine::Clock;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::engine::Sink;
 #[cfg(target_os = "macos")]
-use super::engine::{Sink, Tick};
-use super::{
-	engine::{Caps, Clock},
-	webkit::Report,
-	wpe,
-};
+use super::engine::Tick;
+use super::{engine::Caps, webkit::Report, wpe};
 #[cfg(feature = "webview-drive")]
 use crate::WebEdit;
 use crate::{Cursor, WebInspector};
@@ -100,6 +101,16 @@ enum Incoming {
 	/// What the presentation channel's thread left to the main thread.
 	#[cfg(target_os = "macos")]
 	Present(frames::Left),
+	/// An update from a block's optional shared-memory arena.
+	Shm {
+		/// The block id.
+		block: u64,
+		/// The arena's id ([`shm::ShmArena::id`]): a block gets one per
+		/// presentation.
+		arena: u64,
+		/// The event.
+		event: shm::ShmEvent,
+	},
 }
 
 /// The main thread's hosts, and how ABKit fared with them.
@@ -152,9 +163,9 @@ struct Channel {
 	blocks:  frames::Blocks,
 }
 
-/// Where a host's pages present: their own windows, which their web
-/// processes draw into ([`Page::present_into`]), so nothing comes back.
-#[cfg(windows)]
+/// Where a host's pages present: their own windows on Windows, or per-block
+/// shared-memory arenas on Linux.
+#[cfg(not(target_os = "macos"))]
 struct Channel;
 
 impl Channel {
@@ -175,7 +186,7 @@ impl Channel {
 	}
 
 	/// A channel for a new host.
-	#[cfg(windows)]
+	#[cfg(not(target_os = "macos"))]
 	#[expect(clippy::unnecessary_wraps, reason = "macOS's can fail")]
 	const fn open() -> Result<Self, String> {
 		Ok(Self)
@@ -200,8 +211,9 @@ impl Channel {
 			.map(drop)
 	}
 
-	/// Nothing arrives on Windows.
-	#[cfg(windows)]
+	/// Nothing arrives on the host-wide channel outside macOS (each block's
+	/// shared-memory arena has its own consumer thread).
+	#[cfg(not(target_os = "macos"))]
 	#[expect(clippy::unnecessary_wraps, clippy::unused_self, reason = "macOS's listens")]
 	fn listen(&self, _: flume::Sender<Incoming>, _: Wake) -> std::io::Result<()> {
 		Ok(())
@@ -215,8 +227,8 @@ impl Channel {
 		mach::close(self.port);
 	}
 
-	/// Nothing to stop on Windows.
-	#[cfg(windows)]
+	/// Nothing to stop outside macOS.
+	#[cfg(not(target_os = "macos"))]
 	#[expect(clippy::unused_self, reason = "macOS's closes its service")]
 	const fn close(&self) {}
 }
@@ -245,6 +257,7 @@ pub struct Host {
 	pid:              u32,
 	/// The display's clock, which ticks the host while it presents a
 	/// visible page.
+	#[cfg(not(target_os = "linux"))]
 	clock:            Option<Clock>,
 	/// The pages presented and visible.
 	shown:            Cell<usize>,
@@ -252,6 +265,8 @@ pub struct Host {
 	gone:             RefCell<Option<String>>,
 	/// It came up: it welcomed the app, and presents.
 	welcomed:         Cell<bool>,
+	/// Its welcome listed `"shm"` (optional shared-memory arena upgrade).
+	shm:              Cell<bool>,
 	/// Its pages' clipboard is the system's ([`wire::hello`]): their Edit
 	/// commands and keys need no carrying to and from it.
 	system_clipboard: Cell<bool>,
@@ -294,6 +309,31 @@ impl Host {
 		self.system_clipboard.get()
 	}
 
+	/// Whether the host supports the optional shared-memory arena upgrade
+	/// (`"shm"`).
+	pub(super) const fn has_shm(&self) -> bool {
+		self.shm.get()
+	}
+
+	/// Target presentation FPS for shared-memory arenas.
+	pub(super) fn target_fps(&self) -> u32 {
+		#[cfg(not(target_os = "linux"))]
+		{
+			self
+				.clock
+				.map_or(60, |clock| clock.hz.round().clamp(1.0, 240.0) as u32)
+		}
+		#[cfg(target_os = "linux")]
+		{
+			60
+		}
+	}
+
+	/// Sender and wake handle for a block's shared-memory consumer thread.
+	fn shm_waker(&self) -> (flume::Sender<Incoming>, Wake) {
+		(self.heard.clone(), self.wake.clone())
+	}
+
 	/// Whether it opens a page's Web Inspector in a block of its own, as
 	/// its welcome said.
 	#[cfg(target_os = "macos")]
@@ -310,6 +350,8 @@ impl Host {
 	/// since the last host started included) and its threads, and greets
 	/// it.
 	fn start(caps: Caps, wake: Wake) -> Result<Self, String> {
+		#[cfg(target_os = "linux")]
+		let _ = caps;
 		let executable = wpe::host().ok_or(
 			"no ABHost is installed (~/.o2/lib/abkit; STENCIL_WEBKIT_DIR names the directory of a \
 			 build)",
@@ -332,10 +374,12 @@ impl Host {
 			pages: RefCell::default(),
 			channel,
 			pid: launched.pid,
+			#[cfg(not(target_os = "linux"))]
 			clock: caps.clock,
 			shown: Cell::new(0),
 			gone: RefCell::new(None),
 			welcomed: Cell::new(false),
+			shm: Cell::new(false),
 			system_clipboard: Cell::new(false),
 			inspects: Cell::new(false),
 			preconnects: Cell::new(None),
@@ -428,13 +472,13 @@ impl Host {
 		profile: Option<&str>,
 		url: &str,
 		report: Report,
-		#[cfg(target_os = "macos")] sink: Sink,
+		#[cfg(any(target_os = "macos", target_os = "linux"))] sink: Sink,
 		cursor: impl Fn(Cursor) + 'static,
 	) -> Result<Page, String> {
 		if let Some(why) = self.gone.borrow().clone() {
 			return Err(why);
 		}
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", target_os = "linux"))]
 		let view = page::View::new(report, sink, cursor);
 		#[cfg(windows)]
 		let view = page::View::new(report, cursor);
@@ -463,14 +507,19 @@ impl Host {
 	}
 
 	/// The page of block `block`, while it is open.
-	#[cfg(target_os = "macos")]
-	fn page_of(&self, block: u32) -> Option<Rc<page::Inner>> {
+	fn page_of_block(&self, block: u64) -> Option<Rc<page::Inner>> {
 		self
 			.pages
 			.borrow()
 			.iter()
 			.filter_map(Weak::upgrade)
-			.find(|page| page.block() == Some(u64::from(block)))
+			.find(|page| page.block() == Some(block))
+	}
+
+	/// The page of block `block`, while it is open.
+	#[cfg(target_os = "macos")]
+	fn page_of(&self, block: u32) -> Option<Rc<page::Inner>> {
+		self.page_of_block(u64::from(block))
 	}
 
 	/// A page is now presented and visible (`true`), or no longer: the
@@ -507,6 +556,7 @@ impl Host {
 					);
 					self.system_clipboard.set(welcome.has("systemClipboard"));
 					self.inspects.set(welcome.has("inspect"));
+					self.shm.set(welcome.has("shm"));
 					self.preconnects.set(Some(welcome.has("preconnect")));
 					if welcome.revision < wire::REVISION {
 						let build = match (&welcome.commit, &welcome.built) {
@@ -519,10 +569,16 @@ impl Host {
 							welcome.revision,
 							wire::REVISION,
 						));
-					} else if welcome.has("present") {
-						self.welcomed.set(true);
 					} else {
-						self.outdated("This ABHost cannot present its pages (an older build)");
+						#[cfg(target_os = "linux")]
+						let can_present = welcome.has("present") && welcome.has("shm");
+						#[cfg(not(target_os = "linux"))]
+						let can_present = welcome.has("present");
+						if can_present {
+							self.welcomed.set(true);
+						} else {
+							self.outdated("This ABHost cannot present its pages (an older build)");
+						}
 					}
 					self.warm_welcomed();
 				},
@@ -536,6 +592,11 @@ impl Host {
 				Incoming::Due => self.tend(),
 				#[cfg(target_os = "macos")]
 				Incoming::Present(event) => self.presented(event),
+				Incoming::Shm { block, arena, event } => {
+					if let Some(page) = self.page_of_block(block) {
+						page.shm_event(arena, event);
+					}
+				},
 			}
 		}
 	}
@@ -601,11 +662,14 @@ impl Host {
 		}
 		self.requests.take();
 		self.channel.close();
+		#[cfg(not(target_os = "linux"))]
 		if self.shown.replace(0) > 0
 			&& let Some(clock) = self.clock
 		{
 			(clock.run)(None);
 		}
+		#[cfg(target_os = "linux")]
+		self.shown.set(0);
 		let mut waiting: Vec<_> = self.waiting.take().into_iter().collect();
 		waiting.sort_unstable_by_key(|(id, _)| *id);
 		for (_, then) in waiting {
@@ -628,6 +692,7 @@ impl Host {
 /// blocks ready for the pages to come ([`pool`]), unless one runs already
 /// (it gets its ready blocks) or ABKit was given up ([`verdict`]); `caps`
 /// and `wake` as for [`Host::get`].
+#[cfg(not(target_os = "linux"))]
 pub fn start_ahead(caps: Caps, wake: Wake) {
 	match Host::get(caps, wake) {
 		Ok(host) => host.fill(),
@@ -935,6 +1000,8 @@ mod tests {
 		asked:    flume::Receiver<Vec<u8>>,
 		/// What its pages reported.
 		reported: Rc<RefCell<Vec<crate::WebViewEvent>>>,
+		/// The widths of the whole frames its pages handed on from memory.
+		drawn:    Rc<RefCell<Vec<u32>>>,
 	}
 
 	#[cfg(target_os = "macos")]
@@ -965,12 +1032,13 @@ mod tests {
 				shown: Cell::new(0),
 				gone: RefCell::new(None),
 				welcomed: Cell::new(true),
+				shm: Cell::new(false),
 				system_clipboard: Cell::new(false),
 				inspects: Cell::new(false),
 				preconnects: Cell::new(None),
 				pool: pool::Pool::default(),
 			};
-			Self { host: Rc::new(host), asked, reported: Rc::default() }
+			Self { host: Rc::new(host), asked, reported: Rc::default(), drawn: Rc::default() }
 		}
 
 		/// A shown page in block [`Self::BLOCK`], presented.
@@ -980,8 +1048,16 @@ mod tests {
 
 		/// A shown page in block `block`, presented.
 		fn page_in(&self, block: u32) -> Page {
-			let sink =
-				Sink { frame: Box::new(|_| {}), gone: Box::new(|_| {}), screen: Arc::default() };
+			let drawn = Rc::clone(&self.drawn);
+			let sink = Sink {
+				frame:  Box::new(move |frame| {
+					if let super::super::engine::Frame::Shm(frame) = frame {
+						drawn.borrow_mut().push(frame.width);
+					}
+				}),
+				gone:   Box::new(|_| {}),
+				screen: Arc::default(),
+			};
 			let reported = Rc::clone(&self.reported);
 			let report = Box::new(move |event| reported.borrow_mut().push(event));
 			let view = page::View::new(report, sink, |_| {});
@@ -989,21 +1065,55 @@ mod tests {
 			let (id, _) = self.asked("open").remove(0);
 			self.answer(id, json!({ "block": block }));
 			let (ids, targets) = self.presented();
-			assert_eq!(targets, [self.host.target()]);
+			assert_eq!(targets.len(), 1);
+			assert_eq!(targets[0]["mach"], self.host.target()["mach"]);
 			self.answer(ids[0], json!({}));
 			page
 		}
 
-		/// The ids and fields of the `name` ops asked for since the last
-		/// look; the others go unanswered.
-		fn asked(&self, name: &str) -> Vec<(u64, Json)> {
+		/// The arena of the page of block [`Self::BLOCK`], while it has one.
+		fn arena(&self) -> Option<u64> {
+			self.host.page_of(Self::BLOCK).and_then(|page| page.arena())
+		}
+
+		/// Has `event` come from arena `arena` of block [`Self::BLOCK`].
+		fn shm(&self, arena: u64, event: shm::ShmEvent) {
+			let block = u64::from(Self::BLOCK);
+			self
+				.host
+				.heard
+				.send(Incoming::Shm { block, arena, event })
+				.expect("the host listens");
+			self.host.drain();
+		}
+
+		/// Refuses request `id`.
+		fn refuse(&self, id: u64, why: &str) {
+			let answer = Message::Answer { id, answer: Err(Fault::failed(why)) };
+			self
+				.host
+				.heard
+				.send(Incoming::Message(answer))
+				.expect("the host listens");
+			self.host.drain();
+		}
+
+		/// The ids and fields of the ops asked for since the last look, in
+		/// order.
+		fn ops(&self) -> Vec<(u64, Json)> {
 			self
 				.asked
 				.try_iter()
 				.map(|frame| serde_json::from_slice::<Json>(&frame[4..]).expect("a request"))
-				.filter(|request| request["browser"]["op"] == name)
 				.map(|request| (request["id"].as_u64().expect("an id"), request["browser"].clone()))
 				.collect()
+		}
+
+		/// The [`ops`](Self::ops) named `name`; the others go unanswered.
+		fn asked(&self, name: &str) -> Vec<(u64, Json)> {
+			let mut ops = self.ops();
+			ops.retain(|(_, op)| op["op"] == name);
+			ops
 		}
 
 		/// The ids and targets of the `present`s asked for since the last
@@ -1102,6 +1212,116 @@ mod tests {
 		assert_eq!(fake.presented().1, [Json::Null]);
 		fake.sends(bye);
 		assert_eq!(fake.presented().1, [fake.host.target()]);
+	}
+
+	/// A whole frame `width` px wide, as an arena's consumer thread reads it.
+	#[cfg(target_os = "macos")]
+	fn whole(width: u32) -> shm::ShmEvent {
+		let data = vec![0; width as usize * 4];
+		shm::ShmEvent::Frame(shm::ShmFrame::Full {
+			width,
+			height: 1,
+			stride: width * 4,
+			rgba: true,
+			data,
+		})
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn what_is_left_of_a_closed_arena_never_reaches_the_next_presentation() {
+		let fake = Fake::new(0);
+		fake.host.shm.set(true);
+		let page = fake.page();
+		let first = fake.arena().expect("presented through an arena");
+		fake.shm(first, whole(8));
+		assert_eq!(*fake.drawn.borrow(), [8]);
+
+		// Its screen is retired while the GPU still draws the last frame.
+		page.offstage(true, true, false);
+		fake.shm(first, whole(8));
+		assert_eq!(*fake.drawn.borrow(), [8]);
+		page.drained();
+		assert_eq!(fake.arena(), None, "a parked page keeps no arena");
+
+		page.offstage(false, true, true);
+		fake.ops();
+		fake.sends(mach::Event::Bye { block: Fake::BLOCK });
+		let (_, targets) = fake.presented();
+		let second = fake.arena().expect("presented through an arena again");
+		assert_ne!(second, first);
+		assert!(targets[0]["shm"]["ctl"].is_string(), "the host is told of the new one");
+
+		fake.shm(first, whole(8));
+		fake.shm(first, shm::ShmEvent::Closed);
+		assert_eq!(*fake.drawn.borrow(), [8], "queued before the page parked");
+		assert_eq!(fake.arena(), Some(second), "the end of the arena before is not this one's");
+		fake.shm(second, whole(4));
+		assert_eq!(*fake.drawn.borrow(), [8, 4]);
+		fake.shm(second, shm::ShmEvent::Closed);
+		assert_eq!(fake.arena(), None);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_page_parks_muted_and_laid_out_as_last_set_through_its_arena() {
+		let fake = Fake::new(0);
+		fake.host.shm.set(true);
+		let page = fake.page();
+		page.set_focused(true);
+		page.resize(640, 480, 2.0);
+		page.set_muted(true);
+		assert!(fake.ops().is_empty(), "the arena carries it");
+		page.offstage(true, true, true);
+		let ops: Vec<Json> = fake.ops().into_iter().map(|(_, op)| op).collect();
+		let block = Fake::BLOCK;
+		assert_eq!(ops, [
+			json!({ "op": "viewport", "block": block, "width": 640, "height": 480, "scale": 2.0 }),
+			json!({ "op": "focus", "block": block, "value": true }),
+			json!({ "op": "muted", "block": block, "value": true }),
+			json!({ "op": "present", "block": block, "to": null }),
+		]);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_presentation_refused_after_the_page_left_it_does_not_fail_the_next() {
+		let fake = Fake::new(0);
+		fake.host.shm.set(true);
+		let page = fake.page();
+		page.offstage(true, true, true);
+		page.offstage(false, true, true);
+		fake.ops();
+		fake.sends(mach::Event::Bye { block: Fake::BLOCK });
+		let (presents, _) = fake.presented();
+
+		// Gone and back before the host got to it: it finds the arena closed.
+		page.offstage(true, true, true);
+		page.offstage(false, true, true);
+		let (stops, _) = fake.presented();
+		fake.refuse(presents[0], "cannot open control arena");
+		assert!(fake.reported.borrow().is_empty());
+		fake.answer(stops[0], json!({}));
+		let (presents, _) = fake.presented();
+		assert_eq!(presents.len(), 1, "no bye comes for a presentation that never was");
+		assert!(fake.arena().is_some());
+
+		fake.refuse(presents[0], "no memory");
+		assert_eq!(*fake.reported.borrow(), [crate::WebViewEvent::Failed(String::from("no memory"))]);
+		assert_eq!(fake.arena(), None);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_still_of_a_page_parked_from_an_arena_is_the_hosts_capture() {
+		let fake = Fake::new(0);
+		fake.host.shm.set(true);
+		let page = fake.page();
+		page.offstage(true, true, true);
+		assert!(page.snapshot_offstage());
+		let (capture, _) = fake.asked("capture").remove(0);
+		fake.refuse(capture, "timed out");
+		assert_eq!(*fake.reported.borrow(), [crate::WebViewEvent::SnapshotFailed]);
 	}
 
 	#[cfg(target_os = "macos")]

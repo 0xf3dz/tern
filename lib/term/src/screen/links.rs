@@ -601,8 +601,17 @@ fn remap_line(line: &mut Line, remap: &mut [u16], surviving: &mut Vec<u16>) -> b
 
 #[cfg(test)]
 mod tests {
+	use prost::Message as _;
+
 	use super::{HyperlinkPool, Screen};
-	use crate::config::Config;
+	use crate::{
+		config::Config,
+		pb::term as pb,
+		screen::{
+			pack::{Codec, pack_lines},
+			scrollback::PAGE,
+		},
+	};
 
 	/// Sets the active hyperlink with an OSC 8 escape code (`id` may be
 	/// absent, `url` empty to clear it).
@@ -951,6 +960,54 @@ mod tests {
 		screen.scroll.history.visit(|line| {
 			assert!(line.cells().iter().all(|c| c.link() == 0));
 		});
+	}
+
+	/// A restored page whose segments decode one way as snapshot wire bytes
+	/// and another as the live format: read as live, its first cell's text
+	/// hides a line with a segment of `0x5555_5555_5555_5556` cells, whose
+	/// size times three wraps to 2.
+	#[test]
+	fn a_restored_page_with_live_only_segments_saves_as_it_reads() {
+		// The varint of 0x5555_5555_5555_5556, itself valid UTF-8.
+		const HUGE: [u8; 9] = [0xd6, 0xaa, 0xd5, 0xaa, 0xd5, 0xaa, 0xd5, 0xaa, 0x55];
+		// A line of 0x5555… cells: its cell count, a wide-pair segment, that
+		// segment's cell count and 44 bytes of text.
+		let mut hidden = HUGE.to_vec();
+		hidden.push(0x20);
+		hidden.extend(HUGE);
+		hidden.push(44);
+		hidden.extend([b'x'; 44]);
+		// One line of two cells in a wide-pair segment linked to 1: a wide 'A',
+		// then a NUL with `hidden` as its combining marks.
+		let mut raw = vec![0, 2, 0x24, 1, 2, 1, b'A', 4, 0, hidden.len() as u8];
+		raw.extend(hidden);
+		raw.extend([0, 0].repeat(PAGE - 1));
+		let history = pb::History {
+			cols: 20,
+			pages: vec![Codec::Deflate.compress(&raw).into_vec()],
+			hot: pack_lines(&[]).into_vec(),
+			landmarks: vec![pb::Landmarks::default()],
+			..pb::History::default()
+		};
+
+		let config = Config { scrollback_lines: 2_000, ..Config::default() };
+		let mut screen = Screen::with_config(20, 4, config.clone());
+		screen
+			.restore_history(&history.encode_to_vec())
+			.expect("pages stay packed");
+		// Filling the pool drops the scrollback's links without unpacking.
+		populate_scrollback_links(&mut screen, super::MAX_HYPERLINKS - 1);
+		set_link(&mut screen, "https://overflow.example/new", None);
+
+		let saved = screen.save_history();
+		let mut copy = Screen::with_config(20, 4, config);
+		copy.restore_history(&saved).expect("a valid snapshot");
+		let lines = |screen: &Screen| {
+			let mut lines = Vec::new();
+			screen.scroll.history.visit(|line| lines.push(line.clone()));
+			lines
+		};
+		assert_eq!(lines(&copy), lines(&screen));
 	}
 
 	#[test]

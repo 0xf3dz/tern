@@ -630,6 +630,9 @@ pub struct Structure {
 	/// restores to, then maximizes it.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub(crate) window_zoomed: bool,
+	/// Saved window chrome (local only); absent chrome uses settings defaults.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) chrome:        Option<crate::settings::WindowChrome>,
 	/// The keys of the other windows whose sessions the daemon keeps but no
 	/// window shows (the first window's welcome only; windows never
 	/// publish it): the first window opens them.
@@ -1685,13 +1688,16 @@ impl Session {
 			None if reattach => Adopt::Update,
 			None => Adopt::Join,
 		};
-		if let Some(structure) = saved {
+		if let Some(mut structure) = saved {
 			if host == LOCAL && !rejoin {
 				self.attached.geometry.opens_at(
 					structure.window,
 					structure.window_at,
 					structure.window_zoomed,
 				);
+				if let Some(chrome) = structure.chrome.take() {
+					self.land_window_chrome(chrome);
+				}
 			}
 			self.adopt(host, structure, mode);
 			// Edits made again are no way of showing the welcome's: the
@@ -2194,6 +2200,7 @@ impl Session {
 				.then(|| self.attached.geometry.kept_at())
 				.flatten(),
 			window_zoomed: host == LOCAL && self.attached.geometry.kept_zoomed(),
+			chrome: (host == LOCAL).then(|| self.window_chrome.clone()),
 			windows: Vec::new(),
 		}
 	}

@@ -443,6 +443,36 @@ impl Presenter {
 					Some(WebPixels::Still(still))
 				}
 			},
+			Frame::Patch(patch) => {
+				if let Some(Shown::Still(shown)) = &mut self.shown
+					&& shown.width == patch.width
+					&& shown.height == patch.height
+				{
+					let stride = shown.width as usize * 4;
+					for (rect, bytes) in &patch.regions {
+						let row_bytes = rect.width as usize * 4;
+						for r in 0..rect.height as usize {
+							let dst = (rect.y as usize + r) * stride + rect.x as usize * 4;
+							let src = r * row_bytes;
+							if let (Some(to), Some(from)) =
+								(shown.rgba.get_mut(dst..dst + row_bytes), bytes.get(src..src + row_bytes))
+							{
+								to.copy_from_slice(from);
+							}
+						}
+					}
+				}
+				if let Some(aspect) = self.grab {
+					if fits(patch.width, patch.height, aspect)
+						&& let Some(Shown::Still(shown)) = &self.shown
+					{
+						effects.grabbed = Some(shown.clone());
+					}
+					None
+				} else {
+					Some(WebPixels::Patch(patch))
+				}
+			},
 			Frame::IoSurface(frame) => {
 				// SAFETY: the engine's live surface; the presenter keeps a
 				// reference of its own.
@@ -490,6 +520,16 @@ impl Presenter {
 			WebPixels::Clear => unreachable!("only an embedded page retires its screen"),
 			WebPixels::Still(still) => {
 				if let Some(image) = image(&still) {
+					let contents: &AnyObject = image.as_ref();
+					// SAFETY: a layer takes a `CGImage` as its contents.
+					unsafe { layer.setContents(Some(contents)) };
+					self.kept = None;
+				}
+			},
+			WebPixels::Patch(_) => {
+				if let Some(Shown::Still(still)) = &self.shown
+					&& let Some(image) = image(still)
+				{
 					let contents: &AnyObject = image.as_ref();
 					// SAFETY: a layer takes a `CGImage` as its contents.
 					unsafe { layer.setContents(Some(contents)) };

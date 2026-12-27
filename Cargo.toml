@@ -648,7 +648,8 @@ simd-adler32 = "0.3.10"
 servo_arc = "0.4.3"
 slotmap = "1.1.1"
 smallvec = { version = "1.16", features = ["union", "const_generics"] }
-# stencil-net: UDP socket buffer sizing and enum names.
+# stencil-net: UDP socket buffer sizing and enum names. tern: a connect to a
+# Unix socket with a deadline.
 socket2 = "0.6.5"
 strum = { version = "0.28.0", features = ["derive"] }
 syn = { version = "3", features = ["full"] }
