@@ -4,9 +4,9 @@
 //! Two mounting modes share the same element, painter, floating glass hover
 //! platter, corner clearance, fade timing and window-edge grab:
 //!
-//! - [`Scrollbar::attach`]: attaches to any native CSS `overflow: auto | scroll`
-//!   container inside a positioned `frame`, replaces its vertical engine
-//!   scrollbar, syncs thumb geometry and inset automatically on scroll
+//! - [`Scrollbar::attach`]: attaches to any native CSS `overflow: auto |
+//!   scroll` container inside a positioned `frame`, replaces its vertical
+//!   engine scrollbar, syncs thumb geometry and inset automatically on scroll
 //!   and resize, flashes on user scroll / pointer enter, and drags smoothly
 //!   (with track presses centering the thumb and dragging 1:1 by default).
 //! - [`Scrollbar::mount`]: mounts a virtual-scroller bar for views that manage
@@ -128,7 +128,13 @@ impl Scrollbar {
 			};
 			let frame = doc
 				.inclusive_ancestors(parent)
-				.find(|&n| !doc.node(n).style().computed.is(P::Position, Keyword::Static))
+				.find(|&n| {
+					!doc
+						.node(n)
+						.style()
+						.computed
+						.is(P::Position, Keyword::Static)
+				})
 				.unwrap_or_else(|| doc.root());
 			let bar = Self::attach_in(doc, parent, frame, node);
 			bar.sync_flash(doc);
@@ -155,7 +161,8 @@ impl Scrollbar {
 		let bar = create_bar(doc, parent, Some(frame), Some(scroller));
 		let handle = ScrollbarHandle { bar };
 		doc.set_state(scroller, Attached(handle));
-		// Watch `bar`'s own box size (never clobbers any host size observer on `scroller`).
+		// Watch `bar`'s own box size (never clobbers any host size observer on
+		// `scroller`).
 		doc.observe_size(bar, move |doc, bar, _| sync_attached(doc, bar, false));
 		// The content may have changed since the pointer was last here.
 		doc.on_event(bar, EventKind::PointerEnter, move |doc, _| sync_attached(doc, bar, false));
@@ -404,7 +411,11 @@ fn sync_attached(doc: &mut Document, bar: NodeId, flash_on_first: bool) {
 		.is(P::Visibility, Keyword::Hidden);
 	let sl = doc.node(scroller).layout();
 	let has_box = !hidden && sl.has_box && sl.height > 0.5 && sl.width > 0.5;
-	let max = if has_box { doc.max_scroll(scroller)[1] } else { 0.0 };
+	let max = if has_box {
+		doc.max_scroll(scroller)[1]
+	} else {
+		0.0
+	};
 	let has = has_box && max > 0.5;
 
 	// Align `--bar-top`, `--bar-right`, `--bar-bottom` when `scroller` does
@@ -415,14 +426,12 @@ fn sync_attached(doc: &mut Document, bar: NodeId, flash_on_first: bool) {
 		let off = doc.offset_in(scroller, root) - doc.offset_in(frame, root);
 		let z = doc.node(bar).style().computed.zoom().max(0.01);
 		let top = ((off.y + sl.border.top - fl.border.top).max(0.0) / z).round();
-		let right = (((fl.width - fl.border.right) - (off.x + sl.width - sl.border.right))
-			.max(0.0)
+		let right = (((fl.width - fl.border.right) - (off.x + sl.width - sl.border.right)).max(0.0)
 			/ z)
 			.round();
-		let bottom = (((fl.height - fl.border.bottom) - (off.y + sl.height - sl.border.bottom))
-			.max(0.0)
-			/ z)
-			.round();
+		let bottom =
+			(((fl.height - fl.border.bottom) - (off.y + sl.height - sl.border.bottom)).max(0.0) / z)
+				.round();
 		let next = [top, right, bottom];
 		if (next[0] - old_insets[0]).abs() > 0.5
 			|| (next[1] - old_insets[1]).abs() > 0.5
@@ -548,7 +557,12 @@ fn bar_up(doc: &mut Document, bar: NodeId) {
 
 /// Applies dragged or jumped `offset` to either a native scroller or a virtual
 /// scrollbar's drag callback.
-fn apply_offset(doc: &mut Document, scroller: Option<NodeId>, on_drag: Option<&DragFn>, offset: f64) {
+fn apply_offset(
+	doc: &mut Document,
+	scroller: Option<NodeId>,
+	on_drag: Option<&DragFn>,
+	offset: f64,
+) {
 	if let Some(s) = scroller {
 		let x = doc.node(s).scroll[0];
 		#[expect(clippy::cast_possible_truncation, reason = "scroll offset in px")]
@@ -603,14 +617,16 @@ mod tests {
 		doc
 	}
 
-	fn setup_scroller(frame_h: f32, content_h: f32, head_h: f32) -> (Document, NodeId, NodeId, ScrollbarHandle) {
+	fn setup_scroller(
+		frame_h: f32,
+		content_h: f32,
+		head_h: f32,
+	) -> (Document, NodeId, NodeId, ScrollbarHandle) {
 		let mut doc = kit_doc();
 		let css = format!(
-			"html,body{{margin:0;height:100%}}\
-			 .frame{{position:relative;display:flex;flex-direction:column;width:300px;height:{frame_h}px}}\
-			 .head{{flex:none;height:{head_h}px}}\
-			 .scroll{{flex:1;min-height:0;overflow-y:auto}}\
-			 .body{{height:{content_h}px}}"
+			"html,body{{margin:0;height:100%}}.frame{{position:relative;display:flex;flex-direction:\
+			 column;width:300px;height:{frame_h}px}}.head{{flex:none;height:{head_h}px}}.\
+			 scroll{{flex:1;min-height:0;overflow-y:auto}}.body{{height:{content_h}px}}"
 		);
 		assert!(doc.add_sheet("sb-test.css", &css).is_empty());
 		let body = doc.body();
@@ -679,8 +695,9 @@ mod tests {
 	#[test]
 	fn an_adopted_list_gets_one_bar_beside_it_that_goes_with_it() {
 		let mut doc = kit_doc();
-		let css = "html,body{margin:0}.frame{position:relative;width:300px;height:230px}\
-		           .head{height:30px}.list{height:200px;overflow:auto}.body{width:600px;height:2000px}";
+		let css = "html,body{margin:0}.frame{position:relative;width:300px;height:230px}.\
+		           head{height:30px}.list{height:200px;overflow:auto}.body{width:600px;height:\
+		           2000px}";
 		assert!(doc.add_sheet("adopt.css", css).is_empty());
 		let el = |doc: &mut Document, parent: NodeId, class: &str| {
 			let n = doc.create(Tag::Div);
@@ -738,8 +755,11 @@ mod tests {
 	fn virtual_scrollbar_drags_via_callback_and_hides_when_content_fits() {
 		let mut doc = kit_doc();
 		assert!(
-			doc.add_sheet("vsb.css", "html,body{margin:0;height:100%}.p{position:relative;width:200px;height:200px}")
-				.is_empty()
+			doc.add_sheet(
+				"vsb.css",
+				"html,body{margin:0;height:100%}.p{position:relative;width:200px;height:200px}"
+			)
+			.is_empty()
 		);
 		let p = doc.create(Tag::Div);
 		doc.add_class(p, "p");
