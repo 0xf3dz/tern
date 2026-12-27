@@ -58,7 +58,7 @@ versions (`src/changelog.rs`).
 - On a shared computer, another user could run code in your account when you opened a binary with IDA, Ghidra or Binary Ninja
 - Deleting or discarding files in a git block could remove files outside the repository through a folder that had become a symlink
 - Git branch names and revisions that start with a dash could be read as command options, and Git Undo accepted malformed branch records
-- Showing, hiding, resizing or sorting the Files sidebar in one window did the same in every other window; each window now keeps its own, also after a relaunch
+- Opening `.gitattributes` or `.gitignore` files with complex macros or wildcard patterns could freeze the editor or exhaust memory
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open
 - Opening a malformed PDF whose bookmarks or links point back at themselves crashed Tern
 - Edit Cell crashed Tern on deeply nested XML instead of reporting an error
