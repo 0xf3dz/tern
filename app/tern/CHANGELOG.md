@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Some damaged RAR files could not be listed, or failed to open without saying what was wrong
+
 ## 1.0.5
 
 ### Changed
