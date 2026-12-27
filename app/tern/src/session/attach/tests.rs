@@ -819,18 +819,21 @@ fn a_maximized_window_reopens_maximized_where_it_restores_to() {
 #[cfg(desktop)]
 #[test]
 fn a_window_reopens_with_its_own_files_pane() {
-	use crate::daemon::{
-		client::{self, Welcome},
-		identity::Identity,
-		wire::VERSION,
+	use crate::{
+		daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+			wire::VERSION,
+		},
+		settings::{FilesLayout, FilesSort},
 	};
 
-	let window = |setting: bool| {
+	let window = |setting: FilesLayout| {
 		let mut settings = crate::settings::Settings::default();
-		settings.file_tree.open = setting;
+		settings.file_tree.set_layout(setting);
 		Session::new(settings, PathBuf::from("/tmp"), true)
 	};
-	let relaunched = |saved: &Structure, setting: bool| {
+	let relaunched = |saved: &Structure, setting: FilesLayout| {
 		let mut s = window(setting);
 		s.attach(client::recording(VERSION, None).0, Welcome {
 			ids:      1 << 20,
@@ -842,16 +845,23 @@ fn a_window_reopens_with_its_own_files_pane() {
 			plugins:  None,
 			window:   Some(String::new()),
 		});
-		(s.files_open(), s.take_files_landing())
+		(s.files_layout(), s.take_files_landing())
 	};
-	for open in [true, false] {
-		let mut s = window(!open);
-		s.set_files_open(open);
+	let shown = FilesLayout {
+		open:       true,
+		width:      352,
+		sort:       FilesSort::Modified,
+		descending: true,
+	};
+	let hidden = FilesLayout::default();
+	for (own, setting) in [(shown, hidden), (hidden, shown)] {
+		let mut s = window(setting);
+		s.set_files_layout(own);
 		let mut saved = s.structure(LOCAL);
-		assert_eq!(relaunched(&saved, !open), (open, true), "without a slide");
-		assert_eq!(relaunched(&saved, open), (open, false), "nothing to change");
-		saved.files_open = None;
-		assert_eq!(relaunched(&saved, !open), (!open, false), "an older build's");
+		assert_eq!(relaunched(&saved, setting), (own, true), "without a slide");
+		assert_eq!(relaunched(&saved, own), (own, false), "nothing to change");
+		saved.files_layout = None;
+		assert_eq!(relaunched(&saved, setting), (setting, false), "an older build's");
 	}
 }
 

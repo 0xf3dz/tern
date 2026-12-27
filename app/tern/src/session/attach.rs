@@ -630,10 +630,10 @@ pub struct Structure {
 	/// restores to, then maximizes it.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub(crate) window_zoomed: bool,
-	/// Whether the window showed the Files pane (local structure only;
-	/// `None`: an older build's, the settings say).
+	/// How the window laid out its Files pane (local structure only; `None`:
+	/// an older build's, the settings say).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) files_open:    Option<bool>,
+	pub(crate) files_layout:  Option<crate::settings::FilesLayout>,
 	/// The keys of the other windows whose sessions the daemon keeps but no
 	/// window shows (the first window's welcome only; windows never
 	/// publish it): the first window opens them.
@@ -1696,8 +1696,8 @@ impl Session {
 					structure.window_at,
 					structure.window_zoomed,
 				);
-				if let Some(open) = structure.files_open {
-					self.land_files_open(open);
+				if let Some(layout) = structure.files_layout {
+					self.land_files_layout(layout);
 				}
 			}
 			self.adopt(host, structure, mode);
@@ -2201,7 +2201,7 @@ impl Session {
 				.then(|| self.attached.geometry.kept_at())
 				.flatten(),
 			window_zoomed: host == LOCAL && self.attached.geometry.kept_zoomed(),
-			files_open: (host == LOCAL).then_some(self.files_open),
+			files_layout: (host == LOCAL).then_some(self.files_layout),
 			windows: Vec::new(),
 		}
 	}

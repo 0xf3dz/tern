@@ -93,7 +93,7 @@ use super::{
 use crate::{
 	filetree::{self, Effect, FilesTab, RootKey},
 	session::{file::FileRef, hosts},
-	settings::{DEFAULT_TREE_WIDTH, MAX_TREE_WIDTH, MIN_TREE_WIDTH},
+	settings::{DEFAULT_TREE_WIDTH, FilesLayout, MAX_TREE_WIDTH, MIN_TREE_WIDTH},
 };
 
 pub(in crate::view) const FILES: Sheet = sheet!("../../../styles/files.css", effects);
@@ -465,8 +465,8 @@ pub struct TreeView {
 	/// The pane left with a tab sliding out on the carousel and is out of
 	/// its room until the carousel settles ([`depart`], [`land`]).
 	away:         bool,
-	/// The grip being dragged: pointer x and width at the press.
-	grip:         Option<(f32, f32)>,
+	/// The drag of the pane's edge under way.
+	grip:         Option<Grip>,
 	/// Type-to-select.
 	pub ta_buf:   TypeAhead,
 	/// Whether the type-ahead buffer missed.
@@ -576,7 +576,7 @@ pub fn has_focus(app: &Tern) -> bool {
 /// Whether the pane is on in this window (what the toggles show); it shows
 /// unless [`unreadable`].
 pub const fn is_open(app: &Tern) -> bool {
-	app.session.files_open()
+	app.session.files_layout().open
 }
 
 /// Whether the Files tab follows a folder it can't show
@@ -802,12 +802,23 @@ pub fn toggle(app: &mut Tern) {
 	app.render();
 }
 
-/// Shows or hides this window's pane; the next new window starts the same
-/// (the quick terminal's choice stays its own).
+/// Shows or hides this window's pane ([`change_layout`]).
 pub fn set_open(app: &mut Tern, open: bool) {
-	app.session.set_files_open(open);
-	if !app.is_quick() && app.session.settings.file_tree.open != open {
-		app.session.settings.file_tree.open = open;
+	change_layout(app, |layout| layout.open = open);
+}
+
+/// Changes how this window lays out its pane; the next new window starts the
+/// same (the quick terminal's choice stays its own).
+pub fn change_layout(app: &mut Tern, change: impl FnOnce(&mut FilesLayout)) {
+	let was = app.session.files_layout();
+	let mut layout = was;
+	change(&mut layout);
+	if layout == was {
+		return;
+	}
+	app.session.set_files_layout(layout);
+	if !app.is_quick() {
+		app.session.settings.file_tree.set_layout(layout);
 		app.session.save_settings();
 	}
 }
@@ -1078,11 +1089,10 @@ fn remember_scroll(app: &mut Tern) {
 	app.tree.segment = None;
 }
 
-/// Rebuilds the rows when a view setting changed (hidden, ignored, compact,
-/// searching ignored files).
+/// Rebuilds the rows when the sort or a view setting changed (hidden,
+/// ignored, compact, searching ignored files).
 fn sync_view(app: &mut Tern) {
-	let settings = &app.session.settings.file_tree;
-	let wanted = (filetree::view_of(settings), settings.search_ignored);
+	let wanted = (filetree::view_of(&app.session), app.session.settings.file_tree.search_ignored);
 	if app.tree.view_key.is_some_and(|k| k != wanted) {
 		filetree::rebuild_rows(&mut app.session);
 	}
@@ -1097,7 +1107,7 @@ fn sync_view(app: &mut Tern) {
 /// them on their spring. A slide under way turns around from where it
 /// shows.
 fn sync_width(app: &mut Tern, open: bool) {
-	let width = clamp_width(app, app.session.settings.file_tree.width);
+	let width = clamp_width(app, width(app));
 	let panel = app.ui.viewport.w;
 	let over = open && panel - f32::from(width) < NARROW;
 	let want = (if open && !over { width } else { 0 }, over);
@@ -1325,41 +1335,58 @@ fn clamp_width(app: &Tern, width: u16) -> u16 {
 	width.clamp(MIN_TREE_WIDTH, MAX_TREE_WIDTH.min(max))
 }
 
+/// The pane's width in this window (px): where a drag of its edge has it,
+/// else the one kept.
+pub fn width(app: &Tern) -> u16 {
+	app.tree
+		.grip
+		.map_or(app.session.files_layout().width, |grip| grip.width)
+}
+
 /// Keeps a new width.
 fn set_width(app: &mut Tern, width: u16) {
 	let width = clamp_width(app, width);
-	if app.session.settings.file_tree.width != width {
-		app.session.settings.file_tree.width = width;
-		app.session.save_settings();
-	}
+	change_layout(app, |layout| layout.width = width);
 	app.render();
+}
+
+/// A drag of the pane's edge, whose width is kept on release.
+#[derive(Clone, Copy)]
+struct Grip {
+	/// Where the pointer took the edge (viewport px).
+	x:     f32,
+	/// The width it started from.
+	from:  u16,
+	/// The width now.
+	width: u16,
 }
 
 /// Starts dragging the pane's edge.
 fn grip_down(app: &mut Tern, current: NodeId, x: f32) {
 	app.ui.add_class(current, "dragging");
-	app.tree.grip = Some((x, f32::from(app.session.settings.file_tree.width)));
+	let from = app.session.files_layout().width;
+	app.tree.grip = Some(Grip { x, from, width: from });
 }
 
 /// Follows the pointer with the pane's edge.
 fn grip_move(app: &mut Tern, x: f32) {
-	let Some((x0, w0)) = app.tree.grip else {
+	let Some(grip) = app.tree.grip else {
 		return;
 	};
-	let raw = w0 + x - x0;
+	let raw = f32::from(grip.from) + x - grip.x;
 	// Past half the minimum the edge lets go (Finder, VS Code): the pane
 	// dims at its minimum and hides on release; dragging back keeps it.
 	let collapsing = raw < f32::from(MIN_TREE_WIDTH) / 2.0;
 	let root = app.tree.root;
 	app.ui.toggle_class(root, "collapsing", collapsing);
 	let width = clamp_width(app, raw.round().max(0.0) as u16);
-	app.session.settings.file_tree.width = width;
+	app.tree.grip = Some(Grip { width, ..grip });
 	sync_width(app, true);
 }
 
 /// Ends the drag and keeps the width.
 fn grip_up(app: &mut Tern, current: NodeId) {
-	let Some((_, w0)) = app.tree.grip.take() else {
+	let Some(grip) = app.tree.grip.take() else {
 		return;
 	};
 	app.ui.remove_class(current, "dragging");
@@ -1367,11 +1394,10 @@ fn grip_up(app: &mut Tern, current: NodeId) {
 	if app.ui.has_class(root, "collapsing") {
 		app.ui.remove_class(root, "collapsing");
 		// Reopening brings back the width the drag started from.
-		app.session.settings.file_tree.width = w0 as u16;
 		toggle(app);
 		return;
 	}
-	app.session.save_settings();
+	change_layout(app, |layout| layout.width = grip.width);
 	app.render();
 }
 
@@ -1717,7 +1743,7 @@ pub fn toggle_pin(app: &mut Tern) {
 
 /// Collapses every folder (⌘←).
 pub fn collapse_all(app: &mut Tern) {
-	let view = filetree::view_of(&app.session.settings.file_tree);
+	let view = filetree::view_of(&app.session);
 	if let Some(root) = app.session.files.root_mut() {
 		root.filter = None;
 		let mut stack = vec![root.tree.root()];
@@ -1949,7 +1975,10 @@ pub fn prefetch(app: &mut Tern, node: NodeIx) {
 #[cfg(all(test, native))]
 mod tests {
 	use super::*;
-	use crate::{session::Session, settings::Settings};
+	use crate::{
+		session::Session,
+		settings::{FilesSort, Settings},
+	};
 
 	#[test]
 	fn each_window_shows_or_hides_its_own_pane() {
@@ -1970,6 +1999,52 @@ mod tests {
 		toggled(&mut b, &mut a);
 		toggled(&mut a, &mut b);
 		assert_eq!((is_open(&a), is_open(&b)), (false, true));
+	}
+
+	#[test]
+	fn each_window_sizes_and_sorts_its_own_pane() {
+		let window = || {
+			let mut settings = Settings::default();
+			settings.file_tree.open = true;
+			let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+			app.ui.set_viewport(1280.0, 800.0, 1.0);
+			app.render();
+			app.ui.update(0.0);
+			app
+		};
+		let drag = |app: &mut Tern, by: f32| {
+			let pane = app.tree.root;
+			grip_down(app, pane, 500.0);
+			grip_move(app, 500.0 + by);
+			grip_up(app, pane);
+			app.ui.update(0.0);
+		};
+		let pane_width = |app: &mut Tern| app.ui.rect(app.tree.root).raw().w;
+		let (mut a, mut b) = (window(), window());
+		let (kept, sorted) = (b.session.files_layout(), filetree::view_of(&b.session));
+		let shown = pane_width(&mut b);
+
+		drag(&mut a, 60.0);
+		change_layout(&mut a, |layout| {
+			(layout.sort, layout.descending) = (FilesSort::Modified, true);
+		});
+		crate::settings::publish(&a.session.settings);
+		assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
+		b.render();
+		b.ui.update(0.0);
+		assert_eq!(a.session.files_layout(), FilesLayout {
+			width: kept.width + 60,
+			sort: FilesSort::Modified,
+			descending: true,
+			..kept
+		});
+		assert_eq!((pane_width(&mut a), pane_width(&mut b)), (shown + 60.0, shown));
+		assert_eq!((b.session.files_layout(), filetree::view_of(&b.session)), (kept, sorted));
+
+		// Dragged shut, it comes back as wide as it was.
+		drag(&mut a, -500.0);
+		assert!(!is_open(&a));
+		assert_eq!(a.session.files_layout().width, kept.width + 60);
 	}
 
 	#[test]
@@ -2020,7 +2095,8 @@ mod tests {
 			};
 			let before = place(&mut app);
 
-			app.session.land_files_open(open);
+			app.session
+				.land_files_layout(FilesLayout { open, ..app.session.files_layout() });
 			app.render();
 			app.ui.update(1000.0);
 			let landed = place(&mut app);

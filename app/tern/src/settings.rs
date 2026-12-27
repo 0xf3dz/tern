@@ -1294,15 +1294,54 @@ impl FilesSort {
 	}
 }
 
-/// The Files pane (`view::files`): whether it shows and what it lists.
+/// How a window lays out its Files pane: each window's own
+/// ([`Session::files_layout`](crate::session::Session::files_layout)), which
+/// its saved structure keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesLayout {
+	/// The pane shows.
+	pub open:       bool,
+	/// Its width (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
+	pub width:      u16,
+	/// What each folder's entries sort by.
+	pub sort:       FilesSort,
+	/// Z, newest or last first (no effect on [`FilesSort::Manual`]).
+	pub descending: bool,
+}
+
+impl Default for FilesLayout {
+	fn default() -> Self {
+		FileTreeSettings::default().layout()
+	}
+}
+
+impl FileTreeSettings {
+	/// What a new window's Files pane starts with.
+	pub const fn layout(&self) -> FilesLayout {
+		let Self { open, width, sort, descending, .. } = *self;
+		FilesLayout { open, width, sort, descending }
+	}
+
+	/// New windows' Files panes start as `layout`.
+	pub const fn set_layout(&mut self, layout: FilesLayout) {
+		let FilesLayout { open, width, sort, descending } = layout;
+		self.open = open;
+		self.width = width;
+		self.sort = sort;
+		self.descending = descending;
+	}
+}
+
+/// The Files pane (`view::files`): what it lists, and the [`FilesLayout`] a
+/// new window starts with, that of the window whose own changed last.
 #[settings]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileTreeSettings {
-	/// A new window shows the pane: as a window last showed or hid its own
-	/// ([`Session::files_open`](crate::session::Session::files_open)).
+	/// A new window shows the pane.
 	pub open:           bool,
-	/// Its width (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
+	/// Its width in a new window (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
 	pub width:          u16 = DEFAULT_TREE_WIDTH,
 	/// Dotfiles show (⇧⌘.).
 	pub hidden:         bool = true,
@@ -1312,9 +1351,10 @@ pub struct FileTreeSettings {
 	pub search_ignored: bool,
 	/// Chains of single-folder folders show as one row.
 	pub compact:        bool = true,
-	/// What each folder's entries sort by.
+	/// What each folder's entries sort by in a new window.
 	pub sort:           FilesSort = FilesSort::Name,
-	/// Z, newest or last first (no effect on [`FilesSort::Manual`]).
+	/// A new window sorts Z, newest or last first (no effect on
+	/// [`FilesSort::Manual`]).
 	pub descending:     bool,
 	/// The tree reveals the active editor block's file.
 	pub reveal:         bool = true,
