@@ -1756,6 +1756,51 @@ fn a_new_note_shows_rendered_markdown_once_loaded() {
 	assert_eq!(view.mode(), Mode::Rendered);
 }
 
+/// A note typed into while its hub was replaced by one whose file moved on:
+/// the block shows the conflict bar over the window's text, the file keeps
+/// its own, and Keep mine writes the window's.
+#[test]
+fn a_note_in_conflict_shows_the_bar_and_saves_only_when_asked() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let start = |name: &str| {
+		let journals = dir.path().join(name).join("buffers");
+		let notes = crate::files::hub::notes_dir(&journals);
+		std::fs::create_dir_all(&notes).expect("the notes' folder");
+		(Arc::new(crate::files::hub::Hub::start(Some(journals)).expect("hub")), notes)
+	};
+	let (old, _) = start("old");
+	let (new, notes) = start("new");
+	let (mut app, _) = window_on(&old, dir.path());
+	let note = app.session.new_note().expect("a note block");
+	app.render();
+	let file = app
+		.session
+		.pane(note)
+		.and_then(Pane::file)
+		.map(|b| b.file.clone())
+		.expect("the note's file");
+	let h = open_document(&mut app, note, &file, true);
+	until(&mut app, "the note loading", |app| loaded(app, h));
+	let name = file.path.to_string_lossy().replace("note:", "");
+	let on_disk = notes.join(format!("{name}.md"));
+	std::fs::write(&on_disk, "theirs\n").expect("the file moved on");
+	replace_document(&mut app, h, "mine\n");
+	app.files.client.in_process(LOCAL, &new);
+	until(&mut app, "the conflict bar", |app| {
+		text_of(app, h).as_deref() == Some("mine\n")
+			&& app
+				.files
+				.doc_of_handle(h)
+				.is_some_and(|d| d.load == Load::Ready && d.bar == Bar::Conflict)
+	});
+	new.flush();
+	assert_eq!(std::fs::read_to_string(&on_disk).expect("the note"), "theirs\n");
+	action(&mut app, note, FileAction::KeepMine);
+	until(&mut app, "the save", |_| {
+		std::fs::read_to_string(&on_disk).is_ok_and(|text| text == "mine\n")
+	});
+}
+
 /// Closing a session's note keeps its file: no Undo runs out on it, and
 /// the note comes back with its saved text.
 #[test]

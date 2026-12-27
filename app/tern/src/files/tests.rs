@@ -55,7 +55,14 @@ impl Window {
 					let _ = self.rope.split_off(*offset);
 					self.rope.append(text.clone());
 				},
-				FileEvent::Loaded { .. } => self.loaded = true,
+				FileEvent::Reopened { doc, .. } => self.files.keep(*doc, self.rope.snapshot()),
+				FileEvent::Loaded { doc } => {
+					self.loaded = true;
+					if let Some(changes) = self.files.recover(*doc, &self.rope) {
+						changes.apply(&mut self.rope);
+						self.files.edit(*doc, &changes);
+					}
+				},
 				FileEvent::Edited { changes, ack: false, .. } => changes.apply(&mut self.rope),
 				_ => {},
 			}
@@ -677,6 +684,160 @@ fn a_note_outlives_its_window_and_its_hub() {
 	let hub = hub_in(dir.path());
 	let back = Window::open(&hub, Path::new("note:feed"));
 	assert_eq!(back.text(), "typed just before quitting");
+}
+
+/// A hub under `dir` and a window that typed `text` into its empty note
+/// `0a1b2c`: the hub has the text and cannot save it (a folder is in the
+/// file's place), however long the test takes.
+fn unsaved_note(dir: &Path, text: &str) -> (Arc<Hub>, Window) {
+	let hub = hub_in(dir);
+	let mut w = Window::open(&hub, Path::new("note:0a1b2c"));
+	let file = note_file(dir, "0a1b2c");
+	std::fs::remove_file(&file).unwrap();
+	std::fs::create_dir(&file).unwrap();
+	std::fs::write(file.join("in-the-way"), "").unwrap();
+	w.type_at(0, text);
+	w.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+	(hub, w)
+}
+
+/// Whether `e` says the note is in conflict with its file.
+fn in_conflict(e: &FileEvent) -> bool {
+	matches!(e, FileEvent::Changed { kind: DiskChange::Modified, clean: false, .. })
+}
+
+/// Drives `windows` until they all show `text`.
+fn until_all_show(windows: &mut [&mut Window], text: &str) {
+	let start = Instant::now();
+	while !windows.iter().all(|w| w.text() == text) {
+		for w in &mut *windows {
+			w.drive();
+		}
+		let shown: Vec<String> = windows.iter().map(|w| w.text()).collect();
+		assert!(start.elapsed() < PATIENCE, "never all {text:?}: {shown:?}");
+		thread::sleep(Duration::from_millis(2));
+	}
+}
+
+/// A hub replaced (an update restarts the daemon) before it saved a note:
+/// every window showing it holds the text, and the note gets it back once.
+#[test]
+fn a_replaced_hub_gets_an_unsaved_note_back_from_its_windows() {
+	let (lost, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+	let (old, mut a) = unsaved_note(lost.path(), "# What's new\n");
+	let mut b = Window::open(&old, Path::new("note:0a1b2c"));
+	assert_eq!(b.text(), "# What's new\n");
+	let hub = hub_in(dir.path());
+	a.files.in_process(LOCAL, &hub);
+	b.files.in_process(LOCAL, &hub);
+	for w in [&mut a, &mut b] {
+		w.loaded = false;
+		w.until(|w| w.loaded);
+	}
+	hub.flush();
+	let saved = std::fs::read_to_string(note_file(dir.path(), "0a1b2c")).unwrap();
+	assert_eq!(saved, "# What's new\n");
+	until_all_show(&mut [&mut a, &mut b], "# What's new\n");
+	assert!(!a.heard(in_conflict) && !b.heard(in_conflict));
+}
+
+/// The note's file moved on without the window: neither text is known to be
+/// the newer one, so the file keeps its own and the window's stays beside
+/// it, also over a crash, until one is chosen.
+#[test]
+fn a_note_whose_file_moved_on_keeps_both_texts() {
+	let (lost, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+	let (_old, mut w) = unsaved_note(lost.path(), "mine\n");
+	let file = note_file(dir.path(), "0a1b2c");
+	std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+	std::fs::write(&file, "theirs\n").unwrap();
+	let hub = hub_in(dir.path());
+	w.files.in_process(LOCAL, &hub);
+	w.until(|w| w.heard(in_conflict));
+	assert_eq!(w.text(), "mine\n");
+	hub.flush();
+	assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n");
+	let ticket = w.files.bytes(&FileRef::local("note:0a1b2c"), 0..u64::MAX);
+	w.until(|w| {
+		w.heard(|e| {
+			matches!(e, FileEvent::Bytes { ticket: t, bytes, last: true, .. }
+				if *t == ticket && &bytes[..] == b"theirs\n")
+		})
+	});
+	// The last window closes it, and the hub goes away.
+	w.files.close(w.doc);
+	hub.flush();
+	std::mem::forget((w, hub));
+	let hub = hub_in(dir.path());
+	let mut w = Window::open(&hub, Path::new("note:0a1b2c"));
+	// Told before the text, and again once the hub takes its changes.
+	w.until(|w| w.heard.iter().filter(|e| in_conflict(e)).count() == 2);
+	assert_eq!(w.text(), "mine\n");
+	w.type_at(0, "still ");
+	hub.flush();
+	assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n", "not saved unasked");
+	w.files.save(w.doc, None, None);
+	w.until(|w| w.heard(|e| matches!(e, FileEvent::Saved { .. })));
+	assert_eq!(std::fs::read_to_string(&file).unwrap(), "still mine\n");
+	let journals = std::fs::read_dir(dir.path().join("buffers"))
+		.unwrap()
+		.filter_map(Result::ok)
+		.filter(|e| e.path().extension().is_some_and(|x| x == "journal"))
+		.count();
+	assert_eq!(journals, 0);
+}
+
+/// Windows that saw different revisions of the lost buffer: the latest one
+/// wins whatever the order they come back in, and nothing doubles.
+#[test]
+fn an_older_copy_of_a_lost_note_never_replaces_a_newer_one() {
+	let (lost, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+	let (old, mut a) = unsaved_note(lost.path(), "one\n");
+	let mut b = Window::open(&old, Path::new("note:0a1b2c"));
+	let mut late = Window::open(&old, Path::new("note:0a1b2c"));
+	for w in [&mut a, &mut b, &mut late] {
+		w.files.disconnect(LOCAL);
+	}
+	// Typed as the hub went away: only this window has it.
+	b.type_at(4, "two\n");
+	let hub = hub_in(dir.path());
+	a.files.in_process(LOCAL, &hub);
+	a.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: false, .. })));
+	assert_eq!(a.text(), "one\n");
+	b.files.in_process(LOCAL, &hub);
+	until_all_show(&mut [&mut b, &mut a], "one\ntwo\n");
+	late.files.in_process(LOCAL, &hub);
+	until_all_show(&mut [&mut late], "one\ntwo\n");
+	hub.flush();
+	for w in [&mut a, &mut b, &mut late] {
+		w.drive();
+		assert_eq!(w.text(), "one\ntwo\n");
+		assert!(!w.heard(in_conflict));
+	}
+	let saved = std::fs::read_to_string(note_file(dir.path(), "0a1b2c")).unwrap();
+	assert_eq!(saved, "one\ntwo\n");
+}
+
+/// A window whose link dropped comes back to the same hub: it catches up
+/// from the version it saw, and its old copy undoes nothing typed since.
+#[test]
+fn a_window_back_at_a_note_catches_up_instead_of_undoing_it() {
+	let dir = tempfile::tempdir().unwrap();
+	let hub = hub_in(dir.path());
+	let note = Path::new("note:0a1b2c");
+	let (mut a, mut b) = (Window::open(&hub, note), Window::open(&hub, note));
+	a.type_at(0, "one\n");
+	until_all_show(&mut [&mut a, &mut b], "one\n");
+	a.files.disconnect(LOCAL);
+	a.type_at(0, "zero\n");
+	b.type_at(4, "two\n");
+	b.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+	a.files.in_process(LOCAL, &hub);
+	until_all_show(&mut [&mut a, &mut b], "zero\none\ntwo\n");
+	assert!(!a.heard(|e| matches!(e, FileEvent::Reopened { .. })));
+	hub.flush();
+	let saved = std::fs::read_to_string(note_file(dir.path(), "0a1b2c")).unwrap();
+	assert_eq!(saved, "zero\none\ntwo\n");
 }
 
 #[test]

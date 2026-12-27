@@ -212,6 +212,25 @@ message Request {
     // The hub version the window last saw.
     uint64 version = 5;
   }
+  // Give note `handle` back the text a window held when another buffer of
+  // the note (`was`) went away before writing it: `Reply.Resumed` with `id`
+  // once the buffer holds what it lacked of it.
+  message Recover {
+    uint64 id = 1;
+    // The note, as the window has it open now.
+    uint64 handle = 2;
+    // The content hash of the disk text the window's text grew from; unset
+    // when it was in conflict with the disk.
+    optional fixed64 base = 3;
+    // The handle, replica id and version the window had in the lost buffer.
+    uint64 was = 4;
+    uint64 replica = 5;
+    uint64 version = 6;
+    // The text holds changes the lost buffer never acknowledged.
+    bool pending = 7;
+    // The window's whole text (UTF-8).
+    bytes text = 8;
+  }
   // Bytes `offset..offset + len` of a file (clamped to it), as
   // `Reply.Bytes` pieces.
   message Bytes {
@@ -376,6 +395,7 @@ message Request {
     WorkspaceSymbols workspace_symbols = 21;
     EndWorkspaceSymbols end_workspace_symbols = 22;
     Thumbnail thumbnail = 23;
+    Recover recover = 24;
   }
 }
 
@@ -508,7 +528,7 @@ message Reply {
     Error error = 2;
   }
   // The changes since the version `Request.Resume` named came: the window
-  // is in sync at `version`.
+  // is in sync at `version`. Or the text of `Request.Recover` was taken.
   message Resumed {
     uint64 id = 1;
     uint64 handle = 2;

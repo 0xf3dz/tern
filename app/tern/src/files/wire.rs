@@ -44,7 +44,8 @@
 //! - After a dropped link, [`Request::Resume`] asks for the changes since the
 //!   version the window last saw ([`Reply::Edited`]s, then [`Reply::Resumed`]);
 //!   a hub that no longer holds that history answers as it answers an open,
-//!   with a new replica.
+//!   with a new replica. A window that held text of a note the lost buffer had
+//!   not written gives it back with [`Request::Recover`].
 //!
 //! - Once a file is loaded the hub reads its stored versions in its git
 //!   checkout and sends [`Reply::Git`] (`None` outside one), then again
@@ -337,6 +338,31 @@ pub enum Request {
 		replica: u64,
 		/// The hub version the window last saw.
 		version: u64,
+	},
+	/// Give note `handle` back the text a window held when another buffer of
+	/// the note went away before writing it (its hub was replaced):
+	/// [`Reply::Resumed`] with `id` once the buffer holds what it lacked of
+	/// it. Sent to hubs from [`RECOVER_LEVEL`] on.
+	///
+	/// [`RECOVER_LEVEL`]: crate::daemon::wire::RECOVER_LEVEL
+	Recover {
+		/// The window's id for the answer.
+		id:      u64,
+		/// The note, as the window has it open now.
+		handle:  u64,
+		/// The content hash of the disk text the window's text grew from
+		/// (`None`: it was in conflict with the disk).
+		base:    Option<u64>,
+		/// The handle the window had in the lost buffer.
+		was:     u64,
+		/// The replica id the window had in it.
+		replica: u64,
+		/// The last version of it the window saw.
+		version: u64,
+		/// The text holds changes the lost buffer never acknowledged.
+		pending: bool,
+		/// The window's whole text.
+		text:    Rope,
 	},
 	/// Bytes `offset..offset + len` of `path` (clamped to the file), as
 	/// [`Reply::Bytes`] pieces of at most [`CHUNK`].
@@ -652,7 +678,7 @@ pub enum Reply {
 	},
 	/// The changes since the version [`Request::Resume`] `id` named came:
 	/// the window is in sync at `version` and re-sends what it has not had
-	/// acknowledged.
+	/// acknowledged. Or the hub took the text of [`Request::Recover`] `id`.
 	Resumed {
 		/// The request.
 		id:      u64,
@@ -768,6 +794,18 @@ impl From<&Request> for pb::Request {
 				replica: *replica,
 				version: *version,
 			}),
+			Request::Recover { id, handle, base, was, replica, version, pending, text } => {
+				Kind::Recover(w::Recover {
+					id:      *id,
+					handle:  *handle,
+					base:    *base,
+					was:     *was,
+					replica: *replica,
+					version: *version,
+					pending: *pending,
+					text:    Bytes::from(text.to_string()),
+				})
+			},
 			Request::Bytes { id, path, offset, len } => Kind::Bytes(w::Bytes {
 				id:     *id,
 				path:   path.clone(),
@@ -870,6 +908,16 @@ impl TryFrom<pb::Request> for Request {
 				handle:  m.handle,
 				replica: m.replica,
 				version: m.version,
+			},
+			Kind::Recover(m) => Self::Recover {
+				id:      m.id,
+				handle:  m.handle,
+				base:    m.base,
+				was:     m.was,
+				replica: m.replica,
+				version: m.version,
+				pending: m.pending,
+				text:    Rope::from(std::str::from_utf8(&m.text).map_err(|_| DecodeError::Malformed)?),
 			},
 			Kind::Bytes(m) => {
 				Self::Bytes { id: m.id, path: m.path, offset: m.offset, len: m.len }
@@ -1695,6 +1743,26 @@ mod tests {
 				handle:  3,
 				replica: 4,
 				version: 5,
+			},
+			Request::Recover {
+				id:      26,
+				handle:  27,
+				base:    Some(28),
+				was:     29,
+				replica: 30,
+				version: 31,
+				pending: true,
+				text:    Rope::from("held ✓\n"),
+			},
+			Request::Recover {
+				id:      26,
+				handle:  27,
+				base:    None,
+				was:     29,
+				replica: 30,
+				version: 31,
+				pending: false,
+				text:    Rope::new(),
 			},
 			Request::Bytes { id: 6, path: String::from("/b"), offset: 7, len: 8 },
 			Request::Thumbnail { id: 25, path: String::from("~/movie.mp4") },

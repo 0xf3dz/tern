@@ -217,11 +217,15 @@ pub(in crate::view) fn failure(error: &wire::Error) -> Failure {
 /// `mine` ([`FileEvent::Reopened`]). The same text changed nothing, and
 /// text without unsaved changes follows the disk; unsaved text goes back on
 /// top, under the conflict bar when the disk changed under it (the deleted
-/// bar when the file went).
+/// bar when the file went). A note's unsaved text goes through its hub
+/// ([`recover_note`]), which raises that bar.
 pub(super) fn reopened(app: &mut Tern, doc: u64, mine: Mine, now: f64) {
 	let Some(d) = app.files.doc_mut(doc) else {
 		return;
 	};
+	if d.file.is_note() && mine.dirty {
+		return;
+	}
 	let Some(text) = d.text.clone() else {
 		return;
 	};
@@ -249,6 +253,24 @@ pub(super) fn reopened(app: &mut Tern, doc: u64, mine: Mine, now: f64) {
 		d.bar = Bar::Conflict;
 	}
 	remote_edit(app, doc, &changes);
+}
+
+/// Gives note `doc`'s hub back the text this window held when the hub before
+/// went away without saving it, now that the note loaded again.
+pub(super) fn recover_note(app: &mut Tern, doc: u64) {
+	let Some(text) = app
+		.files
+		.doc(doc)
+		.filter(|d| d.file.is_note() && d.read_only.is_none())
+		.and_then(|d| d.text.clone())
+	else {
+		return;
+	};
+	let fresh = text.borrow().text.snapshot();
+	if let Some(changes) = app.files.client.recover(doc, &fresh) {
+		text.borrow_mut().apply_remote(&changes);
+		remote_edit(app, doc, &changes);
+	}
 }
 
 /// Marks every block showing document `doc` dirty or clean.

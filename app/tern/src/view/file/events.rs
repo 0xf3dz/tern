@@ -194,6 +194,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			if let Some(mine) = mine {
 				reopened(app, doc, mine, now);
 			}
+			recover_note(app, doc);
 			wiki::loaded(app, doc, now);
 			true
 		},
@@ -202,17 +203,18 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			// one let go while the link was down): the fresh text follows as
 			// chunks over this window's, kept until it has loaded.
 			if let Some(d) = app.files.doc_mut(doc) {
+				let mut kept = None;
 				if d.mine.is_none()
 					&& let Some(text) = &d.text
 				{
-					d.mine = Some(Mine {
-						text: text.borrow().text.snapshot(),
-						dirty,
-						disk: d.disk,
-						conflict: d.bar == Bar::Conflict,
-					});
+					let text = text.borrow().text.snapshot();
+					kept = Some(text.snapshot());
+					d.mine = Some(Mine { text, dirty, disk: d.disk, conflict: d.bar == Bar::Conflict });
 				}
 				d.disk_seq += 1;
+				if let Some(text) = kept {
+					app.files.client.keep(doc, text);
+				}
 			}
 			apply(app, FileEvent::Meta { doc, meta, version, size, first: false }, now)
 		},
