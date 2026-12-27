@@ -566,6 +566,9 @@ fn decorations(node: &Node, views: &mut dyn NodeViews) -> Vec<(Range<usize>, Rc<
 			html_decorations(child.text_str(), off, &mut out);
 		} else if child.marks().has(MarkType::Math) {
 			math_decorations(child.text_str(), off, &mut out);
+		} else if direction::linked_location(child) {
+			let deco = Deco { classes: Rc::from("md-loc"), lead: Lead::None };
+			out.push((off..off + child.node_size(), Rc::new(deco)));
 		} else if let Some(color) = source::code_swatch_of(child) {
 			let deco = Deco { classes: Rc::from(""), lead: Lead::Chip(color) };
 			out.push((off..off + child.node_size(), Rc::new(deco)));

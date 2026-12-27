@@ -21,8 +21,9 @@
 	:is(p, h1, h2, h3, h4, .li-t, th, td, dt, dd, .md-summary) {
 		unicode-bidi: plaintext;
 	}
-	/* inline code reads left to right by itself and leaves its paragraph's direction to the prose */
-	:not(pre) > code {
+	/* Inline code and file locations leave their paragraph's direction to the prose. */
+	:not(pre) > code,
+	span.md-loc {
 		direction: ltr;
 		unicode-bidi: isolate;
 	}
@@ -35,6 +36,8 @@
 	}
 	li > .li-t {
 		display: block;
+		/* Only the marker takes the list's direction. Prose resolves above; fences and diffs stay LTR. */
+		direction: ltr;
 	}
 	/* an empty item keeps a line, whatever its line-height: skins drawing their
 	   bullets as an absolute ::before would otherwise lay them over what follows

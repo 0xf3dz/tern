@@ -6,16 +6,26 @@
 use unicode_bidi::{BidiClass, bidi_class};
 
 #[cfg(feature = "editor")]
-use crate::edit::model::{MarkType, Node};
+use crate::edit::model::{MarkAttrs, MarkType, Node};
 use crate::{Block, Cell, Inline, location};
 
-/// Whether `text`'s first strong letter is right to left; `None` without one.
-fn text(text: &str) -> Option<bool> {
-	text.chars().find_map(|c| match bidi_class(c) {
-		BidiClass::L => Some(false),
-		BidiClass::R | BidiClass::AL => Some(true),
-		_ => None,
-	})
+/// A host using `skip_bare_locations` draws the same locations out of plain
+/// text.
+fn text(s: &str, bare: bool) -> Option<bool> {
+	let mut at = 0;
+	while at < s.len() {
+		if bare && let Some((_, end)) = location::bare(s, at) {
+			at = end;
+			continue;
+		}
+		let c = s[at..].chars().next()?;
+		match bidi_class(c) {
+			BidiClass::L => return Some(false),
+			BidiClass::R | BidiClass::AL => return Some(true),
+			_ => at += c.len_utf8(),
+		}
+	}
+	None
 }
 
 /// Whether `block`'s prose reads right to left; `None` when it has none.
@@ -46,15 +56,18 @@ pub fn block(block: &Block<'_>) -> Option<bool> {
 /// Whether the prose of `content` reads right to left.
 fn inlines(content: &[Inline<'_>]) -> Option<bool> {
 	content.iter().find_map(|inline| match inline {
-		Inline::Text(t) => text(t),
+		Inline::Text(t) => text(t, true),
 		// A bare file location draws as code does.
 		Inline::Link { content, internal: true, .. }
 			if matches!(content.as_slice(), [Inline::Text(t)] if location(t).is_some()) =>
 		{
 			None
 		},
-		Inline::Link { content, .. }
-		| Inline::Note { content, .. }
+		Inline::Link { content, .. } => match content.as_slice() {
+			[Inline::Text(t)] => text(t, false),
+			_ => inlines(content),
+		},
+		Inline::Note { content, .. }
 		| Inline::Strong(content)
 		| Inline::Em(content)
 		| Inline::Del(content) => inlines(content),
@@ -62,12 +75,26 @@ fn inlines(content: &[Inline<'_>]) -> Option<bool> {
 	})
 }
 
+/// The editor keeps a bare location as text with a link mark, not a code mark.
+#[cfg(feature = "editor")]
+pub fn linked_location(node: &Node) -> bool {
+	let Some(mark) = node.marks().get(MarkType::Link) else {
+		return false;
+	};
+	let MarkAttrs::Link { href, .. } = &mark.attrs else {
+		return false;
+	};
+	href.split_once("#L").is_some_and(|(path, _)| {
+		location(node.text_str()).is_some_and(|loc| &node.text_str()[loc.path] == path)
+	})
+}
+
 /// Whether the prose of the editor's `node` reads right to left; `None` when
 /// it has none.
 #[cfg(feature = "editor")]
 pub fn node(node: &Node) -> Option<bool> {
-	if node.kind().is_code() || node.marks().iter().any(|mark| mark.kind == MarkType::Code) {
+	if node.kind().is_code() || node.marks().has(MarkType::Code) || linked_location(node) {
 		return None;
 	}
-	text(node.text_str()).or_else(|| node.content().iter().find_map(self::node))
+	text(node.text_str(), false).or_else(|| node.content().iter().find_map(self::node))
 }

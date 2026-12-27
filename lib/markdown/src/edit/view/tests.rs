@@ -526,6 +526,15 @@ fn text(t: &str) -> Fragment {
 }
 
 #[test]
+fn a_file_location_does_not_turn_the_edited_list_or_its_text_around() {
+	let doc = crate::edit::source::parse("- src/a.rs:4 שלום.").doc;
+	let (ui, view) = shown(&doc);
+	assert!(ui.has_class(view.node_dom(0).expect("list"), "rtl"));
+	let path = view.coords_at_pos(&ui, 4, 1).expect("inside the path");
+	assert!(path.x > 300.0, "path starts in the right half: {path:?}");
+}
+
+#[test]
 fn a_list_hangs_its_markers_on_the_side_its_prose_reads_from() {
 	let doc = doc_![ul![li![p![code!["ls"], " سلام"]]], ul![li![p!["abc"]]]]
 		.node()
