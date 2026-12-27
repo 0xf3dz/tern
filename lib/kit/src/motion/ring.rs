@@ -216,9 +216,9 @@ pub fn proj_local(g: &Geom, lx: f64, ly: f64, par: Option<&Par>) -> Projected {
 ///
 /// A child of the card at slot `parent` stays on that card's side; children
 /// of the front card (`parent` 0, of which `kids` came before) alternate
-/// sides. Past [`SLOTS`] a card takes the midpoint of the widest open gap
-/// around the back of the ring (avoiding slot `0` and any existing card),
-/// so large rings never wrap back onto the front sheet.
+/// sides. Past [`SLOTS`] cards spread by 1.5 slots per card, falling back
+/// to the widest open gap when that would put one on the front sheet or
+/// on an earlier card.
 pub fn slot(used: &[f64], parent: f64, kids: usize) -> f64 {
 	let order: Vec<f64> = if parent == 0.0 {
 		if kids % 2 == 1 {
@@ -246,12 +246,17 @@ pub fn slot(used: &[f64], parent: f64, kids: usize) -> f64 {
 	overflow_slot(used)
 }
 
-/// Places a card past [`SLOTS`] in the widest open angular gap around the
-/// ring, keeping the front card's `±S` neighbourhood clear so overflow cards
-/// never wrap onto `0°` and cover the main sheet.
+/// Keep the usual spread where it fits, then fill open gaps.
 fn overflow_slot(used: &[f64]) -> f64 {
-	// Keep the front sheet (`0°`) and its immediate `±S` window reserved
-	// alongside every already-placed card.
+	const FRONT: f64 = S * 0.75;
+	// The first overflow card at 60° still peeks out above the front sheet.
+	#[expect(clippy::cast_precision_loss, reason = "card counts are tiny")]
+	let spread = used.len() as f64 * 1.5;
+	let angle = wrap(spread * S);
+	if angle.abs() >= FRONT && used.iter().all(|&k| wrap(k * S - angle).abs() > 1e-6) {
+		return spread;
+	}
+
 	let mut angles = Vec::with_capacity(used.len() + 1);
 	angles.push(0.0);
 	angles.extend(used.iter().map(|&k| wrap(k * S)));
@@ -268,9 +273,7 @@ fn overflow_slot(used: &[f64]) -> f64 {
 		};
 		let gap = b - a;
 		let mid = wrap(a + gap / 2.0);
-		// Never drop an overflow card inside the front sheet's own band
-		// (`|alpha| < S * 0.75`).
-		if mid.abs() < S * 0.75 {
+		if mid.abs() < FRONT {
 			continue;
 		}
 		// Prefer wider gaps; break near-ties toward the back of the ring
@@ -358,11 +361,14 @@ mod tests {
 		assert_eq!(used, [1.0, -1.0, 2.0, -2.0]);
 		// A child of the card below the front stays below.
 		assert_eq!(slot(&used, -1.0, 0), -3.0);
-		// Past the named slots they fill open gaps around the back of the ring
-		// instead of wrapping onto 0° (the front sheet).
+		// Keep the first free spread position, but never wrap onto the
+		// front sheet or another card.
 		let mut ring_used: Vec<f64> = SLOTS.to_vec();
 		for kids in SLOTS.len()..30 {
 			let s = slot(&ring_used, 0.0, kids);
+			if kids == SLOTS.len() {
+				assert!((s - 10.5).abs() < 1e-12, "the eighth card stays visible at 60°");
+			}
 			let alpha = wrap(s * S);
 			assert!(
 				alpha.abs() >= S * 0.75,
