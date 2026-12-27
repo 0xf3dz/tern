@@ -290,22 +290,46 @@ function valueByte(b: number): boolean {
    return b >= 0x21 && b <= 0x7e && b !== 0x3b;
 }
 
+/** Where the run of bytes `member` takes, from a position on, ends. */
+type RunEnd = (at: number) => number;
+
+/** A `RunEnd` over `bytes` that remembers the last run, so nearby positions don't scan it again. */
+function runEnds(bytes: Uint8Array, member: (b: number) => boolean): RunEnd {
+   let from = -1;
+   let end = -1;
+   return at => {
+      if (at >= from && at <= end) return end;
+      let i = at;
+      while (i !== from && i < bytes.length && member(bytes[i] ?? 0)) i++;
+      if (i !== from) end = i;
+      from = at;
+      return end;
+   };
+}
+
 /** Whether `bytes` from `at` leads with a parameter-shaped segment (`key=value;`). */
-export function leadsWithParameter(bytes: Uint8Array, at: number): boolean {
-   let i = at;
-   while (i < bytes.length && keyByte(bytes[i] ?? 0)) i++;
-   if (i === at || bytes[i] !== 0x3d) return false;
-   i++;
-   while (i < bytes.length && valueByte(bytes[i] ?? 0)) i++;
-   return bytes[i] === 0x3b;
+export function leadsWithParameter(
+   bytes: Uint8Array,
+   at: number,
+   keyEnd: RunEnd = runEnds(bytes, keyByte),
+   valueEnd: RunEnd = runEnds(bytes, valueByte)
+): boolean {
+   const eq = keyEnd(at);
+   return eq !== at && bytes[eq] === 0x3d && bytes[valueEnd(eq + 1)] === 0x3b;
 }
 
 /** Where the chunk of `body` starting at `start` ends, as Tern's `chunk_end`. */
-function chunkEnd(body: Uint8Array, start: number, limit: number): number {
+function chunkEnd(
+   body: Uint8Array,
+   start: number,
+   limit: number,
+   keyEnd: RunEnd,
+   valueEnd: RunEnd
+): number {
    const target = start + Math.max(1, limit);
    if (target >= body.length) return body.length;
    const safe = (at: number): boolean =>
-      ((body[at] ?? 0) & 0xc0) !== 0x80 && !leadsWithParameter(body, at);
+      ((body[at] ?? 0) & 0xc0) !== 0x80 && !leadsWithParameter(body, at, keyEnd, valueEnd);
    for (let at = target; at > start; at--) if (safe(at)) return at;
    for (let at = target + 1; at < body.length; at++) if (safe(at)) return at;
    return body.length;
@@ -314,9 +338,11 @@ function chunkEnd(body: Uint8Array, start: number, limit: number): number {
 /** Splits a body into chunk bodies Tern's parser reads back whole (Tern's `tsp_chunks`). */
 export function chunks(body: Uint8Array, limit: number): Uint8Array[] {
    const out: Uint8Array[] = [];
+   const keyEnd = runEnds(body, keyByte);
+   const valueEnd = runEnds(body, valueByte);
    let start = 0;
    while (start < body.length) {
-      const end = chunkEnd(body, start, limit);
+      const end = chunkEnd(body, start, limit, keyEnd, valueEnd);
       out.push(body.subarray(start, end));
       start = end;
    }

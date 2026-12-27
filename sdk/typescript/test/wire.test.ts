@@ -43,6 +43,33 @@ describe('framing', () => {
       expect(decodeReply({ r: 'hello', apc: 1, credits: 1 })).toMatchObject({ apc: 1, credits: 1 });
    });
 
+   test('chunks cuts where no piece leads with a parameter', () => {
+      const cut = (text: string, limit: number): string[] =>
+         chunks(new TextEncoder().encode(text), limit).map(part => new TextDecoder().decode(part));
+      expect(cut('abcdef', 4)).toEqual(['abcd', 'ef']);
+      expect(cut('"ab=c;d', 3)).toEqual(['"ab', '=c;', 'd']);
+      expect(cut('"ab=c;d', 2)).toEqual(['"ab', '=c', ';d']);
+      expect(cut('x é=1;b=2;c', 3)).toEqual(['x ', 'é=', '1;b', '=2;', 'c']);
+   });
+
+   test.each([
+      ['a long key', `${'a'.repeat(4000)}=b;`],
+      ['a long word', 'a'.repeat(4000)],
+      ['a long value', `${'a='.repeat(2000)};`],
+   ])('chunks reads %s a few times at most', (_, text) => {
+      const body = new TextEncoder().encode(text);
+      let reads = 0;
+      const counted = new Proxy(body, {
+         get(target, key) {
+            const value: unknown = Reflect.get(target, key, target);
+            if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+            return typeof value === 'function' ? value.bind(target) : value;
+         },
+      });
+      expect(chunks(counted, 16).reduce((sum, part) => sum + part.length, 0)).toBe(body.length);
+      expect(reads).toBeLessThan(body.length * 10);
+   });
+
    test('refuses an empty verb', () => {
       expect(() => encodeMessage('', '')).toThrow(RangeError);
    });
