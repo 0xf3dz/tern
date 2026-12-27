@@ -185,7 +185,7 @@ impl Daemon {
 	#[cfg(target_os = "macos")]
 	fn release_reaper_memory(&mut self) {
 		for pane in self.panes.values_mut() {
-			*pane.term.screen_mut() = stencil_term::Screen::new(1, 1);
+			pane.term.discard_screen();
 			pane.sent = super::Replay::default();
 		}
 		self.closed.clear();
