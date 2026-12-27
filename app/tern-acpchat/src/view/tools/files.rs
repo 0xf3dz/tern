@@ -138,7 +138,7 @@ pub(super) fn read_group(reads: &[&Tool], cx: &Cx<'_>) -> Card {
 			let range = file.range.as_deref();
 			card.body.push(file_row(&file.path, FileRow {
 				range,
-				href: file.href.map(|href| read_row_href(href, range)),
+				href: file.href.map(|href| read_row_href(href, range, tool)),
 				icon: error.is_some().then_some("x-circle"),
 				tone,
 				detail: error
@@ -157,13 +157,15 @@ pub(super) fn read_group(reads: &[&Tool], cx: &Cx<'_>) -> Card {
 
 /// Unlike a card head, a file row needs the range in its link. Preserve
 /// links already positioned by an ACP location and links to whole files.
-fn read_row_href(href: String, range: Option<&str>) -> String {
-	let Some(lines) = range
-		.and_then(|range| range.strip_prefix(':'))
-		.filter(|&lines| lines != "1" && !href.contains('#'))
-	else {
+fn read_row_href(href: String, range: Option<&str>, tool: &Tool) -> String {
+	let Some(lines) = range.and_then(|range| range.strip_prefix(':')) else {
 		return href;
 	};
+	// Antigravity displays both an open-ended read from line 1 and a
+	// read of just that line as `:1`. Only the former is a whole file.
+	if href.contains('#') || (lines == "1" && input_u64(tool, "EndLine").is_none()) {
+		return href;
+	}
 	match lines.split_once('-') {
 		Some((start, end)) => line_href(href, Some(format_args!("{start}-L{end}"))),
 		None => line_href(href, Some(lines)),
@@ -1859,6 +1861,7 @@ mod tests {
 			read("r4", json!({"Path":path,"StartLine":1}), &no_line),
 			read("r5", json!({"Path":path,"StartLine":50}), &no_line),
 			read("r6", json!({"Path":path}), &json!([{"path":path,"line":60}])),
+			read("r7", json!({"Path":path,"StartLine":1,"EndLine":1}), &no_line),
 		]);
 		let nodes = render(&t);
 		let links: Vec<_> = all(tool(&nodes, "r1"), "row")
@@ -1879,6 +1882,7 @@ mod tests {
 			"file:///work/app/src/a.rs",
 			"file:///work/app/src/a.rs#L50",
 			"file:///work/app/src/a.rs#L60",
+			"file:///work/app/src/a.rs#L1",
 		]);
 	}
 
