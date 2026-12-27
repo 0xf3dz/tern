@@ -2,6 +2,7 @@
 //! on, and never opened or offered by the host.
 
 use serde_json::{Value, json};
+use stencil_markdown::Schemes;
 use stencil_ui::{Modifiers, NodeId};
 use tern_surface::Output;
 
@@ -106,6 +107,64 @@ fn a_claimed_scheme_with_a_dot_stays_as_written_under_a_cwd() {
 		click(&mut p, claimed[0], Modifiers::default()),
 		(vec![("link".to_owned(), "com.example:open/1".to_owned())], false)
 	);
+}
+
+/// The targets a plain click on each `md` link asked the host to open.
+fn opened(p: &mut Pane) -> Vec<String> {
+	let (_, all) = links(p);
+	let mut targets = Vec::new();
+	for el in all {
+		p.click_with(el, Modifiers::default());
+		p.sync();
+		targets.extend(p.view.take().into_iter().filter_map(|o| match o {
+			Output::Open { target, .. } => Some(target),
+			_ => None,
+		}));
+	}
+	targets
+}
+
+#[test]
+fn links_of_the_users_schemes_open_with_their_whole_target() {
+	const MAGNET: &str = concat!(
+		"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Linux%20ISO",
+		"&tr=https%3A%2F%2Fa.example%2Fannounce&tr=https%3A%2F%2Fb.example%2Fannounce",
+	);
+	let mut p = pane(json!({
+		"text": format!("[Download Linux ISO]({MAGNET}) and [other](zz-app:x)"),
+	}));
+	assert!(links(&p).1.is_empty(), "both stay text until the user adds a scheme");
+	p.url_schemes = Schemes::new(["magnet"], Schemes::MAX);
+	p.sync();
+	assert_eq!(opened(&mut p), [MAGNET]);
+	p.url_schemes = Schemes::NONE;
+	p.sync();
+	assert!(links(&p).1.is_empty(), "text again once the scheme is removed");
+}
+
+#[test]
+fn a_claimed_scheme_stays_the_programs_when_the_user_adds_it_too() {
+	let mut p = pane(json!({
+		"text": "[grow](cc-stretch:open/1) and [iso](magnet:?xt=a)",
+		"links": ["cc-stretch"],
+	}));
+	p.url_schemes = Schemes::new(["cc-stretch", "magnet"], Schemes::MAX);
+	p.sync();
+	let (claimed, all) = links(&p);
+	assert_eq!((claimed.len(), all.len()), (1, 2));
+	assert_eq!(
+		click(&mut p, claimed[0], Modifiers::default()),
+		(vec![("link".to_owned(), "cc-stretch:open/1".to_owned())], false)
+	);
+	assert_eq!(opened(&mut p), ["magnet:?xt=a"]);
+}
+
+#[test]
+fn a_users_scheme_with_a_dot_is_no_path_under_a_cwd() {
+	let mut p = pane(json!({"text": "[app](com.example:open/1) [notes](src/a.md)", "cwd": "/work"}));
+	p.url_schemes = Schemes::new(["com.example"], Schemes::MAX);
+	p.sync();
+	assert_eq!(opened(&mut p), ["com.example:open/1", "/work/src/a.md"]);
 }
 
 #[test]

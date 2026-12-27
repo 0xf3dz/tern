@@ -729,7 +729,7 @@ pub enum Inline<'a> {
 	/// `[text][]` / `[text]`, angle autolink `<https://…>`, or a bare URL,
 	/// `www.` host or email. Only `http:`, `https:`, `mailto:`, `file:`,
 	/// scheme-less (relative) targets and, other than in a bare URL or an
-	/// HTML `<a>` tag, the schemes the reader claims ([`Options::schemes`])
+	/// HTML `<a>` tag, the schemes the reader adds ([`Options::schemes`])
 	/// become links; any other scheme (`javascript:`, `data:`, …) leaves just
 	/// the content.
 	Link {

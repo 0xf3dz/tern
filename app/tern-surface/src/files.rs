@@ -31,6 +31,7 @@ use std::{borrow::Cow, rc::Rc};
 use serde_json::Value;
 use stencil_hash::HashMap;
 use stencil_icons::Entry;
+use stencil_markdown::Schemes;
 use stencil_term::Document;
 use stencil_ui::{Document as UiDocument, NodeId, Tag};
 use tern_icons::Icon;
@@ -61,14 +62,19 @@ pub(crate) fn note(ui: &mut UiDocument, el: NodeId) {
 }
 
 /// Notes the Markdown links (`a[href]`) under `root`, a chunk just drawn,
-/// but those the program claims (`a[data-claimed]`), which name no file.
-pub(crate) fn note_links(ui: &mut UiDocument, root: NodeId) {
+/// but those of `schemes` (the node's claims and [`Env::url_schemes`]), which
+/// name no file.
+///
+/// [`Env::url_schemes`]: crate::Env::url_schemes
+pub(crate) fn note_links(ui: &mut UiDocument, root: NodeId, schemes: &Schemes) {
 	let mut stack = vec![root];
 	let mut links = Vec::new();
 	while let Some(n) = stack.pop() {
 		if ui.node(n).tag() == Some(Tag::A)
-			&& ui.attr(n, "href").is_some()
-			&& ui.attr(n, "data-claimed").is_none()
+			&& ui
+				.attr(n, "href")
+				.and_then(|v| v.text())
+				.is_some_and(|href| !schemes.claims(&href))
 		{
 			links.push(n);
 		}
@@ -143,14 +149,14 @@ pub(crate) fn rebased(href: &str, base: &str) -> Option<String> {
 /// Joins the relative path links under `root` (`a[href]`, `href` spans
 /// `.sf-link[data-href]`) to directory `base` ([`rebased`]), so opening,
 /// [`sweep`]'s icons and previews read them from there; their text stays as
-/// written. A link the program claims (`a[data-claimed]`) stays as written: a
-/// scheme with a `.` (`com.example:open`) reads as a relative path here.
-pub(crate) fn rebase_links(ui: &mut UiDocument, root: NodeId, base: &str) {
+/// written. A Markdown link of `schemes` (as for [`note_links`]) stays as
+/// written: a scheme with a `.` (`com.example:open`) reads as a relative path
+/// here.
+pub(crate) fn rebase_links(ui: &mut UiDocument, root: NodeId, base: &str, schemes: &Schemes) {
 	let mut stack = vec![root];
 	while let Some(n) = stack.pop() {
-		let attr = if ui.attr(n, "data-claimed").is_some() {
-			None
-		} else if ui.node(n).tag() == Some(Tag::A) {
+		let link = ui.node(n).tag() == Some(Tag::A);
+		let attr = if link {
 			Some("href")
 		} else if ui.has_class(n, "sf-link") {
 			Some("data-href")
@@ -161,6 +167,7 @@ pub(crate) fn rebase_links(ui: &mut UiDocument, root: NodeId, base: &str) {
 			&& let Some(joined) = ui
 				.attr(n, attr)
 				.and_then(|v| v.text())
+				.filter(|href| !link || !schemes.claims(href))
 				.and_then(|href| rebased(&href, base))
 		{
 			ui.set_attr(n, attr, joined);

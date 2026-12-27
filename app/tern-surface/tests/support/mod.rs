@@ -5,6 +5,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use serde_json::{Value, json};
+use stencil_markdown::Schemes;
 use stencil_math::{Size, Vec2};
 use stencil_term::{Config, Screen};
 use stencil_ui::{
@@ -94,6 +95,8 @@ pub struct Pane {
 	pub markdown:        bool,
 	/// A plain click opens links.
 	pub plain:           bool,
+	/// The link schemes the user added.
+	pub url_schemes:     Schemes,
 	/// The host runs shell code.
 	pub run:             bool,
 	/// Command blocks show their native view.
@@ -176,6 +179,7 @@ impl Pane {
 			window_settings: false,
 			markdown: false,
 			plain: false,
+			url_schemes: Schemes::NONE,
 			run: false,
 			native: true,
 			phone: false,
@@ -355,6 +359,7 @@ impl Pane {
 			native_editing:    true,
 			markdown_composer: self.markdown,
 			plain_links:       self.plain,
+			url_schemes:       self.url_schemes,
 			run_code:          self.run,
 			native_output:     self.native,
 			images:            self.images.clone(),

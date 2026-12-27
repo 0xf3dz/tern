@@ -369,6 +369,7 @@ fn env(
 		native_editing: true,
 		markdown_composer: false,
 		plain_links: false,
+		url_schemes: Default::default(),
 		run_code: false,
 		native_output: true,
 		images: None,

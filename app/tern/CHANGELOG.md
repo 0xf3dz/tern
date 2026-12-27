@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- `extra_url_schemes` in `settings.json` makes Markdown links to other apps clickable, such as `magnet:` and `obsidian://`
+
 ### Fixed
 
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame

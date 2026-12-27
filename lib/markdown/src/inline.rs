@@ -143,11 +143,12 @@ fn is_scheme(name: &str) -> bool {
 			.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
 }
 
-/// Link schemes a reader claims beyond the ones always kept ([`allowed`]).
+/// Link schemes kept beyond the ones always kept ([`allowed`]).
 ///
-/// Links to them are kept too, for the reader to act on itself (a surface
-/// `md` node's `links`). Holds at most [`Self::MAX`] schemes of at most
-/// [`Self::LEN`] bytes, matched case-insensitively.
+/// Links to them are kept too, for the reader to act on: a surface `md`
+/// node's `links`, the schemes a user opted into. Holds at most
+/// [`Self::MAX`] schemes of at most [`Self::LEN`] bytes, matched
+/// case-insensitively.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Schemes([[u8; Self::LEN]; Self::MAX]);
 
@@ -155,19 +156,20 @@ impl Schemes {
 	/// Longest scheme held, in bytes.
 	pub const LEN: usize = 32;
 	/// Most schemes held.
-	pub const MAX: usize = 4;
+	pub const MAX: usize = 12;
 	/// No scheme.
 	pub const NONE: Self = Self([[0; Self::LEN]; Self::MAX]);
 
-	/// The schemes among `names`, lowercased: the first [`Self::MAX`] that
-	/// are schemes of 2 to [`Self::LEN`] bytes (one letter is a Windows
-	/// drive) whose links are not kept anyway ([`allowed`]: a node claims
-	/// no web or file links), repeats dropped.
-	pub fn new<'n>(names: impl IntoIterator<Item = &'n str>) -> Self {
+	/// The schemes among `names`, lowercased: the first `limit` (at most
+	/// [`Self::MAX`]) that are schemes of 2 to [`Self::LEN`] bytes (one
+	/// letter is a Windows drive) whose links are not kept anyway
+	/// ([`allowed`]: a node claims no web or file links), repeats dropped.
+	pub fn new<'n>(names: impl IntoIterator<Item = &'n str>, limit: usize) -> Self {
+		let limit = limit.min(Self::MAX);
 		let mut out = Self::NONE;
 		let mut held = 0;
 		for name in names {
-			if held == Self::MAX {
+			if held == limit {
 				break;
 			}
 			if !(2..=Self::LEN).contains(&name.len())
@@ -183,6 +185,21 @@ impl Schemes {
 			held += 1;
 		}
 		out
+	}
+
+	/// These schemes, then those of `other` in the room left.
+	pub fn with(mut self, other: &Self) -> Self {
+		let mut free = self.0.iter().take_while(|held| held[0] != 0).count();
+		for scheme in other.0.iter().take_while(|scheme| scheme[0] != 0) {
+			if free == Self::MAX {
+				break;
+			}
+			if !self.0[..free].contains(scheme) {
+				self.0[free] = *scheme;
+				free += 1;
+			}
+		}
+		self
 	}
 
 	/// Whether no scheme is held.

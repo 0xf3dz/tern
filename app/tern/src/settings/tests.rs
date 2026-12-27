@@ -28,6 +28,26 @@ fn key_row_missing_or_unusable_restores_the_built_in_keys() {
 }
 
 #[test]
+fn extra_url_schemes_take_schemes_as_written_and_refuse_scripts() {
+	assert!(Settings::default().url_schemes().is_empty(), "nothing is added unasked");
+	let load = |names: &[&str]| -> Settings {
+		serde_json::from_value(serde_json::json!({ "extra_url_schemes": names })).expect("settings")
+	};
+	let schemes = load(&[" Magnet: ", "obsidian://", "com.example.app"]).url_schemes();
+	for href in ["magnet:?xt=urn:btih:0", "OBSIDIAN://open?vault=a", "com.example.app:/x"] {
+		assert!(schemes.claims(href), "{href}");
+	}
+	assert!(!schemes.claims("zotero://select"));
+	let refused = ["JavaScript", "data:", "vbscript", "blob", "about", "https", "c", "a b", ""];
+	assert!(load(&refused).url_schemes().is_empty());
+	// Refused names use up none of the eight places.
+	let mut names = refused.to_vec();
+	names.extend(["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii"]);
+	let schemes = load(&names).url_schemes();
+	assert!(schemes.claims("hh:x"));
+	assert!(!schemes.claims("ii:x"));
+}
+#[test]
 fn hibernate_defaults_partial_override_and_clamp() {
 	let defaults = HibernateSettings::default();
 	assert_eq!(

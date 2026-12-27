@@ -35,6 +35,7 @@ pub use shell::{
 };
 use stencil_i18n::LanguagePref;
 use stencil_kit::cell::CellAdjust;
+use stencil_markdown::Schemes;
 use stencil_math::Size;
 use stencil_os::user::Env;
 use stencil_settings::settings;
@@ -552,6 +553,10 @@ pub struct Settings {
 	/// Whether github.com pull requests, issues and Actions runs open in a
 	/// GitHub block rather than as web pages (Settings › General › Links).
 	pub github_links:            bool = true,
+	/// URL schemes whose explicit Markdown links native views keep and open
+	/// beside the built-in ones (`["magnet", "obsidian"]`), read by
+	/// [`Settings::url_schemes`].
+	pub extra_url_schemes:       Vec<String>,
 	/// Which website data store new browser blocks start in (macOS and
 	/// Linux; other builds keep every page in the shared one).
 	pub browser_data:            BrowserData,
@@ -1419,7 +1424,34 @@ pub enum AutoSave {
 	OnFocusChange,
 }
 
+/// Most of [`Settings::extra_url_schemes`] that count.
+const EXTRA_URL_SCHEMES: usize = 8;
+
+/// Schemes [`Settings::extra_url_schemes`] never adds: their links are
+/// scripts or inline content, not addresses an app opens.
+const UNSAFE_URL_SCHEMES: [&str; 5] = ["about", "blob", "data", "javascript", "vbscript"];
+
 impl Settings {
+	/// The usable [`Settings::extra_url_schemes`]: the first
+	/// [`EXTRA_URL_SCHEMES`] that are schemes, written bare or as a link
+	/// starts (`magnet`, `magnet:`, `obsidian://`), without
+	/// [`UNSAFE_URL_SCHEMES`].
+	pub fn url_schemes(&self) -> Schemes {
+		let names = self.extra_url_schemes.iter().map(|name| {
+			let name = name.trim();
+			name
+				.strip_suffix("://")
+				.or_else(|| name.strip_suffix(':'))
+				.unwrap_or(name)
+		});
+		let safe = names.filter(|name| {
+			!UNSAFE_URL_SCHEMES
+				.iter()
+				.any(|scheme| name.eq_ignore_ascii_case(scheme))
+		});
+		Schemes::new(safe, EXTRA_URL_SCHEMES)
+	}
+
 	/// Whose conventions keys are read by: this host's, or
 	/// [`Keyboard::Swapped`] with [`Settings::swap_ctrl_cmd`] on macOS.
 	pub const fn keyboard(&self) -> Keyboard {

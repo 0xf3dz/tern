@@ -230,6 +230,7 @@ impl State {
 			&& self.look.chat_width == env.chat_width
 			&& self.look.intro == env.intro
 			&& self.look.compact == env.compact
+			&& self.look.url_schemes == env.url_schemes
 			&& self.look.run_code == env.run_code
 			&& self.look.native_output == env.native_output
 			&& self.sf == surface.id()

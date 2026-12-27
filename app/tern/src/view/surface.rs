@@ -82,6 +82,7 @@ use serde_json::{Value, json};
 #[cfg(native)]
 use stencil_harness::{CommandError, Settle};
 use stencil_i18n::tr;
+use stencil_markdown::Schemes;
 use stencil_math::{Size, Vec2};
 use stencil_term::{
 	RevealAt, SurfaceId, SurfaceMode, SurfaceState, Terminal, status::State, surface::part,
@@ -313,6 +314,9 @@ struct Look {
 	pub native_editing:    bool,
 	/// A plain click opens links ([`crate::settings::LinkClick::Click`]).
 	pub plain_links:       bool,
+	/// The link schemes chats keep beside Tern's own
+	/// ([`crate::settings::Settings::url_schemes`]).
+	pub url_schemes:       Schemes,
 	/// Command blocks show their native view ("Native command output").
 	pub native_output:     bool,
 	/// The window has keyboard focus: carets blink
@@ -386,6 +390,7 @@ impl Look {
 			aside: f32::from(app.session.settings.prefs_width),
 			native_editing: app.session.settings.native_editing,
 			plain_links: app.session.settings.link_click == crate::settings::LinkClick::Click,
+			url_schemes: app.session.settings.url_schemes(),
 			native_output: app.session.settings.command_lenses,
 			window_focused: app.session.window_focused,
 			phone: super::phone::on(app),
@@ -1059,6 +1064,7 @@ fn env<'a>(
 		native_editing: cx.native_editing,
 		markdown_composer: cx.markdown_composer,
 		plain_links: cx.plain_links,
+		url_schemes: cx.url_schemes,
 		run_code: pane.run_code,
 		native_output: cx.native_output,
 		// A chat's Markdown images: the pane's directory, its host's files

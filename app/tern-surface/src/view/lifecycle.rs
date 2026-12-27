@@ -419,6 +419,13 @@ impl View {
 			st.look.intro = env.intro;
 			changed = true;
 		}
+		// Markdown keeps or drops links while rendering: other schemes redraw
+		// it.
+		if st.look.url_schemes != env.url_schemes {
+			st.look.url_schemes = env.url_schemes;
+			st.look.force = true;
+			changed = true;
+		}
 		// Code blocks offer Run while rendering: a new answer redraws them.
 		if st.look.run_code != env.run_code {
 			st.look.run_code = env.run_code;

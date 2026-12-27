@@ -52,7 +52,8 @@
 //! to them stay links (other unknown schemes draw as their text) and wear
 //! `a[data-claimed]`, and a click on one sends the `md` node `link=<href>`
 //! instead of opening it ([`claim_links`]). omp's extension links
-//! (`registerLinkScheme`) ride on this.
+//! (`registerLinkScheme`) ride on this. Links of the schemes the user added
+//! ([`crate::Env::url_schemes`]) stay links too, and open as web links do.
 //!
 //! A mark with an `expansion` (the whole text a collapsed paste stands for,
 //! omp's `📄 #3`) is a button (`span.sf-pasted`): a click asks the host to
@@ -221,7 +222,13 @@ struct MdState {
 	base:         Base,
 	/// The link schemes the node claims (`links`).
 	links:        Schemes,
+	/// All the link schemes drawn: the claimed ones and
+	/// [`crate::Env::url_schemes`].
+	schemes:      Schemes,
 }
+
+/// Most link schemes a node claims (`links`).
+const CLAIMS: usize = 4;
 
 /// An `md` node's `cwd`, shared with its chunks' image hooks: what their
 /// relative image sources resolve against ([`crate::files::rebased`]).
@@ -521,7 +528,7 @@ impl SourceCopy for MdCopy {
 			None => drawn.len(),
 		};
 		// Parsed as the chunks draw it: a whole parse maps as the chunks'.
-		let opts = s.body.options(s.links);
+		let opts = s.body.options(s.schemes);
 		let (_, map) = stencil_markdown::parse_mapped(drawn, &opts, &Definitions::default());
 		let range = u32::try_from(start).ok()?..u32::try_from(end).ok()?;
 		let copied = map.copied(drawn, range);
@@ -681,8 +688,10 @@ fn draw_node(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 	// typing and the chunks follow the text then too, else they would cut
 	// the new text where the old one was cut.
 	let changed = new_revision && s.source != source;
-	let links = Schemes::new(p.arr("links").iter().filter_map(serde_json::Value::as_str));
-	let options = body.options(links);
+	let claims = p.arr("links").iter().filter_map(serde_json::Value::as_str);
+	let links = Schemes::new(claims, CLAIMS);
+	let schemes = links.with(&cx.env.url_schemes);
+	let options = body.options(schemes);
 	let redefined = if changed || s.body != body {
 		let definitions = options.definitions(source);
 		if *s.defs == definitions {
@@ -776,12 +785,14 @@ fn draw_node(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 		|| s.code != code
 		|| s.body != body
 		|| s.links != links
+		|| s.schemes != schemes
 	{
 		for chunk in &mut s.chunks {
 			chunk.dirty = true;
 		}
 	}
 	s.links = links;
+	s.schemes = schemes;
 	s.stream = stream;
 	s.run_code = run_code;
 	if s.code.cwd() != code.cwd() {
@@ -1068,7 +1079,7 @@ fn draw(cx: &mut Cx<'_>, id: &str, el: NodeId, s: &mut MdState) {
 			chunk.view = Some(mount_view(cx.ui, el, Content {
 				source:      &rail::shown(&chunk.src, chunk.cut),
 				streaming:   live,
-				options:     s.body.options(s.links),
+				options:     s.body.options(s.schemes),
 				marks:       Rc::clone(&s.marks),
 				mark_hosts:  Rc::clone(&chunk.hosts),
 				definitions: Rc::clone(&s.defs),
@@ -1086,7 +1097,7 @@ fn draw(cx: &mut Cx<'_>, id: &str, el: NodeId, s: &mut MdState) {
 		if chunk.dirty {
 			forget_hosts(cx.st, &chunk.hosts);
 			view.set_streaming(live);
-			view.set_options(s.body.options(s.links));
+			view.set_options(s.body.options(s.schemes));
 			view.set_code_icons(s.code.icons);
 			view.set_cwd(s.code.cwd());
 			view.set_definitions(Rc::clone(&s.defs));
@@ -1098,12 +1109,11 @@ fn draw(cx: &mut Cx<'_>, id: &str, el: NodeId, s: &mut MdState) {
 			for (host, part) in chunk.hosts.borrow().iter() {
 				cx.st.chrome.hover.host_part(*host, id, part);
 			}
-			// Claimed first: the path link passes leave claimed links alone.
 			claim_links(cx.ui, view.root, &s.links);
 			if let Some(base) = s.code.cwd() {
-				crate::files::rebase_links(cx.ui, view.root, base);
+				crate::files::rebase_links(cx.ui, view.root, base, &s.schemes);
 			}
-			crate::files::note_links(cx.ui, view.root);
+			crate::files::note_links(cx.ui, view.root, &s.schemes);
 		}
 		cx.ui.toggle_class(view.root, "streaming", live);
 		order.push(view.root);
@@ -1193,6 +1203,7 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		&& !s.stream
 		&& !s.rail.held()
 		&& s.run_code == cx.env.run_code
+		&& s.schemes == s.links.with(&cx.env.url_schemes)
 		&& s.body == Body::of(cx, node)
 	{
 		return;
@@ -1318,7 +1329,7 @@ pub fn block_of(ui: &Document, m: &Mounted, el: NodeId) -> Option<MarkdownAt> {
 		.inclusive_ancestors(el)
 		.find(|&n| ui.node(n).tag() == Some(Tag::Table))
 		.and_then(|table| {
-			let opts = state.body.options(state.links);
+			let opts = state.body.options(state.schemes);
 			copied_table(ui, view.root, table, &chunk.src, opts, &state.defs)
 		});
 	let figure = stencil_diagram_view::figure::source_at(ui, el)

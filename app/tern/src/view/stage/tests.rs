@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod folds;
+mod links;
 mod select;
 
 /// A frame at `t` ms, as a window draws it; whether it asks for another.

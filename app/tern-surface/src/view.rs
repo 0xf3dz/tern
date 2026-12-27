@@ -110,6 +110,7 @@ use serde_json::{Value, json};
 use stencil_hash::{HashMap, HashSet};
 use stencil_i18n::tr;
 use stencil_kit::motion::{Keyframe, timing};
+use stencil_markdown::Schemes;
 use stencil_markdown_view::OnImage;
 use stencil_math::{Size, Vec2};
 use stencil_term::{
@@ -513,6 +514,11 @@ pub struct Env<'a> {
 	/// markdown `a[href]`, an `href` span) opens it ([`State::link_click`]);
 	/// off, only ⌘-click.
 	pub plain_links:       bool,
+	/// Tern's `extra_url_schemes` setting: `md` nodes keep their Markdown
+	/// links of these schemes too, which open as any other link does
+	/// ([`Output::Open`]). A scheme the node claims (`links`) stays the
+	/// program's.
+	pub url_schemes:       Schemes,
 	/// The host runs shell code where the program works: the `sh`, `bash`
 	/// and `zsh` fences of `main`'s markdown offer Run ([`kinds::run`],
 	/// [`Output::Run`]). Off for a program on another machine.
@@ -1858,6 +1864,8 @@ pub(crate) struct Look {
 	settings_window: bool,
 	/// [`Env::compact`] the DOM was drawn with.
 	compact: bool,
+	/// [`Env::url_schemes`] the DOM was drawn with.
+	url_schemes: Schemes,
 	/// [`Env::run_code`] the DOM was drawn with.
 	run_code: bool,
 	/// [`Env::native_output`] the DOM was drawn with.

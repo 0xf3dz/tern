@@ -78,6 +78,21 @@ Programs can also print links whose text hides the address (OSC 8):
 Settings › Terminal › Security › Program links sets whether they open, ask
 first, or are ignored.
 
+### Markdown links
+
+Agent chats and plugin views open Markdown links (`[label](address)`) to
+files and to `http`, `https` and `mailto` addresses, and show the label of any
+other as plain text. To open more kinds with their desktop apps, list their
+schemes in `settings.json` (up to eight distinct extra schemes):
+
+```json
+{"extra_url_schemes": ["magnet", "obsidian"]}
+```
+
+Schemes that carry scripts or inline content, such as `javascript` and
+`data`, are ignored. The setting doesn't change which addresses Tern finds in
+plain terminal output.
+
 ## Clipboard
 
 Copy and paste with ⌘C ⌘V (Ctrl+Shift+C Ctrl+Shift+V, or Ctrl+Insert
