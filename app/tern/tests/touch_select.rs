@@ -750,7 +750,23 @@ fn find_stays_on_screen_beside_the_editor_keys_at_every_phone_width() {
 			assert!(ui.rect_now(key).raw().w >= 44.0, "at {width}: a key is too narrow for a finger");
 		}
 		tap(&mut session, ".ed-key.find");
-		assert!(!session.app().ui.query_all(".ed-find").unwrap().is_empty(), "at {width}: no Find");
+		assert_tappable(&mut session, ".find-bar.dock.on .find-done");
+	}
+}
+
+#[test]
+fn docked_find_takes_the_file_bars_place_in_markdown_and_hex() {
+	let dir = tempfile::tempdir().unwrap();
+	for (name, text) in [("notes.md", "# Notes\n"), ("bytes.bin", "\0abc")] {
+		let path = dir.path().join(name);
+		std::fs::write(&path, text).unwrap();
+		let mut session = phone(&dir);
+		open_page(&mut session, &path);
+		tap(&mut session, ".ed-ph-find");
+		keyboard_up(&mut session);
+		assert_tappable(&mut session, ".find-bar.dock.on .find-button.down");
+		tap(&mut session, ".find-bar.dock.on .find-done");
+		assert!(session.app().ui.query_all(".find-bar.dock.on").unwrap().is_empty(), "{name}");
 	}
 }
 
@@ -1246,9 +1262,10 @@ fn a_byte_picked_low_on_a_hex_page_ends_above_the_inspector() {
 	let bytes: Vec<u8> = (0..4096_u32).map(|i| (i % 256) as u8).collect();
 	std::fs::write(&path, bytes).unwrap();
 	for (width, height) in [(390, 844), (430, 932)] {
-		for home in [34, 0] {
-			let when = format!("at {width} with a home indicator of {home}");
+		for (home, font) in [(34, 13), (0, 13), (0, 18)] {
+			let when = format!("at {width} with a home indicator of {home}, UI font {font}");
 			let mut session = phone(&dir);
+			run(&mut session, &format!("ui-font-size {font}"));
 			run(&mut session, &format!("home-indicator {home}"));
 			run(&mut session, &format!("size {width} {height} 3"));
 			open_page(&mut session, &path);
@@ -1263,12 +1280,22 @@ fn a_byte_picked_low_on_a_hex_page_ends_above_the_inspector() {
 			assert!(card.h > 0.0, "{when}: the inspector shows");
 			assert!(cell.bottom() <= card.y, "{when}: {card:?} covers the picked {cell:?}");
 
-			// The page's end scrolls clear of the bar.
+			// The last byte must still be reachable with the inspector open.
 			run(&mut session, "wheel 0 100000");
 			run(&mut session, "wait 300");
+			let last_row = |session: &mut Session<Tern>| {
+				let ui = &session.app().ui;
+				let rows = ui.query_all(".ed-hx-row").unwrap();
+				ui.rect_now(*rows.last().unwrap()).raw()
+			};
+			let last = last_row(&mut session);
+			assert!(last.bottom() <= card.y, "{when}: {card:?} covers the last row {last:?}");
+			tap_at(&mut session, 200.0, last.center().y);
+			// Tapping the picked byte again closes the inspector. The last row
+			// fills its place but still clears the bar.
+			tap(&mut session, ".ed-hx-b.on");
+			let last = last_row(&mut session);
 			let ui = &session.app().ui;
-			let rows = ui.query_all(".ed-hx-row").unwrap();
-			let last = ui.rect_now(*rows.last().unwrap()).raw();
 			let bar = ui.rect_now(ui.query_all(".ed-bar").unwrap()[0]).raw();
 			let gap = bar.y - last.bottom();
 			assert!((8.0..=24.0).contains(&gap), "{when}: {gap}px from the last row to the bar");

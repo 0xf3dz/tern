@@ -20,7 +20,8 @@
 		.ed.touch {
 			/* the text runs under the pill, its last lines scrolling clear */
 			--ed-pill: 48px;
-			--ed-pill-clear: calc(var(--ed-pill) + var(--ph-island) + 8px);
+			/* The bar follows the interface zoom; the table and byte rows don't. */
+			--ed-pill-clear: calc((var(--ed-pill) + var(--ph-island)) * var(--tn-zoom, 1) + 8px);
 			--ed-pill-pad: 4px;
 			/* the shared bar's width; controls that need more room than it
 		   leaves (a narrow screen, a long translation) take it from the

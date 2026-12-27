@@ -344,6 +344,17 @@ impl Touch {
 		self.digits = bits.div_ceil(4).max(6) as usize;
 	}
 
+	/// The lowest visible row bottom, above the inspector when open, else
+	/// above the pill. Use the card's resting position, not its rise.
+	fn foot(&self, ui: &Document) -> f64 {
+		let bottom = if self.picked.is_some() {
+			f64::from(ui.offset_in(self.card.root, self.layer).y) - CARD_GAP
+		} else {
+			f64::from(ui.content_size(self.layer).h) - PAD_BOTTOM
+		};
+		bottom.max(PAD_TOP + ROW_H)
+	}
+
 	/// Build again on the next layout.
 	pub(super) const fn invalidate(&mut self) {
 		self.dirty = true;
@@ -466,15 +477,6 @@ impl HexView {
 		}
 	}
 
-	/// Where the last row ends once scrolled to (px from the view's top):
-	/// above the pill, as of the last layout.
-	fn touch_foot(&self, ui: &Document) -> f64 {
-		self
-			.touch
-			.as_ref()
-			.map_or(0.0, |t| f64::from(ui.content_size(t.layer).h) - PAD_BOTTOM)
-	}
-
 	/// Scrolls the list `dy` px (positive toward the end); whether it
 	/// moved.
 	#[expect(
@@ -486,6 +488,7 @@ impl HexView {
 			return false;
 		};
 		let before = (t.top, t.into);
+		let foot = t.foot(ui);
 		let rows = rows_of(self.len());
 		let mut top = self.item_at(before.0);
 		let mut into = before.1 + dy;
@@ -509,8 +512,7 @@ impl HexView {
 			top = self.item_at(top.start() - 1);
 			into += top.height();
 		}
-		// The end: the last row stays above the pill.
-		let foot = self.touch_foot(ui);
+		// At the end, fill the space down to the same edge as touch_reveal.
 		let mut below = PAD_TOP - into;
 		let mut item = top.clone();
 		loop {
@@ -560,15 +562,11 @@ impl HexView {
 		// The row's y from the top of the list as it scrolls now.
 		let mut y = PAD_TOP - t.into;
 		let mut item = t.top;
-		let foot = if t.picked.is_some() {
-			let (layer, card) = (t.layer, t.card.root);
+		if t.picked.is_some() {
 			// Lays out the inspector if this pick just showed it.
-			ui.rect(card);
-			// Where it comes to rest, not where its rise has it now.
-			f64::from(ui.offset_in(card, layer).y) - CARD_GAP
-		} else {
-			self.touch_foot(ui)
-		};
+			ui.rect(t.card.root);
+		}
+		let foot = t.foot(ui);
 		let rows = rows_of(self.len());
 		let mut found = None;
 		while y < view && item < rows {
@@ -674,6 +672,8 @@ impl HexView {
 			}
 			ui.remove_class(card, "on");
 			ui.set_attr(card, "hidden", true);
+			// The last rows can fill the inspector's space again.
+			self.touch_scroll(ui, 0.0);
 		}
 	}
 
