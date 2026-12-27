@@ -164,10 +164,11 @@ fn typing(session: &mut Session<Tern>) -> bool {
 
 #[test]
 fn full_width_chat_bars_clear_the_home_indicator_and_keyboard_on_phones() {
-	for style in ["Spine", "Console"] {
+	for (style, size) in [("Spine", 13), ("Console", 13), ("Console", 10)] {
 		let dir = tempfile::tempdir().expect("shots");
 		let mut session = phone(&dir);
 		run(&mut session, "home-indicator 34");
+		run(&mut session, &format!("ui-font-size {size}"));
 		run(&mut session, &format!(r#"palette "Chat style: {style}""#));
 		run(&mut session, "key Enter");
 		run(&mut session, r#"surface-play "goldens/fixtures/omp-chat.jsonl" until 3"#);

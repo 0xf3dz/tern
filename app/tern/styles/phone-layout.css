@@ -129,7 +129,7 @@
 			> :is(.sf-chat-spine, .sf-chat-console) {
 				--tv-px: 0px;
 				--tv-py: 0px;
-				padding-bottom: var(--tn-home);
+				padding-bottom: calc(var(--tn-home) / var(--sf-zoom, 1));
 			}
 		}
 		.sf-chat-reader .sf-col[data-role^='omp.editor'] {
