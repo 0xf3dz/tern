@@ -236,7 +236,7 @@ pub fn system_http_proxy(target: &str) -> Option<String> {
 	http_proxy(target, &settings)
 }
 
-/// Applies CFNetwork's per-URL routing to a SystemConfiguration proxy
+/// Applies `CFNetwork`'s per-URL routing to a `SystemConfiguration` proxy
 /// dictionary.
 #[cfg(target_os = "macos")]
 fn http_proxy(target: &str, settings: &CFDictionary) -> Option<String> {

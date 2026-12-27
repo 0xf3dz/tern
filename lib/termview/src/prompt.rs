@@ -779,7 +779,7 @@ pub fn plan(m: &Measure, avail: f32) -> Plan {
 
 /// Routes clicks on a live directory through the owning grid. Other
 /// buttons still reach the grid's menu and paste handlers.
-pub(crate) fn wire_directory_copy(ui: &mut Document, host: NodeId, grid: NodeId) {
+pub fn wire_directory_copy(ui: &mut Document, host: NodeId, grid: NodeId) {
 	const LIVE_DIR: &str = ".tv-pb:not(.past) button.k-dir";
 	ui.on_event(host, EventKind::PointerDown, |doc, ev| {
 		if ev.button == PointerButton::Primary
