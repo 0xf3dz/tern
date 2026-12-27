@@ -42,6 +42,7 @@ mod stale_notifications;
 mod structures;
 mod surface_wait;
 mod tab_faces;
+mod term_links;
 mod theme_marks;
 mod touch_select;
 mod web;
