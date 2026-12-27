@@ -335,8 +335,8 @@ fn ours(config: &Config<'_>) -> Vec<String> {
 		.collect()
 }
 
-/// `warn` for dependencies and `level` for every target in `ours`, then
-/// `extra` (the log's default with `info`, a profile's with `trace`).
+/// Default profile directives: `warn` for dependencies, `level` for every
+/// target in `ours`, then the app's `extra` directives.
 #[cfg(any(native, test))]
 fn directives(ours: &[String], level: &str, extra: Option<&str>) -> String {
 	let mut directives = String::from("warn");

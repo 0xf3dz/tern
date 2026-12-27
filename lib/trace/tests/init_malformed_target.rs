@@ -3,10 +3,10 @@
 
 #![cfg(native)]
 
-use stencil_trace::{Config, init};
+use stencil_trace::{Config, init, ring};
 
 #[test]
-fn init_accepts_a_literal_target_twice() {
+fn repeated_init_logs_only_the_literal_target_prefix() {
 	let prefix = format!("STENCIL_TRACE_TEST_MALFORMED_{}", std::process::id());
 	assert!(std::env::var_os(format!("{prefix}_LOG")).is_none());
 	let config = Config::new("App", "app")
@@ -16,4 +16,14 @@ fn init_accepts_a_literal_target_twice() {
 		.without_stderr();
 	init(config);
 	init(config);
+
+	let before = ring::last();
+	tracing::info!(target: "app=debug::net", "literal_target_probe");
+	tracing::info!(target: "app::net", "literal_target_probe");
+	let targets: Vec<_> = ring::recent(before)
+		.into_iter()
+		.filter(|r| r.message == "literal_target_probe")
+		.map(|r| r.target)
+		.collect();
+	assert_eq!(targets, ["app=debug::net"]);
 }
