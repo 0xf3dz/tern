@@ -8,14 +8,25 @@ use super::*;
 
 const ROW: f32 = 28.0;
 
+/// Largest document (bytes) with an outline. Reading the headings parses the
+/// whole text in one step, on the UI thread where there are no workers.
+const SOURCE_MAX: usize = 512 << 10;
+/// How long edits rest before the headings are read again (ms).
+const REST_MS: f64 = 250.0;
+
 /// The mounted list and its only in-flight source snapshot.
 pub(super) struct Pane {
 	root:    NodeId,
 	list:    NodeId,
 	rows:    VirtualList,
 	empty:   NodeId,
+	/// The document version whose headings are listed.
 	version: Option<u64>,
-	job:     Option<(u64, work::Handle<Vec<Entry>>)>,
+	/// The version read last or next, and when its read may start (app
+	/// clock, ms).
+	due:     Option<(u64, f64)>,
+	/// The read of `due`'s version, until its result lands.
+	job:     Option<work::Handle<Vec<Entry>>>,
 }
 
 struct Entry {
@@ -74,46 +85,68 @@ impl Pane {
 			}
 		});
 		ui.on(list, EventKind::KeyDown, move |ui, ev| list_key(ui, file, list, rows, ev));
-		Self { root, list, rows, empty, version: None, job: None }
+		Self { root, list, rows, empty, version: None, due: None, job: None }
+	}
+
+	/// Lists `doc`'s headings once its edits rest and a worker has read them;
+	/// true when they landed now. A newer edit supersedes an in-flight read.
+	fn read(&mut self, ui: &mut UiDocument, doc: &Document, wake: &Wake) -> bool {
+		let due = match self.due {
+			Some((version, due)) if version == doc.version => due,
+			last => {
+				// The first read, as the list opens, has no edits to wait out.
+				let due = if last.is_some() {
+					ui.now + REST_MS
+				} else {
+					ui.now
+				};
+				self.due = Some((doc.version, due));
+				self.job = None;
+				if due > ui.now {
+					ui.wake_at(due);
+				}
+				due
+			},
+		};
+		let Some(job) = &self.job else {
+			if ui.now >= due {
+				self.job = Some(work::spawn(Read(doc.text.clone()), wake.clone()));
+			}
+			return false;
+		};
+		// The one result can land before the task counts as finished.
+		let mut entries = None;
+		job.drain(|result| entries = Some(result));
+		let Some(entries) = entries else {
+			return false;
+		};
+		self.job = None;
+		let n = entries.len();
+		ui.set_attr(self.empty, "hidden", n != 0);
+		// The list itself stays: it may hold the keyboard, and Escape closes
+		// the outline from it.
+		ui.toggle_class(self.root, "empty", n == 0);
+		ui.remove_attr(self.list, "aria-busy");
+		self.rows.set_len(ui, n);
+		if let Some(list) = ui.state_mut::<List>(self.list) {
+			list.entries = entries;
+			list.cursor = list.cursor.min(n.saturating_sub(1));
+		}
+		self.version = Some(doc.version);
+		true
 	}
 
 	/// Publishes only current headings and follows the editor's caret without
-	/// taking its focus. A newer edit supersedes an in-flight result.
-	pub(super) fn sync(
-		&mut self,
-		ui: &mut UiDocument,
-		doc: &Document,
-		head: Option<usize>,
-		wake: &Wake,
-	) {
-		let mut updated = false;
-		if let Some((version, job)) = &self.job {
-			let mut entries = None;
-			if job.drain(|result| entries = Some(result)) {
-				if let Some(entries) = entries.filter(|_| *version == doc.version) {
-					let n = entries.len();
-					ui.set_attr(self.empty, "hidden", n != 0);
-					ui.set_attr(self.list, "hidden", n == 0);
-					ui.toggle_class(self.root, "empty", n == 0);
-					ui.remove_attr(self.list, "aria-busy");
-					self.rows.set_len(ui, n);
-					if let Some(list) = ui.state_mut::<List>(self.list) {
-						list.entries = entries;
-						list.cursor = list.cursor.min(n.saturating_sub(1));
-					}
-					self.version = Some(*version);
-					updated = true;
-				}
-				self.job = None;
-			}
-		}
-		if self.version != Some(doc.version) {
-			if self.job.is_none() {
-				self.job = Some((doc.version, work::spawn(Read(doc.text.clone()), wake.clone())));
-			}
+	/// taking its focus.
+	fn sync(&mut self, ui: &mut UiDocument, doc: &Document, head: Option<usize>, wake: &Wake) {
+		let first = self.version.is_none();
+		let updated = self.version != Some(doc.version);
+		if updated && !self.read(ui, doc, wake) {
 			return;
 		}
-		let navigating = ui.focused() == Some(self.list);
+		// A list the keyboard opened has its focus before its headings: it too
+		// starts at the caret's section.
+		let navigating = !first && ui.focused() == Some(self.list);
 		let Some(list) = ui.state_mut::<List>(self.list) else {
 			return;
 		};
@@ -248,7 +281,10 @@ fn list_key(ui: &mut UiDocument, file: NodeId, list: NodeId, rows: VirtualList, 
 			Key::End => last,
 			Key::Enter | Key::Space => {
 				let index = state.cursor;
-				jump(ui, file, index);
+				// The Enter that opened the list may still be held down.
+				if !ev.repeat {
+					jump(ui, file, index);
+				}
 				ev.prevent();
 				ev.stop();
 				return;
@@ -265,79 +301,133 @@ fn list_key(ui: &mut UiDocument, file: NodeId, list: NodeId, rows: VirtualList, 
 	ev.stop();
 }
 
+/// Puts the caret at heading `index` and the keyboard in the text.
 fn jump(ui: &mut UiDocument, file: NodeId, index: usize) {
-	FileHandle::from_root(file).with(ui, |ui, view, doc| {
-		let (Some(doc), Some(pane)) = (doc, &view.contents) else {
-			return;
-		};
-		if pane.version != Some(doc.version) {
-			return;
-		}
-		let Some(offset) = ui
-			.state::<List>(pane.list)
-			.and_then(|list| list.entries.get(index))
-			.map(|entry| entry.heading.offset)
-		else {
-			return;
-		};
-		match view.mode {
-			Mode::Rendered => {
-				if let Some(md) = view.views.markdown {
-					md.with_view(ui, |ui, md| md.goto(ui, doc, offset));
-				}
-			},
-			Mode::Source => {
-				if let Some(code) = view.views.code {
-					code.with_view(ui, |ui, code| code.goto_byte(ui, doc, offset));
-				}
-			},
-			_ => return,
-		}
-		if !view.touch.on {
-			view.focus(ui);
-		}
-	});
+	let moved = FileHandle::from_root(file)
+		.with(ui, |ui, view, doc| {
+			let (Some(doc), Some(pane)) = (doc, &view.contents) else {
+				return false;
+			};
+			if pane.version != Some(doc.version) {
+				return false;
+			}
+			let Some(offset) = ui
+				.state::<List>(pane.list)
+				.and_then(|list| list.entries.get(index))
+				.map(|entry| entry.heading.offset)
+			else {
+				return false;
+			};
+			let moved = match view.mode {
+				Mode::Rendered => view
+					.views
+					.markdown
+					.and_then(|md| md.with_view(ui, |ui, md| md.goto(ui, doc, offset))),
+				Mode::Source => view
+					.views
+					.code
+					.and_then(|code| code.with_view(ui, |ui, code| code.goto_byte(ui, doc, offset))),
+				_ => None,
+			};
+			if moved.is_some() && !view.touch.on {
+				view.focus(ui);
+			}
+			moved.is_some()
+		})
+		.unwrap_or(false);
+	// The views place a caret they are told to without reporting it.
+	if moved {
+		ui.emit(file, EditorAction::SelectionChanged);
+	}
 }
 
 impl FileView {
-	/// Keeps the toolbar toggle scoped to Markdown text views.
+	/// Whether the shown view is Markdown text, which the outline lists.
+	fn shows_markdown(&self) -> bool {
+		self.kind == Kind::Markdown && matches!(self.mode, Mode::Rendered | Mode::Source)
+	}
+
+	/// Keeps the toolbar toggle scoped to Markdown text views. It mounts
+	/// hidden: [`Self::sync_contents`] shows it once the text is known to
+	/// have an outline.
 	pub(super) fn sync_contents_button(&mut self, ui: &mut UiDocument) {
-		let enabled =
-			self.kind == Kind::Markdown && matches!(self.mode, Mode::Rendered | Mode::Source);
-		if !enabled {
-			self.close_contents(ui);
-			if let Some(node) = self.head.contents {
-				ui.set_attr(node, "hidden", true);
-			}
+		if !self.shows_markdown() {
+			self.show_contents_button(ui, false);
 			return;
 		}
-		let node = *self.head.contents.get_or_insert_with(|| {
-			let button = IconButton::default()
-				.icon(Icon::ListTree)
-				.label(tr!("file_contents.title"))
-				.mount_in(ui, self.head.actions);
-			ui.add_class(button, "ed-contents-toggle");
-			ui.set_attr(button, "aria-expanded", "false");
-			let file = self.root;
-			ui.on(button, EventKind::PointerDown, |_, ev| {
-				ev.keep_focus();
-				ev.stop();
-			});
-			ui.on(button, EventKind::Click, move |ui, _| {
-				FileHandle::from_root(file).with_view(ui, |ui, view| {
-					if view.contents.is_some() {
-						view.dismiss_contents(ui);
-					} else {
-						let row_height = if view.touch.on { 44.0 } else { ROW };
-						view.contents = Some(Pane::mount(ui, view.frame.body, file, row_height));
-						ui.add_class(view.frame.body, "contents-open");
-						ui.set_attr(button, "aria-expanded", "true");
-					}
-				});
-			});
-			button
+		if self.head.contents.is_some() {
+			return;
+		}
+		let button = IconButton::default()
+			.icon(Icon::ListTree)
+			.label(tr!("file_contents.title"))
+			.mount_in(ui, self.head.actions);
+		ui.add_class(button, "ed-contents-toggle");
+		ui.set_attr(button, "aria-expanded", "false");
+		ui.set_attr(button, "hidden", true);
+		let file = self.root;
+		ui.on(button, EventKind::PointerDown, |_, ev| {
+			ev.keep_focus();
+			ev.stop();
 		});
-		ui.set_attr(node, "hidden", false);
+		ui.on(button, EventKind::Click, move |ui, ev| {
+			// A press by pointer leaves the keyboard in the text; one by key or
+			// assistive technology (no click count) goes on in the list.
+			let keyed = ev.clicks == 0;
+			FileHandle::from_root(file).with_view(ui, |ui, view| {
+				if view.contents.is_some() {
+					view.dismiss_contents(ui);
+				} else {
+					let row_height = if view.touch.on { 44.0 } else { ROW };
+					let pane = Pane::mount(ui, view.frame.body, file, row_height);
+					if keyed {
+						ui.focus(pane.list);
+					}
+					view.contents = Some(pane);
+					ui.add_class(view.frame.body, "contents-open");
+					ui.set_attr(button, "aria-expanded", "true");
+				}
+			});
+		});
+		self.head.contents = Some(button);
+	}
+
+	/// Per frame: offers the outline while `doc` is small enough to have one,
+	/// and keeps an open one on `doc` and the caret.
+	pub(super) fn sync_contents(&mut self, ui: &mut UiDocument, doc: &Document) {
+		self.show_contents_button(ui, self.shows_markdown() && doc.text.len() <= SOURCE_MAX);
+		if self.contents.is_none() {
+			return;
+		}
+		let head = match self.mode {
+			// The caret the view keeps: its selection maps to the source by
+			// parsing the block around it.
+			Mode::Rendered => self
+				.views
+				.markdown
+				.and_then(|md| md.view(ui))
+				.map(crate::markdown::MarkdownEditor::head),
+			_ => self.text_selection(ui).map(|(sel, _)| sel.head),
+		};
+		if let Some(pane) = &mut self.contents {
+			pane.sync(ui, doc, head, &self.waker);
+		}
+	}
+
+	/// Shows or hides the toggle; the outline goes with it.
+	fn show_contents_button(&mut self, ui: &mut UiDocument, on: bool) {
+		let Some(button) = self.head.contents else {
+			return;
+		};
+		if ui.attr(button, "hidden").is_none() == on {
+			return;
+		}
+		ui.set_attr(button, "hidden", !on);
+		// The bar's other parts share the room it takes.
+		self.head.fitting.widths = None;
+		if !on {
+			self.dismiss_contents(ui);
+		}
 	}
 
 	/// Whether the keyboard is in the outline's list.

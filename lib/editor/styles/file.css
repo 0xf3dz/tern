@@ -541,6 +541,9 @@
 			background: var(--fill-3);
 			color: var(--t1);
 		}
+		&[hidden] {
+			display: none;
+		}
 		.ico {
 			width: 14px;
 			height: 14px;
@@ -573,6 +576,10 @@
 		scrollbar-width: thin;
 		padding: 0 4px 4px;
 		outline: none;
+		.ed-contents.empty & {
+			flex: none;
+			padding: 0;
+		}
 	}
 	.ed-contents-row {
 		display: flex;
