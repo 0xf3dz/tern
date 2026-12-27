@@ -41,10 +41,8 @@ impl Window {
 
 	/// The path of `src/main.rs`.
 	fn main(&self) -> String {
-		self
-			.dir
-			.path()
-			.join("src/main.rs")
+		dunce::canonicalize(self.dir.path().join("src/main.rs"))
+			.expect("the main file")
 			.to_string_lossy()
 			.into_owned()
 	}
@@ -52,6 +50,9 @@ impl Window {
 	/// Clears the grid and shows `text` from its top row, as a running
 	/// command's output.
 	fn show(&mut self, text: &str) {
+		// `feed` interprets \a and \e, including in Windows directory names.
+		#[cfg(windows)]
+		let text = text.replace('\\', "/");
 		self.feed(&format!("\\e[2J\\e[H\\e]133;C\\a{text}"));
 	}
 
@@ -107,14 +108,15 @@ fn a_click_on_a_file_path_follows_the_open_links_with_setting() {
 #[test]
 fn other_presses_on_a_file_path_stay_the_terminals() {
 	let mut window = Window::new("term-links-gestures", LinkClick::Click);
-	let main = window.main();
+	// One terminal word regardless of the temp directory or drive prefix.
+	let main = "src/main.rs";
 	let none = Vec::<String>::new();
 
 	window.show(&format!("{main} is here"));
-	assert_eq!(window.hovered().as_ref(), Some(&main));
+	assert_eq!(window.hovered(), Some(window.main()));
 	window.run(&format!("dblclick {AT}"));
 	assert_eq!(window.opened(), none, "a double click");
-	assert_eq!(window.selected(), main.as_str(), "it selects the path");
+	assert_eq!(window.selected(), main, "it selects the path");
 
 	for line in [&format!("down {AT}"), "move 120 58", "up 120 58"] {
 		window.run(line);
@@ -176,6 +178,25 @@ fn a_bare_word_naming_a_file_opens_only_with_the_modifier() {
 	assert_eq!(window.opened(), Vec::<String>::new());
 	window.run(&format!("click {AT} meta"));
 	assert_eq!(window.opened().len(), 1);
+}
+
+#[test]
+fn a_quoted_name_needs_no_folder_or_modifier() {
+	let mut window = Window::new("term-links-quoted", LinkClick::Click);
+	window.show(r#""late notes.txt""#);
+	assert_eq!(window.hovered(), None);
+	let late = window.dir.path().join("late notes.txt");
+	std::fs::write(&late, "").expect("a file with spaces");
+	window.run("move 60 400");
+	let late = dunce::canonicalize(late).unwrap();
+	assert_eq!(window.hovered(), Some(late.to_string_lossy().into_owned()));
+
+	window.show(r#""notes.txt""#);
+	let notes = dunce::canonicalize(window.dir.path().join("notes.txt")).unwrap();
+	let notes = notes.to_string_lossy().into_owned();
+	assert_eq!(window.hovered().as_ref(), Some(&notes));
+	window.run(&format!("click {AT}"));
+	assert_eq!(window.opened(), [notes]);
 }
 
 #[test]

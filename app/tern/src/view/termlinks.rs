@@ -294,12 +294,12 @@ pub fn attach(ui: &mut Document, body: NodeId, pane: u64) {
 	ui.on_action(body, move |doc, &input: &Input| {
 		super::defer_tracked(doc, move |app| match input {
 			Input::Move(over, mods) => {
-				let was = app.links.target.pane;
+				let was = app.links.target.span();
 				aim(app, over, link_mod(mods));
 				left(app, was);
 			},
 			Input::Leave if app.links.over.is_some_and(|o| o.body == body) => {
-				let was = app.links.target.pane;
+				let was = app.links.target.span();
 				hover(app, None);
 				left(app, was);
 			},
@@ -399,13 +399,13 @@ fn aim(app: &mut Tern, over: Over, held: bool) {
 	}
 }
 
-/// The pointer moved; `was`: the pane whose path it was on. Without the
+/// The pointer moved; `was`: the span it was on. Without the
 /// modifier no press of it asks afresh ([`set_held`]), so leaving a path
 /// asks again about what was missing: a file written since is found when the
 /// pointer returns.
-fn left(app: &mut Tern, was: Option<u64>) {
+fn left(app: &mut Tern, was: Option<(u64, u16, u32, u32)>) {
 	let links = &mut app.links;
-	if was.is_some() && links.target.pane.is_none() && !links.held && links.armed.is_none() {
+	if was.is_some() && was != links.target.span() && !links.held && links.armed.is_none() {
 		links.exists.forget_missing();
 	}
 }
@@ -486,6 +486,9 @@ fn answered(app: &mut Tern) {
 	}
 	if phone::on(app) {
 		fit(app);
+	} else if !app.links.held && app.links.target.pane.is_none() && app.links.armed.is_none() {
+		// A negative answer may have arrived after the pointer left.
+		app.links.exists.forget_missing();
 	}
 	update(app);
 }
@@ -752,9 +755,21 @@ fn explicit(chars: &[char], found: &Found) -> bool {
 }
 
 impl Row {
-	/// The unquoted path at character `i`; `plain`: an [`explicit`] one.
+	/// A single token at `i`. `expanded` skips quoted names whose token
+	/// already has the same spelling, but the quotes still make it explicit.
 	fn token(&self, i: usize, plain: bool) -> Option<Found> {
-		at(&self.chars, i).filter(|found| !plain || explicit(&self.chars, found))
+		let found = at(&self.chars, i)?;
+		if plain && !explicit(&self.chars, &found) {
+			let open = found.span.start.checked_sub(1)?;
+			let quote = self.chars[open];
+			if !matches!(quote, '"' | '\'')
+				|| self.chars.get(found.span.end) != Some(&quote)
+				|| (open > 0 && !breaks(self.chars[open - 1]))
+			{
+				return None;
+			}
+		}
+		Some(found)
 	}
 
 	fn destination(
@@ -776,6 +791,11 @@ impl Row {
 }
 
 impl Target {
+	/// Moving straight from one path to another also ends a hover.
+	fn span(&self) -> Option<(u64, u16, u32, u32)> {
+		self.pane.map(|pane| (pane, self.row, self.start, self.end))
+	}
+
 	/// Pending is not missing: a click must wait for the wider path even if
 	/// the pointer leaves the row before the answer arrives.
 	fn locate(
@@ -794,10 +814,11 @@ impl Target {
 			pathlink::resolve_in(path, host, written, cwd, home);
 		};
 		self.token = None;
+		let mut missing = None;
 		if let Some(wider) = expanded(&text.chars).find(|f| f.span.contains(&i)) {
 			resolve(&mut self.path, &wider);
 			match exists.get(host, &self.path) {
-				Some(Kind::Missing) => {},
+				Some(Kind::Missing) => missing = Some(wider),
 				Some(_) => return Some(wider),
 				None => {
 					self.token = Some(i);
@@ -805,7 +826,10 @@ impl Target {
 				},
 			}
 		}
-		let token = text.token(i, self.plain)?;
+		let Some(token) = text.token(i, self.plain) else {
+			// Keep the missing span until `left`, even without a narrower token.
+			return missing;
+		};
 		resolve(&mut self.path, &token);
 		Some(token)
 	}
