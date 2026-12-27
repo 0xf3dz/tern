@@ -1036,6 +1036,17 @@ describe('blobs and recording', () => {
       expect(await last).toEqual(['cc']);
    });
 
+   test('a refused blob is not sent', async () => {
+      const { term, session } = await connected();
+      const bytes = new TextEncoder().encode('hello');
+      const blobs = () => term.output.messages().filter(m => m.verb === 'b');
+      expect(() => session.blob(bytes, 'text/plain; charset=utf-8')).toThrow(RangeError);
+      expect(blobs()).toHaveLength(0);
+      session.blob(bytes, 'text/plain');
+      expect(blobs()).toHaveLength(1);
+      await session.close();
+   });
+
    test('a blob is sent once per session; blobs asks what Tern holds', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'tern-sdk-'));
       const record = join(dir, 'rec.jsonl');
