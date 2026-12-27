@@ -17,6 +17,10 @@ versions (`src/changelog.rs`).
 
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
 
+#### omp & agent chats
+
+- Code blocks in the Reader and Spine chat styles show their language as an icon in its GitHub color, and Copy and Run as icons that slide out on hover in Spine
+
 ### Fixed
 
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open

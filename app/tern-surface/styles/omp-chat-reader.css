@@ -285,27 +285,21 @@
 		font: 12px/1 var(--sans);
 		color: var(--t3);
 	}
-	:scope .sf-md .md .code-head > .code-copy {
-		margin-left: auto;
+	:scope .sf-md .md .code-head > .btn {
 		height: 22px;
-		padding: 0 8px;
-		font: 12px/1 var(--sans);
 		color: var(--t3);
 	}
-	:scope .sf-md .md .code-head > .code-copy:hover {
-		color: var(--t1);
-	}
-	/* Run before Copy at the right; the output a section of the card under a hairline */
-	:scope .sf-md .md .code-head > .code-run {
-		margin-left: auto;
-		height: 22px;
-		padding: 0 8px;
-		font: 12px/1 var(--sans);
-		color: var(--t3);
-	}
-	:scope .sf-md .md .code-head > .code-run:hover,
+	:scope .sf-md .md .code-head > .btn:hover,
 	:scope .sf-md .md .code.running > .code-head > .code-run {
 		color: var(--t1);
+	}
+	:scope .sf-md .md .code-head > .code-icon .ico {
+		width: 14px;
+		height: 14px;
+	}
+	/* Run before Copy at the right; the output a section of the card under a hairline */
+	:scope .sf-md .md .code-head > :is(.code-run, .code-copy) {
+		margin-left: auto;
 	}
 	:scope .sf-md .md .code-head > .code-run + .code-copy {
 		margin-left: 0;
