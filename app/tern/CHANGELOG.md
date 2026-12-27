@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### iOS & Android
+
+- Pull a hidden picture-in-picture block inward from either screen edge and release to bring it back, or tap its edge tab as before
+
 ### Changed
 
 - Downloading a remote folder with many subfolders starts copying files sooner, especially on fast connections
