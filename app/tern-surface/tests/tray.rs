@@ -2093,6 +2093,8 @@ fn a_mouse_notch_moves_the_row_one_card_whatever_its_px() {
 		};
 		let card = x("w1") - x("w0");
 		p.move_to(at);
+		// A partial trackpad step the other way must not cancel the first notch.
+		wheel(&mut p, at, -tray::WHEEL_STEP / 2.0, true);
 		for (turns, want) in [(&[1.0][..], 1.0), (&[1.0, 1.0], 3.0), (&[-1.0], 2.0)] {
 			for turn in turns {
 				wheel(&mut p, at, turn * notch, false);
@@ -2121,7 +2123,7 @@ fn on_one_line_a_mouse_notch_rolls_one_card() {
 	room(&mut p, tray::ROW_H);
 	assert_eq!(tier(&p), "tier-row");
 	let at = p.app.ui.rect(p.el("a").expect("card drawn")).raw().center();
-	for (turn, want) in [(1.0, "b"), (1.0, "c"), (-1.0, "b")] {
+	for (turn, want) in [(0.0, "a"), (1.0, "b"), (-0.0, "b"), (1.0, "c"), (-1.0, "b")] {
 		wheel(&mut p, at, turn * 100.0, false);
 		p.sync();
 		assert_eq!(selected(&p).as_deref(), Some(want));

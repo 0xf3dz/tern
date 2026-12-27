@@ -2425,12 +2425,11 @@ fn first_shown(ui: &UiDocument, t: &Tray) -> usize {
 	first
 }
 
-/// How far a vertical wheel event of `d` px goes towards the next card: a
-/// mouse notch the whole [`WHEEL_STEP`], as its px differ by platform and
-/// system setting; a trackpad its own travel.
-const fn wheel_travel(ev: &Event, d: f32) -> f32 {
-	if ev.precise {
-		d
+/// Trackpad samples add up. A nonzero mouse tick replaces any leftover
+/// travel so it moves one card even after a nudge the other way.
+const fn wheel_travel(ev: &Event, pending: f32, d: f32) -> f32 {
+	if ev.precise || d == 0.0 {
+		pending + d
 	} else {
 		WHEEL_STEP.copysign(d)
 	}
@@ -2454,7 +2453,7 @@ fn wheel(ui: &mut UiDocument, t: &mut Tray, ev: &mut Event) {
 		t.wheel = (0.0, None, now);
 	}
 	t.wheel.2 = now;
-	t.wheel.0 += wheel_travel(ev, d.y);
+	t.wheel.0 = wheel_travel(ev, t.wheel.0, d.y);
 	#[expect(clippy::cast_possible_truncation, reason = "whole steps")]
 	let steps = (t.wheel.0 / WHEEL_STEP).trunc() as i64;
 	if steps == 0 {
@@ -2490,7 +2489,7 @@ fn roll(ui: &mut UiDocument, t: &mut Tray, ev: &mut Event, d: f32) {
 		t.wheel = (0.0, None, now);
 	}
 	t.wheel.2 = now;
-	t.wheel.0 += wheel_travel(ev, d);
+	t.wheel.0 = wheel_travel(ev, t.wheel.0, d);
 	#[expect(clippy::cast_possible_truncation, reason = "whole steps")]
 	let steps = (t.wheel.0 / WHEEL_STEP).trunc() as i64;
 	if steps == 0 {
