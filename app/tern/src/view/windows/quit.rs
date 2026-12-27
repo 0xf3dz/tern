@@ -44,7 +44,7 @@ enum Stage {
 	Due,
 	/// It asks.
 	Asking,
-	/// It asks, and was brought forward for it.
+	/// It asks, or waits for work, and was brought forward for it.
 	Shown,
 	/// It agreed, as every other window did.
 	Done,
@@ -73,7 +73,8 @@ impl Review {
 pub enum Turn {
 	/// Nothing.
 	Idle,
-	/// It just opened a question: it comes forward.
+	/// It began to ask, or to wait for work before it can: it comes forward.
+	/// Out of sight it may get no frames, which its timers need.
 	Asks,
 	/// The system waits to hear that Tern stays.
 	Declined,
@@ -262,11 +263,10 @@ pub fn turn(app: &mut Tern) -> Turn {
 		return Turn::Idle;
 	}
 	let open = waits(app);
-	let asks = ask::any_open(app) || sqlite::question_open(app);
 	REGISTRY.with_borrow_mut(|r| {
 		if let Some(review) = r.review.as_mut().filter(|review| Some(review.turn) == id) {
 			match review.stage {
-				Stage::Asking if open && asks => {
+				Stage::Asking if open => {
 					review.stage = Stage::Shown;
 					return Turn::Asks;
 				},

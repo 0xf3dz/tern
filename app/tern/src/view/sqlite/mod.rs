@@ -3113,7 +3113,7 @@ pub fn guard_quit(app: &mut Tern) -> bool {
 }
 
 /// Whether a database question is on screen in the window.
-pub const fn question_open(app: &Tern) -> bool {
+const fn question_open(app: &Tern) -> bool {
 	app.sqlite.asking > 0
 }
 
@@ -4737,7 +4737,7 @@ pub fn memory_db(sql: &str) -> Db {
 
 #[cfg(test)]
 mod access_tests {
-	use super::{DialogResult, Phase, SqliteView, Status};
+	use super::{DialogResult, Phase, SqliteView, Status, execute, project};
 	use crate::{
 		session::{
 			Session,
@@ -4819,11 +4819,12 @@ mod access_tests {
 		let id = open_empty(&mut app, &dir, "a.db");
 		send_unanswered(&app, id);
 		windows::quit::requested(&mut app);
-		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No));
+		let turn = quit_turn(&mut app);
+		assert_eq!(turn, (Turn::Asks, windows::Quit::No), "in sight, for its timers to run");
 		pass(&mut app, super::WAIT_MS / 2.0);
 		assert_eq!(app.system.dialogs().count(), 0, "it may still report back");
 		pass(&mut app, super::WAIT_MS / 2.0);
-		assert_eq!(quit_turn(&mut app), (Turn::Asks, windows::Quit::No));
+		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No));
 		// Write Changes never ends either: it asks again.
 		press(&mut app, 0);
 		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No));
@@ -4831,6 +4832,70 @@ mod access_tests {
 		// Discard.
 		press(&mut app, 1);
 		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::Last));
+	}
+
+	/// An SQL tab without a file edited while the project is being saved stays
+	/// unsaved: the save has the text from before.
+	#[test]
+	fn an_edit_during_a_project_save_stays_unsaved() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut app = open_window(&dir);
+		let id = open_empty(&mut app, &dir, "a.db");
+		execute::open_sql(&mut app, id, "a", String::from("SELECT 1;"), false);
+		execute::insert_text(&mut app, id, "SELECT 2;");
+		let save =
+			|app: &mut Tern, name: &str| project::save_to(app, id, &dir.path().join(name), false);
+		let saved = |app: &mut Tern, name: &str| {
+			let path = dir.path().join(name);
+			poll_until(app, "the save", |app| {
+				let view = app.stage.registered::<SqliteView>(id).unwrap();
+				view
+					.project_disk
+					.as_ref()
+					.is_some_and(|(disk, _)| *disk == path)
+			});
+		};
+		save(&mut app, "a.sqbpro");
+		execute::insert_text(&mut app, id, "SELECT 3;");
+		saved(&mut app, "a.sqbpro");
+		assert!(execute::asks_close(&app, id), "the last statement is in no file");
+		save(&mut app, "b.sqbpro");
+		saved(&mut app, "b.sqbpro");
+		assert!(!execute::asks_close(&app, id));
+	}
+
+	/// A project saved from a Save dialog that stayed open for long still has
+	/// only a second to get its text from the engine: the quit is dropped
+	/// rather than held for good.
+	#[test]
+	fn a_project_save_after_a_long_dialog_strands_no_quit() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut app = open_window(&dir);
+		let id = open_empty(&mut app, &dir, "a.db");
+		execute::open_sql(&mut app, id, "a", String::from("SELECT 1;"), false);
+		execute::insert_text(&mut app, id, "SELECT 2;");
+		windows::quit::requested(&mut app);
+		// Save, which asks where.
+		press(&mut app, 0);
+		assert_eq!(quit_turn(&mut app), (Turn::Asks, windows::Quit::No));
+		pass(&mut app, 2.0 * super::WAIT_MS);
+		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No), "the dialog is open");
+		let [dialog] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("the save dialog is open");
+		};
+		let path = dir.path().join("a.sqbpro");
+		stencil_window::system::answer_dialog(&mut app, dialog, DialogResult::Save(Some(path)));
+		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No), "it is being saved");
+		// The engine's answer never comes.
+		let view = app.stage.registered::<SqliteView>(id).unwrap();
+		assert!(view.structure.tools.busy());
+		let db = view.db.as_ref().unwrap();
+		while db.busy() {
+			std::thread::sleep(std::time::Duration::from_millis(1));
+		}
+		drop(db.drain());
+		pass(&mut app, super::WAIT_MS);
+		assert_eq!(quit_turn(&mut app), (Turn::Declined, windows::Quit::No));
 	}
 
 	/// Closing two tabs together whose databases both have changes on their
@@ -4925,7 +4990,7 @@ mod access_tests {
 		add_table(&mut app, id, "u");
 		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No));
 		assert_eq!(quit_turn(&mut beside), (Turn::Idle, windows::Quit::No), "not without the first");
-		assert_eq!(quit_turn(&mut app), (Turn::Idle, windows::Quit::No), "it waits for the change");
+		assert_eq!(quit_turn(&mut app), (Turn::Asks, windows::Quit::No), "it waits for the change");
 		assert_eq!(app.system.dialogs().count(), 0);
 		poll_until(&mut app, "the question", |app| app.system.dialogs().count() == 1);
 		// Cancel.

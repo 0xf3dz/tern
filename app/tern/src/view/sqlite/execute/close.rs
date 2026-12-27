@@ -450,17 +450,35 @@ pub fn file_unsaved(app: &mut Tern, id: u64, key: u32) {
 	}
 }
 
-/// Block `id`'s project was saved: the SQL tabs without a file are saved
-/// with it (DB4S clears their modified mark), and a close waiting for the
-/// save goes on.
-pub fn project_saved(app: &mut Tern, id: u64) {
+/// Block `id`'s SQL tabs without a file, each with its document's version:
+/// what a project saved now holds of them.
+pub fn fileless(app: &Tern, id: u64) -> Vec<(u32, u64)> {
+	app.stage
+		.registered::<crate::view::sqlite::SqliteView>(id)
+		.map_or_default(|v| {
+			v.execute
+				.tabs
+				.iter()
+				.filter(|t| t.file.is_none())
+				.map(|t| (t.key, t.doc.borrow().version))
+				.collect()
+		})
+}
+
+/// Block `id`'s project was saved with `saved` ([`fileless`]): those SQL
+/// tabs are saved with it (DB4S clears their modified mark) unless edited
+/// since, and a close waiting for the save goes on.
+pub fn project_saved(app: &mut Tern, id: u64, saved: &[(u32, u64)]) {
 	if let Some(x) = app
 		.stage
 		.registered_mut::<crate::view::sqlite::SqliteView>(id)
 		.map(|v| &mut v.execute)
 	{
 		for tab in x.tabs.iter_mut().filter(|t| t.file.is_none()) {
-			tab.modified = false;
+			let now = (tab.key, tab.doc.borrow().version);
+			if saved.contains(&now) {
+				tab.modified = false;
+			}
 		}
 	}
 	resume(app, id, Wait::Project);
