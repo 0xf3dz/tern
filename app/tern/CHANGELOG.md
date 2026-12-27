@@ -75,6 +75,7 @@ versions (`src/changelog.rs`).
 - A malformed TIFF image could crash Tern by running it out of memory
 - Opening a malformed ELF binary could crash Tern by running it out of memory
 - Opening an oversized Speedscope profile could use gigabytes of memory before Tern turned it down
+- Opening a small, maliciously crafted tar archive could run Tern out of memory
 - Emails with a stray slash inside a link or image tag never finished opening
 - A program in the terminal offering a drag with a malformed preview picture could crash Tern by running it out of memory
 - In the web client, screen readers could still find a sheet page's buttons after you went back from it
