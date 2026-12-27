@@ -1182,7 +1182,7 @@ impl Daemon {
 
 	/// How pane `p`'s program would run again, when it provably would: its
 	/// OSC 7577 record, else the chat its program reported.
-	fn resume_recipe(pane: u64, p: &Pane) -> Option<(ResumeRecipe, bool)> {
+	fn resume_recipe(pane: u64, p: &Pane) -> Option<ResumeRecipe> {
 		if !p.resume.is_empty()
 			&& !stencil_os::user::is_elevated()
 			&& let Some(user) = stencil_os::user::current_id()
@@ -1194,17 +1194,14 @@ impl Daemon {
 				if record.exited_at_ms.is_some() || record.started.is_none() {
 					return None;
 				}
-				return Some((
-					ResumeRecipe::Osc7577(Box::new(Record::from(record)), probe.saved_at_ms),
-					false,
-				));
+				return Some(ResumeRecipe::Osc7577(Box::new(Record::from(record)), probe.saved_at_ms));
 			}
 		}
 		match p.handles.handle.as_ref()? {
 			Handle::Omp(file) if Path::new(file).is_file() => {
-				Some((ResumeRecipe::OmpSession(file.clone()), true))
+				Some(ResumeRecipe::OmpSession(file.clone()))
 			},
-			Handle::Acp(session) => Some((ResumeRecipe::AcpSession(session.clone()), true)),
+			Handle::Acp(session) => Some(ResumeRecipe::AcpSession(session.clone())),
 			Handle::Omp(_) => None,
 		}
 	}
@@ -1356,18 +1353,21 @@ impl Daemon {
 		if let Some(reason) = self.sleep_blocker(pane, manual) {
 			return Err(reason);
 		}
-		let (recipe, chat) =
-			Self::resume_recipe(pane, p).ok_or("nothing would resume its program")?;
+		let recipe = Self::resume_recipe(pane, p).ok_or("nothing would resume its program")?;
 		let job = foreground(&p.term, interactive_shell(p))
 			.ok_or("cannot identify a single foreground job")?;
+		// A chat can report both a session handle and an OSC 7577 record.
+		// The record wins for resuming, but only the live foreground
+		// program can confirm that the handle still belongs to a chat.
+		let chat = p.handles.handle.as_ref().is_some_and(|handle| {
+			process::argv(job.pid).is_some_and(|args| match handle {
+				Handle::Omp(_) => state::runs_omp(&args),
+				Handle::Acp(_) => state::runs_acp(&args),
+			})
+		});
 		let owns = match &recipe {
 			ResumeRecipe::Osc7577(r, _) => r.pid == job.pid && r.started == Some(job.started),
-			ResumeRecipe::OmpSession(_) => {
-				process::argv(job.pid).is_some_and(|args| state::runs_omp(&args))
-			},
-			ResumeRecipe::AcpSession(_) => {
-				process::argv(job.pid).is_some_and(|args| state::runs_acp(&args))
-			},
+			ResumeRecipe::OmpSession(_) | ResumeRecipe::AcpSession(_) => chat,
 		};
 		if !owns {
 			return Err("the resume command does not belong to the foreground job");
@@ -1466,7 +1466,10 @@ impl Daemon {
 				settings.idle_minutes
 			};
 			let limit = Duration::from_secs(u64::from(minutes) * 60);
-			if minutes == 0 || p.last_input_at.elapsed() < limit {
+			if minutes == 0
+				|| p.last_input_at.elapsed() < limit
+				|| (p.handles.handle.is_none() && p.wrote_at.elapsed() < limit)
+			{
 				if let Some(p) = self.panes.get_mut(&pane) {
 					p.last_cpu = None;
 				}

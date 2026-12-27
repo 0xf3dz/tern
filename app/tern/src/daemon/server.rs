@@ -2510,6 +2510,23 @@ impl Daemon {
 			self.note(Note::Gone(from));
 			return;
 		}
+		// A window acknowledges each frame it draws. This is the live chat's
+		// flow control, not a reply to a notice, activity or a request to wake.
+		if let Request::Input { pane, bytes } = &request
+			&& bytes.starts_with(b"\x1b_tsp;e;")
+			&& !self.is_gateway(*pane)
+			&& let Some(p) = self.panes.get_mut(pane)
+			&& p.handles.handle.is_some()
+			&& p.plugin.is_none()
+			&& p.shadow.is_none()
+			&& p.cc.is_none()
+			&& attention::frame_acks(bytes)
+		{
+			if p.sleep.is_awake() {
+				p.term.write(bytes);
+			}
+			return;
+		}
 		// What the user types into a pane answers the notice it waited
 		// with.
 		let typed = match &request {

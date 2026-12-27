@@ -89,6 +89,31 @@ fn acts(bytes: &[u8]) -> bool {
 			})
 }
 
+/// A batch of just TSP frame acknowledgments. Any other input in the
+/// same write, including a partial event, keeps the normal input path.
+pub(super) fn frame_acks(mut bytes: &[u8]) -> bool {
+	#[derive(serde::Deserialize)]
+	struct Kind<'a> {
+		ev: &'a str,
+	}
+	while let Some(body) = bytes.strip_prefix(b"\x1b_tsp;e;") {
+		let Some(end) = body.iter().position(|&b| b == 0x1b) else {
+			return false;
+		};
+		let Some(rest) = body[end..].strip_prefix(b"\x1b\\") else {
+			return false;
+		};
+		if !serde_json::from_slice::<Kind<'_>>(&body[..end]).is_ok_and(|event| event.ev == "ack") {
+			return false;
+		}
+		if rest.is_empty() {
+			return true;
+		}
+		bytes = rest;
+	}
+	false
+}
+
 /// What a pane's program asks of its user.
 #[derive(Debug)]
 pub(super) struct Attention {
