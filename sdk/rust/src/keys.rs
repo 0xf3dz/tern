@@ -334,27 +334,25 @@ fn csi(b: &[u8], flush: bool) -> Step {
 	}
 }
 
-/// Parses `a;b:c;d` into numeric fields (each a list of `:` parts; omitted or
-/// unparsable subparts are `None`).
+/// Parses `a;b:c;d` into numeric fields. Only omitted parts are `None`;
+/// a non-numeric or overflowing part rejects the sequence.
 fn fields(params: &[u8]) -> Option<Vec<Vec<Option<u32>>>> {
 	let text = std::str::from_utf8(params).ok()?;
-	Some(
-		text
-			.split(';')
-			.map(|part| {
-				part
-					.split(':')
-					.map(|s| {
-						if s.is_empty() {
-							None
-						} else {
-							s.parse::<u32>().ok()
-						}
-					})
-					.collect()
-			})
-			.collect(),
-	)
+	text
+		.split(';')
+		.map(|part| {
+			part
+				.split(':')
+				.map(|s| {
+					if s.is_empty() {
+						Some(None)
+					} else {
+						s.parse::<u32>().ok().map(Some)
+					}
+				})
+				.collect::<Option<Vec<_>>>()
+		})
+		.collect()
 }
 
 /// The key of a CSI sequence with parameters `params` and final byte `fin`.
@@ -506,7 +504,7 @@ fn kitty(f: &[Vec<Option<u32>>], mods: u32, text: Option<String>) -> Option<Key>
 		.copied()
 		.flatten()
 		.and_then(char::from_u32)
-		.filter(|&c| c != '\0');
+		.filter(|c| !c.is_control());
 	let named = match code {
 		27 => Some("escape"),
 		13 | 57414 => Some("enter"),

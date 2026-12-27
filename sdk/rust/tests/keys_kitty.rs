@@ -30,6 +30,9 @@ fn shifted_subparameter_and_us_punctuation() {
 	for (seq, want) in [
 		(&b"\x1b[49;2u"[..], Key { shift: true, ..k("!", Some("!")) }),
 		(b"\x1b[49:33;2u", Key { shift: true, ..k("!", Some("!")) }),
+		(b"\x1b[49:64;2u", Key { shift: true, ..k("@", Some("@")) }),
+		(b"\x1b[49:13;2u", Key { shift: true, ..k("!", Some("!")) }),
+		(b"\x1b[49:133;2u", Key { shift: true, ..k("!", Some("!")) }),
 		(b"\x1b[47;2u", Key { shift: true, ..k("?", Some("?")) }),
 		(b"\x1b[97;2u", Key { shift: true, ..k("a", Some("A")) }),
 		(b"\x1b[97:65;2u", Key { shift: true, ..k("a", Some("A")) }),
@@ -45,6 +48,7 @@ fn associated_text_wins_and_named_keys_keep_it() {
 	for (seq, want) in [
 		(&b"\x1b[97;1;98u"[..], k("b", Some("b"))),
 		(b"\x1b[97;1;104:105u", k("a", Some("hi"))),
+		(b"\x1b[97;3;229u", Key { alt: true, ..k("å", Some("å")) }),
 		// Omitted text subparameter falls back to the base character.
 		(b"\x1b[97;1;u", k("a", Some("a"))),
 		// Explicit NUL (and other C0 controls) are filtered out of text, so
@@ -157,6 +161,9 @@ fn releases_guards_and_invalid_subparameters() {
 		b"\x1b[55296u",
 		b"\x1b[1114112u",
 		b"\x1b[128u",
+		b"\x1b[13;4294967296u",
+		b"\x1b[27;4294967296;13~",
+		b"\x1b[1 A",
 	] {
 		assert_splits(seq, &[]);
 	}

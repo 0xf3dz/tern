@@ -376,9 +376,14 @@ fn kitty(code: u32, shifted: Option<char>, mods: u32, text: Option<String>) -> O
 		return Some(Key::named(&format!("f{}", code - 57376 + 13)));
 	}
 	if code == 0 {
-		let t = text?;
-		let first = t.chars().next()?;
-		return Some(Key { text: Some(t), ..Key::typing(first) });
+		let mut t = text?;
+		t.retain(|c| !c.is_control());
+		// The modifier field, not the case of the committed text, reports Shift.
+		let name = match t.chars().next()? {
+			' ' => "space".into(),
+			c => c.to_lowercase().collect(),
+		};
+		return Some(Key { name, text: Some(t), ..Key::default() });
 	}
 	let base = match code {
 		57399..=57408 => char::from_digit(code - 57399, 10)?,
@@ -567,9 +572,11 @@ mod tests {
 		assert_eq!(key(b"\x1b[57399u"), k("0", Some("0")));
 		assert_eq!(key(b"\x1b[57413u"), k("+", Some("+")));
 		assert_eq!(key(b"\x1b[57415;2u"), Key { shift: true, ..k("=", Some("=")) });
+		assert_eq!(key(b"\x1b[0;65;65:66u"), k("a", Some("AB")));
 		assert_eq!(key(b"\x1b[57376u"), k("f13", None));
 		assert_eq!(key(b"\x1b[99;13u"), Key { ctrl: true, meta: true, ..k("c", None) });
 		let mut d = Decoder::default();
+		assert!(keys(&mut d, b"\x1b[0u\x1b[0;;13u").is_empty());
 		// Releases, lone modifiers and reports send nothing.
 		assert!(keys(&mut d, b"\x1b[97;1:3u\x1b[57441;2u\x1b[?9u\x1b[12;40R").is_empty());
 		// A sequence split across writes.
