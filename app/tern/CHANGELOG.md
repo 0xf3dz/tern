@@ -68,6 +68,7 @@ versions (`src/changelog.rs`).
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
 - A malformed TIFF image could crash Tern by running it out of memory
 - Emails with a stray slash inside a link or image tag never finished opening
+- A program in the terminal offering a drag with a malformed preview picture could crash Tern by running it out of memory
 
 #### Browser blocks
 
