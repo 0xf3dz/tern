@@ -8522,8 +8522,13 @@ mod hibernation {
 	#[test]
 	fn legacy_window_blocks_sleep_and_attaching_wakes_a_cold_pane() {
 		let dir = tempfile::tempdir().unwrap();
-		let command = format!("exec {CHAT_PROGRAM}");
+		let command = format!("printf %s \"$WAYLAND_DISPLAY\" > display\nexec {CHAT_PROGRAM}");
 		let (wakeup, mut daemon, _window, _) = sleepy_daemon(dir.path(), &command);
+		// A legacy tab can wake the pane, but not reuse a native window's
+		// display.
+		let display = dir.path().to_string_lossy().into_owned();
+		daemon.panes.get_mut(&7).unwrap().session_env =
+			Some(vec![(String::from("WAYLAND_DISPLAY"), display.clone())]);
 		let _legacy = hello_at(&mut daemon, 2, wire::HIBERNATE_LEVEL - 1);
 		assert!(daemon.sleep_blocker(7, false).is_some());
 		assert!(daemon.begin_hibernate(7).is_err());
@@ -8533,6 +8538,7 @@ mod hibernation {
 		let legacy = hello_at(&mut daemon, 3, wire::HIBERNATE_LEVEL - 1);
 		settle_sleep(&mut daemon, &wakeup);
 		assert!(daemon.panes[&7].sleep.is_awake());
+		assert_ne!(std::fs::read_to_string(dir.path().join("display")).unwrap(), display);
 		assert!(
 			heard(&legacy)
 				.iter()
@@ -8656,6 +8662,9 @@ mod hibernation {
 	fn retained_shell_wake_keeps_original_session_env() {
 		use std::collections::BTreeMap;
 
+		if stencil_os::user::is_elevated() {
+			return; // OSC resume is disabled for an elevated daemon.
+		}
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));

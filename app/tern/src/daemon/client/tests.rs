@@ -2626,6 +2626,26 @@ fn handshake_marks_native_only_when_opted_in_and_gates_session_env_on_level() {
 	};
 
 	let local = Identity::chain(vec![], Hop::new("me", Method::Local, "", "box", "me"));
+	if Identity::from_env().is_some_and(|id| id.acting().method != Method::Local) {
+		// Running the tests inside a remote Tern pane cannot confer native
+		// provenance.
+		let (hello, follow) = run(ClientKind::Window, true, wire::SESSION_ENV_LEVEL, local);
+		assert!(matches!(hello, Request::Hello { native: false, .. }), "{hello:?}");
+		assert!(follow.is_empty(), "{follow:?}");
+		// Exercise the local cases in a fresh process, not by mutating the test
+		// runner.
+		let status = std::process::Command::new(std::env::current_exe().unwrap())
+			.arg("--exact")
+			.arg(concat!(
+				"daemon::client::tests::handshake_marks_native_only_when_opted_in_and_",
+				"gates_session_env_on_level"
+			))
+			.env_remove(super::super::identity::IDENTITY_ENV)
+			.status()
+			.unwrap();
+		assert!(status.success(), "{status}");
+		return;
+	}
 	let remote = Identity::chain(
 		vec![],
 		Hop::new("alice@github", Method::Tailscale, "100.64.0.2", "box", "alice"),

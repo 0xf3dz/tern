@@ -425,8 +425,7 @@ pub(super) struct Frozen {
 /// untouched).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum WakeEnv {
-	/// Internal wake or verified native caller without a new snapshot: reuse
-	/// the pane's saved `session_env`.
+	/// A verified native caller without a new snapshot reuses the pane's own.
 	#[default]
 	Keep,
 	/// Non-native caller (such as a browser tab or remote peer): do not inherit
@@ -1958,9 +1957,10 @@ impl Daemon {
 		self.emit(&Event::PaneHibernated { pane });
 		self.sync_panes();
 		self.update_sleep_state(pane);
-		if wake || self.legacy_viewer() {
-			let env = if wake { wake_env } else { WakeEnv::Keep };
-			let _ = self.wake_with(pane, env);
+		if wake {
+			let _ = self.wake_with(pane, wake_env);
+		} else if self.legacy_viewer() {
+			let _ = self.wake(pane);
 		}
 	}
 
@@ -2079,9 +2079,10 @@ impl Daemon {
 		self.wake_with(pane, wake_env)
 	}
 
-	/// Wakes a pane, or schedules the wake immediately after shutdown.
+	/// Wakes a pane for a legacy viewer, now or immediately after shutdown.
+	/// A viewer from before hibernation cannot attest to a native session.
 	pub(super) fn wake(&mut self, pane: u64) -> Result<(), String> {
-		self.wake_with(pane, WakeEnv::Keep)
+		self.wake_with(pane, WakeEnv::Strip)
 	}
 
 	/// [`Self::wake`], using `wake_env` if a fresh process is spawned.
