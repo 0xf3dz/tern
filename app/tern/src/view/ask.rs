@@ -1117,7 +1117,6 @@ mod tests {
 	#[cfg(native)]
 	fn closing_another_tab_with_the_phone_drawer_open_keeps_the_alert_on_screen() {
 		let mut app = sleeping(ConfirmClose::RunningPrograms);
-		app.session.set_wake(stencil_thread::Wake::Noop);
 		let target = app.session.tab().expect("busy tab").id;
 		let other = app.session.new_space(Some(String::from("Other")));
 		app.ui.set_viewport(390.0, 844.0, 3.0);
