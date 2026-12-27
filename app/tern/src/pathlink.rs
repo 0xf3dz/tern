@@ -131,7 +131,9 @@ fn windows_root(path: &str) -> Option<(&str, &str)> {
 	}
 	if path.starts_with(r"\\") {
 		let end = |from: usize| path[from..].find(sep).map_or(path.len(), |at| from + at);
-		let server = end(2);
+		// A verbatim share has the same server and share after its longer prefix.
+		let unc = r"\\?\UNC\";
+		let server = end(if path.starts_with(unc) { unc.len() } else { 2 });
 		let share = if server < path.len() {
 			end(server + 1)
 		} else {
@@ -807,6 +809,8 @@ mod tests {
 			(r"C:\Users", Some(r"C:\")),
 			(r"C:\", None),
 			(r"\\box\share", None),
+			(r"\\?\UNC\box\share\src", Some(r"\\?\UNC\box\share\")),
+			(r"\\?\UNC\box\share", None),
 		] {
 			assert_eq!(parent(Path::new(path)), expected.map(Path::new), "{path}");
 		}
