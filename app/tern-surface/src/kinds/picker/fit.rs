@@ -55,7 +55,8 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		let composer = composer.filter(|&c| ui.contains(c) && ui.is_attached(c));
 		let caret = caret.filter(|&c| ui.contains(c) && ui.is_attached(c));
 		ui.toggle_class(root, "at-composer", composer.is_some());
-		// Choose a side for the held height, so filtering cannot flip it.
+		// Choose a side for the held height, so filtering or a slider that
+		// goes cannot flip it.
 		let held = if ps.hold_h == 0.0 && limit.is_some() {
 			fitted_height(ui, root, dom, ps, zoom)
 		} else {
@@ -175,14 +176,14 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	}
 	// An md sheet is as tall as its chrome and rows (CSS caps it): a short
 	// list is not a mostly empty sheet. While a query narrows the rows, and
-	// once another scope or tab shows, a centered sheet keeps its height, so
-	// typing or switching does not make it jump. A sheet anchored to the
-	// composer hugs its rows (its edge by the composer stays, the height
-	// eases) and is placed for the height held.
+	// once another scope or tab shows or the level slider goes, a centered
+	// sheet keeps its height, so typing or switching does not make it jump. A
+	// sheet anchored to the composer hugs its rows (its edge by the composer
+	// stays, the height eases) and is placed for the height held.
 	let mut resized = false;
 	if md {
 		let fit = fitted_height(ui, root, dom, ps, zoom);
-		ps.hold_h = if ps.filtering || ps.rescoped {
+		ps.hold_h = if ps.filtering || ps.reshaped {
 			fit.max(ps.hold_h)
 		} else {
 			fit

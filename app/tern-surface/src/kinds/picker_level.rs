@@ -171,6 +171,11 @@ pub fn mount(cx: &mut Cx<'_>, sheet: NodeId, before: NodeId, picker: &str) -> Le
 }
 
 impl Level {
+	/// Whether the slider shows: it hides without steps.
+	pub const fn shown(&self) -> bool {
+		!self.steps.is_empty()
+	}
+
 	/// The last step's index (0 for one step).
 	const fn last(&self) -> usize {
 		self.steps.len().saturating_sub(1)

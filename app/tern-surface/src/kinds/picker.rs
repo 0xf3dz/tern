@@ -998,15 +998,16 @@ struct PickerState {
 	/// sheet.
 	popup_rows:   Option<u8>,
 	/// The tallest height an md sheet's chrome and rows asked for while a
-	/// query or another scope or tab narrowed them (what they ask for now
-	/// otherwise): a centered sheet keeps it, an anchored one is placed for
-	/// it, so narrowing rows never moves it to the composer's other side.
+	/// query, another scope or tab or a slider that went narrowed them (what
+	/// they ask for now otherwise): a centered sheet keeps it, an anchored one
+	/// is placed for it, so shrinking never moves it to the composer's other
+	/// side.
 	hold_h:       f32,
 	/// A query is narrowing the rows ([`hold_h`](Self::hold_h)).
 	filtering:    bool,
-	/// The scope or tab moved since the sheet opened: like a query, a
-	/// smaller set of rows holds [`hold_h`](Self::hold_h).
-	rescoped:     bool,
+	/// The scope or tab moved or the level slider went since the sheet
+	/// opened: like a query, a smaller sheet holds [`hold_h`](Self::hold_h).
+	reshaped:     bool,
 	/// The program's query and caret (UTF-16) as drawn, while the picker
 	/// has a search.
 	query:        Option<(String, Option<usize>)>,
