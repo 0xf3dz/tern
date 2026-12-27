@@ -696,6 +696,7 @@ impl FileView {
 	/// The block now shows another file: drops the views and what they
 	/// showed (the status follows from the host).
 	pub fn reset(&mut self, ui: &mut UiDocument) {
+		self.close_contents(ui);
 		if let Some(code) = self.views.code.take() {
 			ui.remove(code.root());
 		}
@@ -854,9 +855,9 @@ impl FileView {
 	}
 
 	/// Whether keyboard focus is where typing goes in this block: the shown
-	/// view (or Compare), or a field of the block (location, find). A
-	/// toolbar button that took focus with a click does not count: the
-	/// keys go back to the text.
+	/// view (or Compare), its Contents list, or a field of the block
+	/// (location, find). A toolbar button that took focus with a click does
+	/// not count: the keys go back to the text.
 	pub fn holds_focus(&self, ui: &UiDocument) -> bool {
 		let Some(f) = ui.focused() else {
 			return false;
@@ -869,7 +870,7 @@ impl FileView {
 		if !within(self.root) {
 			return false;
 		}
-		if ui.closest(f, "input,textarea").is_some() {
+		if ui.closest(f, "input,textarea").is_some() || self.contents_focused(ui) {
 			return true;
 		}
 		let shown = match self.mode {

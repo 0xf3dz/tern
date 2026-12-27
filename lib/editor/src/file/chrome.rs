@@ -330,6 +330,12 @@ impl FileView {
 				self.show_document_text(ui, doc);
 			}
 			self.tick_data(ui, Some(doc));
+			if self.contents.is_some() {
+				let head = self.text_selection(ui).map(|(sel, _)| sel.head);
+				if let Some(contents) = &mut self.contents {
+					contents.sync(ui, doc, head, &self.waker);
+				}
+			}
 		} else {
 			self.tick_data(ui, None);
 		}
@@ -565,6 +571,7 @@ impl FileView {
 		}
 		ui.set_attr(self.root, "data-kind", kind_name(spec.kind));
 		ui.set_attr(self.root, "data-mode", spec.mode.name());
+		self.sync_contents_button(ui);
 		ui.toggle_class(self.head.tools, "ed-off", !spec.tools);
 		self.head.fitting.widths = None;
 		self.sync_mode_toggle(ui, spec, &self.head.mode_keys);

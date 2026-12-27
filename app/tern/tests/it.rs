@@ -23,6 +23,7 @@ mod git_review_cursor;
 mod host_toggles;
 mod language_list;
 mod lightbox_phone;
+mod markdown_contents;
 mod math_input;
 mod mission_blocks;
 mod monochrome;
