@@ -802,7 +802,9 @@ impl View {
 		// the same reply below history that arrived above it), so the window
 		// the engine wants is still the previous clip's. Mounting it would
 		// drop what shows, only to mount it anew once that placement lands.
-		if (synced || st.transcript.fill.replacing || ui.items_pending(st.regions[0]))
+		// A view with nothing mounted yet has nothing to drop.
+		let shows = !ui.children(st.regions[0]).is_empty();
+		if (synced || st.transcript.fill.replacing || shows && ui.items_pending(st.regions[0]))
 			&& ui.needs_flush()
 		{
 			return true;

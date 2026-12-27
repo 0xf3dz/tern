@@ -118,7 +118,7 @@ fn other_presses_on_a_file_path_stay_the_terminals() {
 	assert_eq!(window.opened(), none, "a double click");
 	assert_eq!(window.selected(), main, "it selects the path");
 
-	for line in [&format!("down {AT}"), "move 120 58", "up 120 58"] {
+	for line in [&format!("down {AT}"), "move 90 58", "up 90 58"] {
 		window.run(line);
 	}
 	assert_eq!(window.opened(), none, "a drag");

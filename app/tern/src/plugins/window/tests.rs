@@ -1379,7 +1379,7 @@ fn a_queued_event_drains_and_returns_to_idle_without_listeners() {
 		app.plugins.registry.live = live;
 		let first = app.session.focus_id().expect("the first pane");
 		app.session.split(crate::layout::Axis::Row);
-		app.poll();
+		let _ = poll(&mut app);
 		app.session.focus(first);
 		assert!(!app.session.plugin.events.is_empty(), "the focus is queued");
 		schedule_poll(&mut app);

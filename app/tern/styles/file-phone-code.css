@@ -13,7 +13,9 @@
 		/* Find beside rendered Markdown or inside a hex or PDF view isn't
 	   editing. Only a dock in the shown view takes the pill's place. */
 		.ed.touch:has(> .ed-body > .ed-findhost:not(.ed-off) > .find-bar.dock.on) > .ed-bar,
-		.ed.touch:has(> .ed-body > :is(.ed-hex, .ed-pdf):not(.ed-off) > .ed-findhost > .find-bar.dock.on)
+		.ed.touch:has(
+				> .ed-body > :is(.ed-hex, .ed-pdf):not(.ed-off) > .ed-findhost > .find-bar.dock.on
+			)
 			> .ed-bar {
 			display: none;
 		}
