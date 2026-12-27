@@ -605,7 +605,9 @@ class Plain {
                this.headed(
                   prop(phase, 'title'),
                   list(phase, 'items').map(item => {
-                     return `[${CHECK_MARKS[prop(item, 'status')] ?? ' '}] ${prop(item, 'text')}`;
+                     const status = prop(item, 'status');
+                     const mark = Object.hasOwn(CHECK_MARKS, status) ? CHECK_MARKS[status] : ' ';
+                     return `[${mark}] ${prop(item, 'text')}`;
                   })
                )
             );

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { html, node, Node, plain, span, ui, View, type Renderable } from '../src/index.js';
 import { bar, sparkline } from '../src/plain.js';
+import { Surface } from '../src/surface.js';
 
 /** A node (or span) as JSON without ids. */
 function json(value: unknown): unknown {
@@ -507,6 +508,26 @@ describe('plain', () => {
       const long = sparkline(Array.from({ length: 1_000_000 }, (_, i) => i % 8));
       expect(long.length).toBe(1_000_000);
       expect(long.slice(0, 8)).toBe('▁▂▃▄▅▆▇█');
+   });
+   test('names every object inherits are no handler, slot or prop', () => {
+      const link = { send: () => {}, dropped: () => {}, credits: () => 4 };
+      const surface = new Surface(link, 's1', { listen: true });
+      const seen: string[] = [];
+      surface.render(ui.button({ key: 'b', onAction: { ok: () => void seen.push('ok') } }, 'OK'));
+      const act = (name: string) =>
+         surface.dispatch({ ev: 'action', sf: 's1', id: 'main.b', act: name, raw: {} });
+      for (const name of ['__proto__', 'toString', 'constructor']) {
+         expect(act(name)).toBeUndefined();
+      }
+      act('ok')?.();
+      expect(seen).toEqual(['ok']);
+
+      expect(node('toString', { head: 'x' }, [ui.text('y')]).children).toHaveLength(1);
+      expect(() => node('toString', { head: ui.text('x') })).toThrow("can't be a prop value");
+      const before = View.from(node('col', { toString: 'x' }));
+      expect(before.ops(View.from(node('col')), 's1')).toEqual([
+         ['set', 'main.0', { toString: null }],
+      ]);
    });
    test('ansi loses escapes with intermediate and private final bytes', () => {
       // `tput sgr0` (`ESC ( B`), the keypad modes `less` sets (`ESC =`, `ESC >`),
