@@ -459,8 +459,8 @@ impl Session {
 		else {
 			return;
 		};
-		self.inbox.entries.remove(index);
-		self.remark(std::iter::once(pane));
+		let entry = self.inbox.entries.remove(index);
+		self.remark(std::iter::once((pane, entry.alert)));
 	}
 
 	fn record_as(&mut self, pane: u64, alert: Alert, kind: Kind, detail: Option<String>) {
@@ -487,17 +487,17 @@ impl Session {
 
 	/// Drops the inbox entry numbered `seq` (its pane keeps any other).
 	pub fn dismiss_entry(&mut self, seq: u64) {
-		let Some(pane) = self
+		let Some(changed) = self
 			.inbox
 			.entries()
 			.iter()
 			.find(|e| e.seq == seq)
-			.map(|e| e.pane)
+			.map(|e| (e.pane, e.alert))
 		else {
 			return;
 		};
 		self.inbox.dismiss(seq);
-		self.remark(std::iter::once(pane));
+		self.remark(std::iter::once(changed));
 	}
 
 	/// Takes the entries numbered in `seqs` out of the inbox, their panes'
@@ -505,7 +505,7 @@ impl Session {
 	/// [`Self::restore_entries`] (Undo).
 	pub fn take_entries(&mut self, seqs: &[u64]) -> Vec<Entry> {
 		let taken = self.inbox.take(seqs);
-		self.remark(taken.iter().map(|e| e.pane));
+		self.remark(taken.iter().map(|e| (e.pane, e.alert)));
 		taken
 	}
 
@@ -524,9 +524,9 @@ impl Session {
 			clippy::needless_collect,
 			reason = "`alive` moves into the inbox before the panes are remarked"
 		)]
-		let panes: Vec<u64> = alive.iter().map(|e| e.pane).collect();
+		let changed: Vec<(u64, Alert)> = alive.iter().map(|e| (e.pane, e.alert)).collect();
 		self.inbox.restore(alive);
-		self.remark(panes.into_iter());
+		self.remark(changed.into_iter());
 	}
 
 	/// Mutes tab `tab`'s alerts (`on`), taking its entries out (returned, for
@@ -548,11 +548,17 @@ impl Session {
 		self.take_entries(&seqs)
 	}
 
-	/// Marks `panes` by their entries ([`Inbox::mark`]).
-	fn remark(&mut self, panes: impl Iterator<Item = u64>) {
-		for pane in panes {
+	/// Marks the panes of the entries that came or went (`changed`: pane and
+	/// alert) by the entries they have now ([`Inbox::mark`]).
+	fn remark(&mut self, changed: impl Iterator<Item = (u64, Alert)>) {
+		for (pane, alert) in changed {
 			let mark = self.inbox.mark(pane);
 			if let Some(p) = self.pane_mut(pane) {
+				// A bell never decides over another mark, which a pane moved in
+				// from another window has without an entry.
+				if alert == Alert::Bell && p.signals.alert.is_some_and(|a| a != Alert::Bell) {
+					continue;
+				}
 				p.signals.alert = mark;
 			}
 		}
