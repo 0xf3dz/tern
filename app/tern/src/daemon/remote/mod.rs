@@ -233,12 +233,13 @@
 //!   a name the password database answers under another spelling admits
 //!   nobody). `authorized_keys` entries with options Tern cannot enforce
 //!   (`command=`, `from=`, `restrict`, `expiry-time=`, `no-pty`, …) are ignored
-//!   rather than widened; the system service reads a user's `authorized_keys`
-//!   only if it, `.ssh` and the home are the user's (or root's) and writable by
-//!   nobody else — a group of the user's alone counts as nobody, as for
-//!   Debian's sshd ([`stencil_os::strict`]) — checking each as opened with no
-//!   symlinks below the home, so nothing can be swapped in between check and
-//!   read.
+//!   rather than widened, and one with `no-port-forwarding` logs in with
+//!   nothing forwarded, whatever the policy's `forward` says; the system
+//!   service reads a user's `authorized_keys` only if it, `.ssh` and the home
+//!   are the user's (or root's) and writable by nobody else — a group of the
+//!   user's alone counts as nobody, as for Debian's sshd
+//!   ([`stencil_os::strict`]) — checking each as opened with no symlinks below
+//!   the home, so nothing can be swapped in between check and read.
 //! - **Spoofed tailnet sources**: Tailscale identities count only when the
 //!   policy turns them on and the connection was addressed to this host's
 //!   tailnet address on the Tailscale interface — told by its name, or on macOS

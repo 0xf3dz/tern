@@ -1240,7 +1240,8 @@ fn a_bound_proof_logs_in_at_once_and_only_on_its_own_connection() {
 /// A browser block's connection through the host: the page proxy on the
 /// client's machine takes a `CONNECT` carrying its credentials, the host
 /// connects to a TCP echo server on its loopback and bytes go round
-/// trip; a host whose policy forwards nothing says so in its
+/// trip; a host whose policy forwards nothing, or whose
+/// `authorized_keys` says `no-port-forwarding` of the key, says so in its
 /// acceptance, ends the `CONNECT` without an answer (a network error to
 /// the engine) and tells a plain `http://` request its reason, and a
 /// request without the proxy's credentials is asked for them. With
@@ -1289,9 +1290,19 @@ fn a_page_proxy_tunnels_to_a_tcp_server_through_the_host_as_its_policy_allows() 
 				});
 			}
 		});
-		for forward in [Forward::Any, Forward::Off] {
+		// The policy's `forward`, the key's options and what they come to.
+		for (policy, options, forward) in [
+			(Forward::Any, "", Forward::Any),
+			(Forward::Off, "", Forward::Off),
+			(Forward::Any, "no-port-forwarding ", Forward::Off),
+		] {
 			let dir = tempfile::tempdir().expect("tmp");
-			let (server, host) = forwarding(dir.path(), &listed, forward);
+			let (server, host) = forwarding(dir.path(), &listed, policy);
+			std::fs::write(
+				dir.path().join("authorized_keys"),
+				format!("{options}{}\n", listed.openssh()),
+			)
+			.expect("authorized_keys");
 			let pinned = host.fingerprint().to_owned();
 			let endpoint = Endpoint::server(
 				tls::server_config(&host, &profile::tls(IDLE, true)).expect("config"),
@@ -1307,7 +1318,7 @@ fn a_page_proxy_tunnels_to_a_tcp_server_through_the_host_as_its_policy_allows() 
 				let Ok(mut admitted) = preauth(&server, Arriving::from(incoming)).await else {
 					panic!("not logged in");
 				};
-				let forward = server.forward();
+				let forward = server.forward(&admitted.authed);
 				let accepted = ServerMsg::Accepted {
 					identity: admitted.authed.identity.clone(),
 					compress: Codec::None,
@@ -1514,7 +1525,7 @@ fn a_remote_pages_localhost_loads_from_the_host_only_through_its_gate() {
 			proto::write_msg(&mut admitted.send, &accepted)
 				.await
 				.expect("accepted");
-			let _ = tunnel::accept(&admitted.conn, server.forward()).await;
+			let _ = tunnel::accept(&admitted.conn, server.forward(&admitted.authed)).await;
 		};
 		let browse = async {
 			let conn = dial(&client, &pinned, addr).await;
