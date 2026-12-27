@@ -2833,6 +2833,12 @@ vi = "không thể chạy {program}: {source}"
 zh-Hans = "无法运行 {program}：{source}"
 zh-Hant = "無法執行 {program}：{source}"
 
+[error.invalid-undo-ref]
+en = "Undo branch names and commit IDs must not contain line breaks or NUL characters"
+
+[error.option-like-operand]
+en = "Git names and revisions must not start with a dash"
+
 [error.undo-moved-branch]
 en = "kept {branch}: it has moved since it was created"
 ar = "أُبقي الفرع {branch} لأن مرجعه تغيّر منذ إنشائه"

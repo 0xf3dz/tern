@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Local and remote Git operations no longer interpret branch names or revisions as command options, and Git Undo rejects malformed ref records
+
 ## 1.0.4
 
 ### Added
