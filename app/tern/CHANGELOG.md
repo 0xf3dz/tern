@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Edit Cell reports an error for deeply nested XML instead of crashing Tern
+
 ## 1.0.4
 
 ### Added
