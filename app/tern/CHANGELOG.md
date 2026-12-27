@@ -171,6 +171,7 @@ versions (`src/changelog.rs`).
 
 - Plugins and SDK apps could get the wrong characters from Shift, the numeric keypad or accents
 - Plugins could miss finished agents, focus changes and closed panes, or hear of them late
+- Plugin blocks from a remote host could stay blank after reconnecting if the plugin was updated meanwhile
 - Go SDK apps could hang or use a full CPU core once their input closed
 
 #### macOS
