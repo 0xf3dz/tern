@@ -3721,7 +3721,7 @@ fn path_atlas_respects_antialias_off() {
 	);
 }
 
-/// Drawing curved, diagonal, stroked, EvenOdd, and subpixel paths again and
+/// Drawing curved, diagonal, stroked, even-odd, and subpixel paths again and
 /// again, from the mono atlas where the device caches them there, must not
 /// visibly change pixel coverage compared to cold GPU `path_cov` rendering.
 #[cfg_attr(not(target_os = "macos"), test)]

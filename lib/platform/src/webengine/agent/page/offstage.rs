@@ -79,7 +79,7 @@ impl Offstage {
 		self.cancel()
 	}
 
-	fn drained(&self) -> Option<Stage> {
+	const fn drained(&self) -> Option<Stage> {
 		let Stage::Draining { restore } = self.stage.get() else {
 			return None;
 		};

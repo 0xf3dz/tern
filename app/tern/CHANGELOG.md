@@ -38,10 +38,15 @@ versions (`src/changelog.rs`).
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
 - In many themes, running dots, timers and progress are blue or cyan instead of orange, so they no longer look like warnings
+- Terminals use less memory for their scrollback, most of all when it holds many links
 
 #### iOS & Android
 
 - On Android, scrolling and dragging follow your finger more closely
+
+#### macOS
+
+- Browser blocks parked by scripts keep running without sending every frame to the window
 
 #### omp & agent chats
 
@@ -108,12 +113,6 @@ versions (`src/changelog.rs`).
 - An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
 - A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
-
-### Changed
-
-#### macOS
-
-- Browser blocks parked by scripts keep running without sending every frame to the window
 
 ## 1.0.5
 

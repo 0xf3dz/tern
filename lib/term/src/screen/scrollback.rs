@@ -938,7 +938,7 @@ impl Scrollback {
 
 	/// Whether an idle scrollback has nothing left to collect or give back.
 	#[cfg(all(test, unix))]
-	pub(crate) fn is_collected(&self) -> bool {
+	pub(crate) const fn is_collected(&self) -> bool {
 		self.pending.is_empty() && self.spares.len() <= PAGE
 	}
 

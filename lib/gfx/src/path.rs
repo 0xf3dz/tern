@@ -285,7 +285,7 @@ pub fn quantize_path_translation(
 }
 
 #[derive(Debug)]
-pub(crate) struct PathAtlasRequest {
+pub struct PathAtlasRequest {
 	pub key:    PathAtlasKey,
 	pub path:   Path,
 	pub rule:   FillRule,
@@ -300,7 +300,7 @@ pub(crate) struct PathAtlasRequest {
 /// across frames are queued for rasterization; offscreen and continuously
 /// animating paths never occupy atlas slots.
 #[derive(Debug, Default)]
-pub(crate) struct PathAtlasQueue {
+pub struct PathAtlasQueue {
 	seen_prev:  HashSet<PathShapeKey>,
 	seen_curr:  HashSet<PathShapeKey>,
 	seen_frame: u64,
@@ -323,7 +323,7 @@ impl PathAtlasQueue {
 
 	/// Records a visibly drawn cold path and queues rasterization once the
 	/// same shape was already drawn visibly in an earlier frame.
-	#[expect(clippy::too_many_arguments)]
+	#[expect(clippy::too_many_arguments, reason = "a path draw's fields")]
 	pub(crate) fn note_visible_miss(
 		&mut self,
 		key: PathAtlasKey,

@@ -118,7 +118,7 @@ impl Screen {
 
 	/// Whether the scrollback has nothing left for [`Screen::poll_history`].
 	#[cfg(all(test, unix))]
-	pub(crate) fn history_collected(&self) -> bool {
+	pub(crate) const fn history_collected(&self) -> bool {
 		self.scroll.history.is_collected()
 	}
 

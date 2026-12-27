@@ -19,6 +19,11 @@ thread_local! {
 /// to pay.
 const MIN_BLIT_CORE: f32 = 65536.0;
 
+/// What [`Canvas::trim_to_clips_ext`] leaves of a draw: up to two clips
+/// ([`NONE`] for none) its shader still evaluates, a fractional square clip
+/// with its data index, and the trimmed bounds.
+type ClipTrim = (u32, u32, Option<(Rect, u32)>, Rect);
+
 /// Changes a glyph item's damage identity when its opaque backing changes.
 pub(super) fn lcd_hash(hash: u64, surf: &Surf, cmd: &Cmd) -> u64 {
 	cfg_select! {
@@ -582,8 +587,7 @@ impl Canvas {
 	}
 
 	/// Extended clip trimmer allowing up to 2 rounded/fractional-square clips
-	/// (when `allow_extra` is true) or 1 fractional square clip, returned as
-	/// its rect and data index.
+	/// (when `allow_extra` is true) or 1 fractional square clip.
 	fn trim_to_clips_ext(
 		&self,
 		surf: &Surf,
@@ -591,7 +595,7 @@ impl Canvas {
 		bounds: Rect,
 		allow_extra: bool,
 		vertical_fade: bool,
-	) -> Option<(u32, u32, Option<(Rect, u32)>, Rect)> {
+	) -> Option<ClipTrim> {
 		let mut first = NONE;
 		let mut second = NONE;
 		let mut frac: Option<(Rect, u32)> = None;
@@ -624,13 +628,11 @@ impl Canvas {
 					}
 				}
 			} else if first == NONE {
+				first = clip;
 				if let Some((_, frac_clip)) = frac.take() {
 					// Promote the previously seen fractional square clip into the
 					// second clip slot so both clip orders narrow cleanly.
-					first = clip;
 					second = frac_clip;
-				} else {
-					first = clip;
 				}
 			} else if allow_extra && second == NONE {
 				second = clip;
