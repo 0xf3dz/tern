@@ -1329,6 +1329,10 @@ pub(in crate::view) mod tests {
 		let (sub, spoken) = bar_tab(&app);
 		assert_eq!(sub, "Running the tests");
 		assert!(spoken.ends_with(", Running the tests"), "{spoken:?}");
+		inbox.push(b"output");
+		app.session.poll();
+		app.render_screens();
+		assert_eq!(bar_tab(&app), (sub, spoken), "output alone changes no line");
 		app.session.settings.tabs = TabOrientation::Vertical;
 
 		let blocked = "\x1b]7501;state=blocked:kind=permission:app=omp\x07";
@@ -1387,6 +1391,52 @@ pub(in crate::view) mod tests {
 		label.text().expect("text").into_owned()
 	}
 
+	/// A step or a notification of any length, whatever it hides, reaches
+	/// the side tab and its label as one clean line of a bounded length.
+	#[test]
+	fn a_long_disguised_step_or_notification_is_cut_and_cleaned() {
+		let settings =
+			Settings { tabs: TabOrientation::Vertical, tab_activity: true, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		let id = app.session.focus_id().expect("a pane");
+		app.session.split(crate::layout::Axis::Row);
+		let (inbox, _written) = crate::session::tests::heard_pane(&mut app.session, id);
+		let disguised =
+			|lead: &str| format!("{lead}\u{202e}\u{2066}\r\n\u{7}{}", "long words ".repeat(1000));
+		let check = |app: &Tern, lead: &str| {
+			let lines = activity_lines(app);
+			let [line] = &lines[..] else {
+				panic!("one line, not {}", lines.len())
+			};
+			assert!(line.starts_with(&format!("{lead} long words long")), "{line:?}");
+			assert!(line.ends_with('…'), "{line:?}");
+			assert!(line.len() <= crate::attention::LINE_LIMIT, "{} bytes", line.len());
+			let hidden = |c: char| c.is_control() || stencil_term::status::invisible(c);
+			assert!(!line.contains(hidden), "{line:?}");
+			let label = row_label(app);
+			assert!(label.ends_with(&format!(", {line}")), "{label:?}");
+			assert!(!label.contains(hidden), "{label:?}");
+		};
+
+		let tsp = |verb: &str, body: serde_json::Value| format!("\x1b_tsp;{verb};{body}\x1b\\");
+		let open = tsp("o", serde_json::json!({"id": "s1", "mode": "inline", "role": "omp.session"}));
+		let step = disguised("Reading");
+		let dock = serde_json::json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "label", "k": "shimmer", "p": {"role": "omp.working.label", "text": step}},
+		]}]]);
+		let dock = tsp("f", serde_json::json!({"sf": "s1", "s": 1, "ops": dock}));
+		inbox.push(format!("{open}{dock}\x1b]7501;state=working:app=omp\x07").as_bytes());
+		app.session.poll();
+		app.render();
+		check(&app, "Reading");
+
+		let notice = disguised("Allow edit?");
+		app.session
+			.record(id, crate::session::Alert::Waiting, notice);
+		app.render();
+		check(&app, "Allow edit?");
+	}
+
 	/// With no text from the agent the side tab words its state, which its
 	/// label speaks once; Rail keeps its state and directory.
 	#[test]
@@ -1394,7 +1444,7 @@ pub(in crate::view) mod tests {
 		let settings =
 			Settings { tabs: TabOrientation::Vertical, tab_activity: true, ..Settings::default() };
 		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
-		app.session.tabs[0].name = Some(String::from("build"));
+		app.session.rename_tab(Some("build"));
 
 		print(&mut app, b"\x1b]7501;state=blocked:kind=permission:app=omp\x07");
 		assert_eq!(activity_lines(&app), ["Needs approval"]);
@@ -1420,7 +1470,7 @@ pub(in crate::view) mod tests {
 		let settings =
 			Settings { tabs: TabOrientation::Vertical, tab_activity: true, ..Settings::default() };
 		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
-		app.session.tabs[0].name = Some(String::from("build"));
+		app.session.rename_tab(Some("build"));
 		let other = app.session.focus_id().expect("a pane");
 		app.session.split(crate::layout::Axis::Row);
 		let focused = app.session.focus_id().expect("a pane");
@@ -1433,6 +1483,10 @@ pub(in crate::view) mod tests {
 
 		print_to(&mut app, other, b"\x1b]7501;state=blocked:kind=question\x07");
 		assert_eq!(activity_lines(&app), ["Has a question"]);
+
+		// Progress (OSC 9;4) that paused marks the tab but asks nothing.
+		print_to(&mut app, other, b"\x1b]9;4;4;50\x07");
+		assert_eq!(activity_lines(&app), ["Focused"]);
 
 		// A plain command's failure marks the tab but has nothing to say.
 		print_to(&mut app, other, b"");

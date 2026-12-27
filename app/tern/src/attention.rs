@@ -9,6 +9,8 @@
 //! that answers it from outside its own buttons ([`Approval::event`]): a
 //! notification's, or a phone's Lock Screen through the daemon.
 
+use std::ops::ControlFlow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use stencil_term::{
@@ -170,22 +172,56 @@ pub fn line_hash(records: &Records) -> u64 {
 	stencil_hash::hash((records.reported(), works_silently(records), read))
 }
 
-/// `text` on one line: whitespace and control characters collapsed to single
-/// spaces, invisible formatting dropped, as status reports arrive.
-pub fn one_line(text: &str) -> String {
-	let mut line = String::with_capacity(text.len());
-	let mut gap = false;
-	for c in text.chars().filter(|&c| !invisible(c)) {
-		if c.is_whitespace() || c.is_control() {
-			gap = !line.is_empty();
-			continue;
+/// Most bytes of a [`OneLine`], as of a status report's message: a notice and
+/// a chat's text have no such limit of their own.
+pub(crate) const LINE_LIMIT: usize = 2048;
+
+/// Text on one line, taken piece by piece: whitespace and control characters
+/// collapsed to single spaces, invisible formatting dropped, as status reports
+/// arrive, and cut with `…` at [`LINE_LIMIT`].
+#[derive(Default)]
+pub struct OneLine {
+	text: String,
+	/// A space goes before the next character.
+	gap:  bool,
+}
+
+impl OneLine {
+	/// Adds `text`; breaks once the line is full, after which it takes no
+	/// more.
+	pub fn push(&mut self, text: &str) -> ControlFlow<()> {
+		self
+			.text
+			.reserve(text.len().min(LINE_LIMIT - self.text.len()));
+		for c in text.chars().filter(|&c| !invisible(c)) {
+			if c.is_whitespace() || c.is_control() {
+				self.gap = !self.text.is_empty();
+				continue;
+			}
+			let gap = std::mem::take(&mut self.gap);
+			if self.text.len() + usize::from(gap) + c.len_utf8() > LINE_LIMIT - '…'.len_utf8() {
+				self.text.push('…');
+				return ControlFlow::Break(());
+			}
+			if gap {
+				self.text.push(' ');
+			}
+			self.text.push(c);
 		}
-		if std::mem::take(&mut gap) {
-			line.push(' ');
-		}
-		line.push(c);
+		ControlFlow::Continue(())
 	}
-	line
+
+	/// The line.
+	pub fn finish(self) -> String {
+		self.text
+	}
+}
+
+/// `text` as [`OneLine`].
+pub fn one_line(text: &str) -> String {
+	let mut line = OneLine::default();
+	let _ = line.push(text);
+	line.finish()
 }
 
 /// A status report's task label and message for inboxes and notifications;

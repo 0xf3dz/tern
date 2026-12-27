@@ -124,8 +124,8 @@ impl Reaction for Tabbar {
 	const SHEET: Option<(&'static str, &'static Sheet)> = Some(("tn-tabbar", &TABS));
 	const SKINS: &'static [Sheet] = &[super::hosts::HOSTS];
 
-	fn react(app: &mut Tern, _: NodeId, _: &(), _: Change) {
-		sync(app);
+	fn react(app: &mut Tern, _: NodeId, (): &(), change: Change) {
+		sync_for(app, change);
 	}
 }
 
@@ -337,12 +337,17 @@ enum Reveal {
 /// space's, the phone's drawer every session's); a plugin's
 /// `tern.chrome.tab_title` titles them where it gives one.
 pub fn tab_rows(app: &Tern, space: u64) -> Vec<TabRow> {
-	rows_in(app, space, &picked(app))
+	rows_in(app, space, &picked(app), &[])
 }
 
-fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
+/// `painted`: the buttons whose painted text of a program still holds
+/// ([`tabrow::said`]).
+fn rows_in(app: &Tern, space: u64, picked: &[u64], painted: &[(u64, NodeId)]) -> Vec<TabRow> {
 	let (s, plugins) = (&app.session, &app.plugins);
 	let layout = super::shell::layout(app);
+	// Only Rail shows the second line a program's text takes, and vertical
+	// tabs hide Rail's.
+	let second_line = layout == Some(Layout::Rail) && !super::vtabs::vertical(app);
 	let flat = layout.is_some_and(|layout| !layout.tab_icons());
 	s.tabs
 		.iter()
@@ -367,12 +372,12 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 				}
 			});
 			let deck = Deck::of(s, t);
-			// Only Rail shows the second line this takes, and already words
-			// the state there.
-			let said = (layout == Some(Layout::Rail))
-				.then(|| tabrow::Line::of(s, &deck))
-				.flatten()
-				.filter(|line| line.own);
+			let said = second_line
+				.then(|| match painted.iter().find(|(id, _)| *id == t.id) {
+					Some(&(_, root)) => tabrow::said(&app.ui, root).map(str::to_owned),
+					None => tabrow::Line::said(s, &deck),
+				})
+				.flatten();
 			// Labels and flat faces share block order. The deck already
 			// computed every leaf's card; only floats and sheets need new ones.
 			let extra = !t.pips.is_empty() || !t.sheets.is_empty();
@@ -416,8 +421,8 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 				// Settings::tab_activity, what the program says takes the line:
 				// the words for the state, and more.
 				said: said.is_some(),
-				sub: if let Some(line) = said {
-					line.text
+				sub: if let Some(text) = said {
+					text
 				} else {
 					let place = if panes > 1 {
 						stencil_i18n::tr!("core.tabbar.panes", cwd = cwd.as_str(), count = panes)
@@ -1134,14 +1139,25 @@ fn sync_prefs(app: &mut Tern) {
 
 /// Syncs the tabs and the widget bar.
 pub fn sync(app: &mut Tern) {
+	sync_for(app, Change::Full);
+}
+
+fn sync_for(app: &mut Tern, change: Change) {
 	let _span = tracing::trace_span!("tabbar_sync").entered();
 	sync_find(app);
 	sync_prefs(app);
 	// Picked tabs that no longer hold (closed, another tab or session
 	// active) are dropped for good.
 	retain_picked(&app.session, &mut app.tabbar.picked);
-	let rows = rows_in(app, app.session.space, &app.tabbar.picked);
 	let live: Buttons = buttons(app).collect();
+	// A status record or a step a tab's line reads changing is state
+	// ([`Session::poll`]). After output alone the painted lines hold: reading
+	// them again would take every pane's screen from its parser.
+	let painted: &[(u64, NodeId)] = match change {
+		Change::Full => &[],
+		Change::Screens => &live,
+	};
+	let rows = rows_in(app, app.session.space, &app.tabbar.picked, painted);
 	let active = live
 		.iter()
 		.copied()

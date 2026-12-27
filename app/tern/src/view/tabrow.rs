@@ -2,10 +2,7 @@
 //! Events carry a tab id: neither a reorder nor a move to another session
 //! invalidates the listeners on a retained button.
 
-use std::{
-	borrow::{Borrow, Cow},
-	rc::Rc,
-};
+use std::{borrow::Borrow, rc::Rc};
 
 use stencil_i18n::tr;
 use stencil_kit::Kbd;
@@ -22,7 +19,7 @@ use crate::{
 	attention::{one_line, read_first, record_text},
 	inbox::Kind,
 	limits::Limits,
-	session::{Alert, Session, TabColor},
+	session::{Alert, Pane, Session, TabColor},
 };
 
 /// A tab's second line ([`Settings::tab_activity`](crate::settings::Settings)):
@@ -37,91 +34,131 @@ pub(super) struct Line {
 	mark:     Mark,
 }
 
-/// What one card gives a [`Line`].
+/// The pane that speaks for its tab, before any text is read from it.
 struct Source<'a> {
-	/// Its mark.
-	mark:    Mark,
-	/// What its program says.
-	text:    Option<Cow<'a, str>>,
-	/// What its program is blocked on.
-	blocker: Option<Blocker>,
+	/// Its card's mark.
+	mark:   Mark,
+	pane:   &'a Pane,
+	/// The notification it waits by, its program having reported no status.
+	notice: Option<&'a str>,
 }
 
 impl Line {
 	/// The line of the most pressing of `deck`'s cards that has one, the
 	/// focused pane's among equals.
 	pub fn of(s: &Session, deck: &Deck) -> Option<Self> {
+		let source = Source::of(s, deck)?;
+		let said = source.said();
+		let own = said.is_some();
+		let text = said.unwrap_or_else(|| source.state());
+		Some(Self { text, own, mark: source.mark })
+	}
+
+	/// [`Self::of`]'s text while it is the program's own.
+	pub fn said(s: &Session, deck: &Deck) -> Option<String> {
+		Source::of(s, deck)?.said()
+	}
+}
+
+impl<'a> Source<'a> {
+	/// The most pressing of `deck`'s cards with a line, the first among
+	/// equals.
+	fn of(s: &'a Session, deck: &Deck) -> Option<Self> {
 		if !s.settings.tab_activity {
 			return None;
 		}
-		let Source { mark, text, blocker } = deck
-			.cards
-			.iter()
-			.filter_map(|card| Self::source(s, card))
-			.min_by_key(|source| source.mark)?;
-		let own = text.is_some();
-		let text = text.map_or_else(
-			|| match blocker {
-				Some(Blocker::Permission) => tr!("stage.deck.needs_approval").into_owned(),
-				Some(Blocker::Question) => tr!("stage.deck.has_a_question").into_owned(),
-				Some(Blocker::Auth) => tr!("stage.deck.needs_sign_in").into_owned(),
-				None => mark.sentence(),
-			},
-			Cow::into_owned,
-		);
-		Some(Self { text, own, mark })
+		let mut first: Option<Self> = None;
+		for card in &deck.cards {
+			// Reading a card's records takes its screen from its parser: not
+			// for one that could not come first.
+			if let Some(mark) = card
+				.mark
+				.filter(|&mark| first.as_ref().is_none_or(|first| mark < first.mark))
+				&& let Some(source) = Self::of_card(s, card, mark)
+			{
+				first = Some(source);
+			}
+		}
+		first
 	}
 
-	/// What `card` gives a line; `None` when its mark is a plain command's or
-	/// a bell's, or it has none.
-	fn source<'a>(s: &'a Session, card: &Card) -> Option<Source<'a>> {
-		let mark = card.mark?;
-		// Before reading its records, which takes its screen from its parser.
-		if mark == Mark::Bell || mark == Mark::Working && card.still {
-			return None;
-		}
+	/// `card`, which wears `mark`; `None` when that is a plain command's or a
+	/// bell's.
+	fn of_card(s: &'a Session, card: &Card, mark: Mark) -> Option<Self> {
 		let pane = s.pane(card.pane)?;
-		let (records, alert) = (pane.statuses(), pane.signals.alert);
-		let in_state = |state| records.filter(|r| r.iter().any(|r| r.state == state));
-		let reported = |state| read_first(records?, state, record_text).map(Cow::Borrowed);
+		let in_state = |state| {
+			pane
+				.statuses()
+				.filter(|r| r.iter().any(|r| r.state == state))
+		};
 		let unseen = |kind| {
 			let mut entries = s.inbox.entries().iter();
 			entries.find(|e| e.pane == card.pane && e.kind() == kind)
 		};
-		let (text, blocker) = match mark {
+		let mut notice = None;
+		let speaks = match mark {
 			Mark::Waiting => {
-				if let Some(blocked) = in_state(State::Blocked) {
-					(reported(State::Blocked), read_first(blocked, State::Blocked, |r| r.blocker))
-				} else {
-					// A program that reports no status waits by its notification.
-					let notice = unseen(Kind::Waiting).map(|e| one_line(&e.detail));
-					(notice.filter(|text| !text.is_empty()).map(Cow::Owned), None)
+				let blocked = in_state(State::Blocked);
+				blocked.is_some_and(Records::reported) || {
+					// A program that reports no status waits by its
+					// notification. Progress (OSC 9;4) that only paused asks
+					// nothing of you.
+					notice = unseen(Kind::Waiting).map(|e| e.detail.as_str());
+					notice.is_some() || blocked.is_none()
 				}
 			},
 			// The command's end puts its own alert over the program's, whose
 			// inbox entry stays.
-			Mark::Failed
-				if pane.signals.said_failed && s.failed_unseen(card.pane)
-					|| in_state(State::Error).is_some_and(Records::reported) =>
-			{
-				(reported(State::Error), None)
+			Mark::Failed => {
+				pane.signals.said_failed && s.failed_unseen(card.pane)
+					|| in_state(State::Error).is_some_and(Records::reported)
 			},
+			Mark::Working => !card.still,
+			Mark::Done => {
+				pane.signals.alert == Some(Alert::Finished) || unseen(Kind::Finished).is_some()
+			},
+			Mark::Bell => false,
+		};
+		speaks.then_some(Self { mark, pane, notice })
+	}
+
+	/// What its program says in its own words.
+	fn said(&self) -> Option<String> {
+		if let Some(notice) = self.notice {
+			return Some(one_line(notice)).filter(|text| !text.is_empty());
+		}
+		let state = match self.mark {
+			Mark::Waiting => State::Blocked,
+			Mark::Failed => State::Error,
 			Mark::Working => {
 				// The step stands in for the agent's own text, before its jobs'.
-				(
-					pane
-						.step()
-						.map(Cow::Owned)
-						.or_else(|| reported(State::Working)),
-					None,
-				)
+				if let Some(step) = self.pane.step() {
+					return Some(step);
+				}
+				State::Working
 			},
-			Mark::Done if alert == Some(Alert::Finished) || unseen(Kind::Finished).is_some() => {
-				(reported(State::Done), None)
-			},
-			Mark::Failed | Mark::Done | Mark::Bell => return None,
+			Mark::Done => State::Done,
+			Mark::Bell => return None,
 		};
-		Some(Source { mark, text, blocker })
+		read_first(self.pane.statuses()?, state, record_text).map(str::to_owned)
+	}
+
+	/// Its state in words.
+	fn state(&self) -> String {
+		let blocker = if self.mark == Mark::Waiting {
+			self
+				.pane
+				.statuses()
+				.and_then(|records| read_first(records, State::Blocked, |r| r.blocker))
+		} else {
+			None
+		};
+		match blocker {
+			Some(Blocker::Permission) => tr!("stage.deck.needs_approval").into_owned(),
+			Some(Blocker::Question) => tr!("stage.deck.has_a_question").into_owned(),
+			Some(Blocker::Auth) => tr!("stage.deck.needs_sign_in").into_owned(),
+			None => self.mark.sentence(),
+		}
 	}
 }
 
@@ -185,6 +222,12 @@ pub(super) fn id(doc: &Document, root: NodeId) -> Option<u64> {
 
 pub(super) fn number(doc: &Document, root: NodeId) -> Option<usize> {
 	doc.state::<Target>(root)?.props.nth
+}
+
+/// What bar tab `root` was last painted to say ([`Line::said`]).
+pub(super) fn said(doc: &Document, root: NodeId) -> Option<&str> {
+	let last = doc.state::<Target>(root)?;
+	(last.props.speaks == Speaks::After).then_some(last.sub.as_str())
 }
 
 pub(super) fn keys(doc: &Document, root: NodeId) -> String {
@@ -662,6 +705,11 @@ mod tests {
 		let mut shell = Shell::new();
 		shell.play("\x1b]133;A\x07$ \x1b]133;C;cmdline=run\x07\x1b]9;4;2\x07");
 		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), None), "still running");
+		let mut paused = Shell::new();
+		paused.play("\x1b]133;A\x07$ \x1b]133;C;cmdline=run\x07\x1b]9;4;4;50\x07");
+		assert_eq!((paused.mark(), paused.line()), (Some(Mark::Waiting), None), "paused");
+		paused.play("\x1b]9;Allow edit?\x07");
+		assert_eq!(paused.line(), Some(own("Allow edit?")), "its notification asks");
 		// The program says so itself after all.
 		shell.play(&report("state=error", ""));
 		shell.play("\x1b]133;D;1\x07\x1b]133;A\x07$ ");
@@ -703,22 +751,22 @@ mod tests {
 		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Working), Some(own("New work"))));
 	}
 
-	/// What a line says of a finish, given its mark: cards on this base mark
-	/// none, so [`Line`] alone is under test here.
+	/// An agent's finish outlives its command, and a bell after it, until it
+	/// is seen. A plain command's says nothing.
 	#[test]
-	fn a_line_given_a_finished_mark_outlives_the_agents_command() {
+	fn an_agents_unseen_finish_outlives_its_command() {
 		let finished = |output: &str| {
 			let mut shell = Shell::new();
 			shell.run_long(output, 0);
-			let line = |shell: &Shell| {
-				let mut deck = Deck::of(&shell.s, &shell.s.tabs[0]);
-				deck.cards[0].mark = Some(Mark::Done);
-				Line::of(&shell.s, &deck).map(|l| (l.text, l.own))
-			};
-			let first = line(&shell);
+			let first = shell.line();
+			assert_eq!(shell.mark(), Some(Mark::Done), "{output:?}");
+			shell.play("\x07");
+			assert_eq!((shell.mark(), shell.line()), (Some(Mark::Done), first.clone()), "a bell");
 			shell.s.clear_alert(shell.pane);
+			assert_eq!((shell.mark(), shell.line()), (None, None), "seen");
 			shell.run_long("", 0);
-			[first, line(&shell)]
+			assert_eq!(shell.mark(), Some(Mark::Done), "a plain one");
+			[first, shell.line()]
 		};
 		assert_eq!(finished(&report("state=done", "4 files")), [Some(own("4 files")), None]);
 		assert_eq!(finished(&report("state=done", "")), [Some(words("Finished")), None]);
@@ -726,15 +774,14 @@ mod tests {
 		assert_eq!(finished("\x1b]9;4;1;50\x07\x1b]9;4;0\x07"), [None, None]);
 	}
 
-	/// As above: an agent's unseen finish against a command's.
+	/// Only the alert tells an agent's finish from its command's while the
+	/// agent's record still stands.
 	#[test]
-	fn a_line_given_a_finished_mark_tells_an_agents_from_a_commands() {
+	fn an_unseen_finish_is_the_agents_or_its_commands() {
 		let finished = |msg: &str, alert| {
 			let (mut s, id) = session(&report("state=done", msg));
 			s.record(id, alert, String::from("detail"));
-			let mut deck = Deck::of(&s, &s.tabs[0]);
-			deck.cards[0].mark = Some(Mark::Done);
-			Line::of(&s, &deck).map(|l| (l.text, l.own))
+			line(&s)
 		};
 		assert_eq!(finished("4 files changed", Alert::Finished), Some(own("4 files changed")));
 		assert_eq!(finished("", Alert::Finished), Some(words("Finished")));
