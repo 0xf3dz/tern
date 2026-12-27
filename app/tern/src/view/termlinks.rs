@@ -126,6 +126,8 @@ pub struct TermLinks {
 	target:             Target,
 	/// A click owns its destination until the stat request completes.
 	armed:              Option<PendingOpen>,
+	/// A second press must reach the same link before the click may open.
+	confirming:         bool,
 	/// Existence answers and the worker.
 	exists:             pathlink::Exists,
 	/// This machine's home directory (`~`), once needed.
@@ -473,6 +475,7 @@ impl PendingOpen {
 /// opens over it.
 pub(super) fn interrupt(app: &mut Tern) {
 	app.links.armed = None;
+	app.links.confirming = false;
 }
 
 /// Ends a clicked link's wait at the next press or key ([`interrupt`]). It
@@ -488,17 +491,26 @@ impl<D: 'static> Extension<D> for Interrupts {
 		mut doc: Lent<'_>,
 		event: Event,
 	) -> Result<bool, Event> {
-		// A key an input method takes comes as text only. The second press of
-		// a double ⌘-click goes on with the first.
+		// An input method may send only text, the Edit menu only a command.
 		let went_on = match &event {
-			Event::Key { key, down: true, repeat: false, .. } => key.modifier().is_none(),
-			Event::PointerDown { clicks, mods, .. } => *clicks < 2 || !link_mod(*mods),
-			Event::Text(_) => true,
+			Event::Key { key, down: true, .. } => key.modifier().is_none(),
+			Event::PointerDown { .. } | Event::Text(_) | Event::Command(_) => true,
 			Event::Preedit { text, .. } => !text.is_empty(),
 			_ => false,
 		};
 		if went_on && let Some(app) = doc.any().downcast_mut::<Tern>() {
-			interrupt(app);
+			// The host counts by time and distance, not by target. Only `press`
+			// can confirm a double click; a scrollbar may keep it altogether.
+			if let Event::PointerDown { button: PointerButton::Primary, clicks: 2, mods, .. } = &event
+				&& link_mod(*mods)
+			{
+				// A plain click waits to see whether it becomes a double click,
+				// which selects a word instead.
+				app.links.armed.take_if(|open| open.plain);
+				app.links.confirming = app.links.armed.is_some();
+			} else {
+				interrupt(app);
+			}
 		}
 		Err(event)
 	}
@@ -509,6 +521,7 @@ impl<D: 'static> Extension<D> for Interrupts {
 fn answered(app: &mut Tern) {
 	let now = app.ui.now;
 	if let Some(mut open) = app.links.armed.take()
+		&& !app.links.confirming
 		&& now <= open.until
 		&& app.session.pane(open.pane).is_some()
 		&& !(open.plain && now >= open.from && app.session.focus_id() != Some(open.pane))
@@ -535,10 +548,22 @@ fn answered(app: &mut Tern) {
 /// the link modifier, else leaves that to its [`release`].
 fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, clicks: u32) {
 	let held = link_mod(mods);
-	if button != PointerButton::Primary || !(held || over.plain) || clicks > 1 {
+	let confirming = std::mem::take(&mut app.links.confirming);
+	if button != PointerButton::Primary || !(held || over.plain) || (clicks > 1 && !confirming) {
 		return;
 	}
 	aim(app, over, held);
+	if confirming {
+		let t = &app.links.target;
+		app.links.armed.take_if(|open| {
+			t.pane != Some(open.pane)
+				|| t.host != open.path.file.host
+				|| t.path != open.path.file.path
+				|| (t.line, t.col) != (open.path.line, open.path.col)
+				|| mods.alt != open.beside
+		});
+		return;
+	}
 	let links = &app.links;
 	let t = &links.target;
 	if t.pane != Some(over.pane) {

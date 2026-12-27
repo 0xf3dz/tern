@@ -2177,9 +2177,24 @@ fn a_waiting_path_click_ends_at_the_next_press_or_key() {
 	const AWAY: Vec2 = Vec2::new(2.0, 2.0);
 	/// What is done, with the path at the point, while the click waits.
 	type Then = fn(&mut Tern, Vec2);
-	let cases: [(&str, Then, bool); 13] = [
+	let cases: [(&str, Then, bool); 15] = [
 		("nothing", |_, _| {}, true),
-		("a double click", |app, at| send(app, down(at, 2, LINK)), true),
+		(
+			"a double click",
+			|app, at| {
+				send(app, up(at, LINK));
+				send(app, down(at, 2, LINK));
+			},
+			true,
+		),
+		(
+			"a double click crossing the edge of the path",
+			|app, at| {
+				send(app, up(at, LINK));
+				send(app, down(Vec2::new(at.x - 1.0, at.y), 2, LINK));
+			},
+			false,
+		),
 		(
 			"a modifier key",
 			|app, _| send(app, key_down(Key::Other(stencil_ui::Code::ShiftLeft))),
@@ -2198,6 +2213,7 @@ fn a_waiting_path_click_ends_at_the_next_press_or_key() {
 		("a plain double press", |app, at| send(app, down(at, 2, NONE)), false),
 		("a link click elsewhere", |app, _| send(app, down(AWAY, 1, LINK)), false),
 		("a key", |app, _| send(app, key_down(Key::Char('a'))), false),
+		("Edit > Paste", |app, _| send(app, Event::Command(stencil_ui::EditCommand::Paste)), false),
 		("text without a key", |app, _| send(app, Event::Text("a".into())), false),
 		("a preedit", |app, _| send(app, preedit("に")), false),
 		(
@@ -2260,6 +2276,7 @@ fn a_waiting_path_click_ends_at_the_next_press_or_key() {
 	let (mut app, pane) = window_on_a_host(&dir);
 	app.stage.reclaim_terms(&mut app.session);
 	let mut screen = stencil_term::Screen::new(200, 24);
+	screen.feed(b" ");
 	screen.feed(file.display().to_string().as_bytes());
 	app.session.pane_mut(pane).expect("the pane").term = Some(stencil_term::Terminal::remote(
 		screen,
@@ -2275,12 +2292,12 @@ fn a_waiting_path_click_ends_at_the_next_press_or_key() {
 		// The frame that measures the grid's cells.
 		stencil_window::Doc::tick(&mut app, 16.0);
 		stencil_window::update(&mut app, 16.0);
-		let at = app
+		let cell = app
 			.stage
 			.grid(&app.ui, pane)
-			.and_then(|grid| grid.cell_rect(&app.ui, 0, 2, 1))
-			.expect("a cell of the path")
-			.center();
+			.and_then(|grid| grid.cell_rect(&app.ui, 0, 1, 1))
+			.expect("the first cell of the path");
+		let at = Vec2::new(cell.x + 0.5, cell.center().y);
 		send(&mut app, down(at, 1, LINK));
 		assert!(crate::view::termlinks::pending(&app), "{what}: the click waits for the host");
 		then(&mut app, at);
