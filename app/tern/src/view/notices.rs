@@ -336,6 +336,7 @@ const fn active(phase: Option<AppPhase>, focused: bool) -> bool {
 /// gone (seen, dismissed or closed meanwhile).
 pub fn phase(app: &mut Tern, phase: AppPhase) {
 	app.notices.phase = Some(phase);
+	app.session.set_app_active(phase == AppPhase::Active);
 	#[cfg(native)]
 	super::push::presence(app, phase == AppPhase::Active);
 	if phase != AppPhase::Active {

@@ -2270,6 +2270,22 @@ pub(in crate::session) mod failures {
 	}
 
 	#[test]
+	fn a_daemon_taking_over_a_reused_pane_counts_from_one() {
+		let mut host = Host::new(7);
+		let mut s = window();
+		let id = host.attach(&mut s, "me@box");
+		host.connects(&mut s, 1, None);
+		host.fails_to_restart(&mut s);
+		host.connects(&mut s, 2, None);
+		let before = told(&s, id);
+		// A remote reconnect keeps the client, not the daemon's counters.
+		host.run = 8;
+		host.connects(&mut s, 1, Some(2));
+		assert_eq!(s.pane(id).and_then(|p| p.exited), Some(2));
+		assert_eq!(told(&s, id), before + 1);
+	}
+
+	#[test]
 	fn a_host_attached_again_tells_only_of_a_new_failure() {
 		let host = Host::new(7);
 		let mut s = window();

@@ -1253,7 +1253,16 @@ impl Shared {
 			// first order ([`Client::prioritize`]): this comes before it
 			// adopted the layout the welcome carried.
 			Reply::Panes { epoch, panes } => {
-				self.schedule(|state, out| state.pull.listed(epoch, panes, out));
+				self.schedule(|state, out| {
+					// A successor takes over the same pane ids but counts their
+					// instances from one. Only fence stale screens within a run.
+					if state.pull.epoch().is_some_and(|last| last != epoch) {
+						for pane in state.map.values_mut() {
+							pane.last_instance = 0;
+						}
+					}
+					state.pull.listed(epoch, panes, out);
+				});
 				self.notify(Capability::Session);
 			},
 			Reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid } => {

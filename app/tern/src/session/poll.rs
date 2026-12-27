@@ -550,9 +550,7 @@ impl Session {
 				AlertChange::ResolveStatusWait(id) => self.resolve_status_wait(id),
 			}
 		}
-		if self.window_focused {
-			self.exits.save();
-		}
+		self.exits.save();
 		if clipboard.is_some() {
 			self.out.clipboard = clipboard;
 		}

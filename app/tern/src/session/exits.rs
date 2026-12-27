@@ -35,12 +35,23 @@ pub(super) struct Exits {
 	unsaved: Vec<Exit>,
 	/// Where they are kept; `None`: only in memory.
 	path:    Option<PathBuf>,
+	/// The phone has entered the active phase and not left it since.
+	active:  bool,
+}
+
+impl super::Session {
+	/// A phone can launch without a window or keep focus in the background.
+	/// On return, save what it heard even if no more output comes.
+	pub(crate) fn set_app_active(&mut self, active: bool) {
+		self.exits.active = active;
+		self.exits.save();
+	}
 }
 
 impl Exits {
 	/// The exits told of by earlier launches, kept in the file at `path`.
 	pub(super) fn kept(path: PathBuf) -> Self {
-		Self { told: read(&path), unsaved: Vec::new(), path: Some(path) }
+		Self { told: read(&path), path: Some(path), ..Self::default() }
 	}
 
 	/// Notes that `exit` is told of; false when it was before.
@@ -58,7 +69,7 @@ impl Exits {
 	/// Writes the new ones to the file. For a window in front: an app that
 	/// ends in the background has shown them to nobody.
 	pub(super) fn save(&mut self) {
-		if self.unsaved.is_empty() {
+		if !self.active || self.unsaved.is_empty() {
 			return;
 		}
 		let unsaved = std::mem::take(&mut self.unsaved);
