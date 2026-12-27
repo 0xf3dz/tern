@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Relayout on close setting (Settings › General › Tabs and splits): re-arrange remaining blocks into an even layout when closing one leaves fewer than the set count (off by default)
+
 ### Changed
 
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
