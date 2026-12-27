@@ -8022,6 +8022,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "flume",
+ "getrandom 0.4.3",
  "libc",
  "parking_lot",
  "serde",
