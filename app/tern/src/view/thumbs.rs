@@ -625,7 +625,14 @@ fn dirty(app: &mut Tern) -> (Option<u64>, Vec<Candidate>) {
 			continue;
 		}
 		let f = &app.thumbs.frames[at];
-		if !fresh(app, f) {
+		// Its last picture stands until its panes' screens load again
+		// ([`super::stage::keep_whole`]).
+		let loading = f.panes.iter().any(|&(id, _)| {
+			app.session
+				.pane(id)
+				.is_some_and(crate::session::Pane::outlined)
+		});
+		if !loading && !fresh(app, f) {
 			dirty.push(Candidate { tab: id, visible, missing: f.image.is_none(), taken: f.taken });
 		}
 	}
@@ -637,6 +644,7 @@ pub fn schedule(app: &mut Tern) {
 	if !peek::resting(app) || app.thumbs.job.is_some() || app.thumbs.wake.is_some() {
 		return;
 	}
+	super::stage::keep_whole(app);
 	let (_, candidates) = dirty(app);
 	if candidates.is_empty() {
 		return;

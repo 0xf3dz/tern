@@ -75,6 +75,10 @@ versions (`src/changelog.rs`).
 
 - Video and animations could trigger accessibility updates on every frame even when only the pixels changed
 
+#### iOS & Android
+
+- Tern could run out of memory and close on a phone when the computer had many tabs open
+
 #### macOS
 
 - After an update, Tern could hold on to a second copy of terminal history until the programs it started ended

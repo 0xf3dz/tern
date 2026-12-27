@@ -1109,6 +1109,10 @@ impl Views {
 		cx: &Cx,
 		pane: &PaneCx<'_>,
 	) -> bool {
+		// Its documents are on their way ([`Session::outline_pane`]).
+		if term.screen().is_outline() {
+			return false;
+		}
 		// The link to a remote program is lost: its fields keep what is typed
 		// as drafts until it is back ([`View::set_offline`]).
 		let offline = term.input_held();
