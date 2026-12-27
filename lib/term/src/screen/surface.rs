@@ -1965,7 +1965,7 @@ impl Screen {
 	pub(super) fn outline_surfaces(&mut self) {
 		self.tsp.generation = self.tsp.generation.wrapping_add(1);
 		self.tsp.deferred_frame = None;
-		self.tsp.surfaces.chunks.reset();
+		self.tsp.surfaces.chunks.outline();
 		let gone: Vec<SurfaceId> = self
 			.tsp
 			.surfaces

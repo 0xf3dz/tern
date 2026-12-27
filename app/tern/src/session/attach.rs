@@ -2745,9 +2745,10 @@ impl Session {
 
 	/// Whether the panes of `client`'s daemon that nothing shows are kept as
 	/// outlines: on a phone ([`Self::keep_whole`]), of a host whose every
-	/// session it lists.
+	/// session it lists and whose screens can be asked for again at any time
+	/// ([`Client::sends_chunks`]).
 	fn outlines(&self, client: &Client) -> bool {
-		self.attached.kept_whole.is_some() && client.shows_every()
+		self.attached.kept_whole.is_some() && client.shows_every() && client.sends_chunks()
 	}
 
 	/// The panes of host `host` (its daemon's ids) a phone keeps whole, with
@@ -2798,7 +2799,7 @@ impl Session {
 	}
 
 	/// Whether pane `id`, out of sight on a phone, holds a screen it can
-	/// load again when it shows.
+	/// load again when it shows, and no input for its program that waits.
 	pub(crate) fn can_outline(&self, id: u64) -> bool {
 		self
 			.client_of(id)
@@ -2806,7 +2807,10 @@ impl Session {
 			.zip(self.pane(id))
 			.is_some_and(|(client, pane)| {
 				let whole = |id: u64, term: &Option<stencil_term::Terminal>| {
-					term.is_some() && client.can_outline(native(id))
+					term
+						.as_ref()
+						.is_some_and(|term| !term.deferring_input() && !term.input_held())
+						&& client.can_outline(native(id))
 				};
 				whole(id, &pane.term)
 					|| pane

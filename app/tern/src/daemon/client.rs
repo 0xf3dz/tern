@@ -2975,6 +2975,12 @@ impl Client {
 		self.shared.every && self.shared.level() >= wire::EVERY_LEVEL
 	}
 
+	/// Whether a live screen the daemon sends carries the chunked message its
+	/// program is in the middle of ([`wire::SURFACE_CHUNKS_LEVEL`]).
+	pub(crate) fn sends_chunks(&self) -> bool {
+		self.shared.level() >= wire::SURFACE_CHUNKS_LEVEL
+	}
+
 	/// Whether the daemon (as its last welcome said) takes a structure only
 	/// over the one it was edited from ([`Client::swap_layout`],
 	/// [`wire::SWAP_LEVEL`]); a replayed recording, which answers nothing,

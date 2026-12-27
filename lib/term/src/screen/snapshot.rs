@@ -422,6 +422,12 @@ impl Screen {
 			..Bars::default()
 		};
 		s.restore_surfaces(m.surfaces_next, &m.surfaces, true);
+		if let Some(chunks) = m.surface_chunks {
+			s.tsp.surfaces.chunks.restore(chunks);
+			if extent == Extent::Outline {
+				s.tsp.surfaces.chunks.outline();
+			}
+		}
 		if m.cell_width > 0 && m.cell_height > 0 {
 			let cell = crate::CellSize::new(m.cell_width, m.cell_height);
 			s.cell_px = cell;
@@ -542,6 +548,11 @@ fn message(s: &Screen, surfaces: bool, live: bool) -> pb::Screen {
 		status_reported,
 		status_mapped,
 		status_superseded,
+		surface_chunks: if live {
+			s.tsp.surfaces.chunks.save()
+		} else {
+			None
+		},
 		grid_statuses: pack::bar_statuses(&s.grid),
 		main_stash_statuses: s
 			.scroll
@@ -1136,6 +1147,69 @@ mod tests {
 	/// An outline still says whose session is open, what it reports and when
 	/// it ends, however it was made, and never takes documents, images or
 	/// scrollback in again.
+	/// A live mirror taken between two chunks of a frame gets the first with
+	/// its screen, so the frame applies once the rest reaches it as output.
+	#[test]
+	fn a_live_snapshot_carries_a_half_received_frame() {
+		let config = Config { surfaces: true, ..Config::default() };
+		let mut host = Screen::with_config(80, 24, config.clone());
+		host.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[]}\x1b\\");
+		host.feed(b"\x1b_tsp;o;{\"id\":\"s1\"}\x1b\\");
+		host.feed(b"\x1b_tsp;f;c=k;m=1;{\"sf\":\"s1\",\"s\":1,\"ops\":[[\"add\",\"m\",\x1b\\");
+		let rest: &[u8] =
+			b"\x1b_tsp;f;c=k;\"s1\",null,{\"id\":\"m\",\"k\":\"text\",\"p\":{\"text\":\"whole\"}}]]}\x1b\\";
+		let drawn = |s: &Screen| {
+			s.surfaces()
+				.live()
+				.is_some_and(|live| live.doc().get("m").is_some())
+		};
+		let mut mirror = Screen::restore(&host.save_live(), config.clone()).unwrap();
+		let mut stored = Screen::restore(&host.save(), config.clone()).unwrap();
+		let mut outline = Screen::restore_outline(&host.save_live(), config.clone()).unwrap();
+		for s in [&mut host, &mut mirror, &mut stored, &mut outline] {
+			assert!(!drawn(s));
+			s.feed(rest);
+		}
+		assert!(drawn(&host) && drawn(&mirror));
+		assert!(!drawn(&stored), "a copy that gets no more output holds no half");
+		assert!(!drawn(&outline));
+
+		// What an outline knows of its surfaces survives the cut too, also as
+		// a whole screen becomes one: here the session's end.
+		host.feed(b"\x1b_tsp;x;c=k;m=1;{\"id\":\x1b\\");
+		let mut cut = Screen::restore(&host.save_live(), config.clone()).unwrap();
+		cut.outline();
+		let mut restored = Screen::restore_outline(&host.save_live(), config).unwrap();
+		for s in [&mut cut, &mut restored] {
+			assert!(s.surfaces().live().is_some());
+			s.feed(b"\x1b_tsp;x;c=k;\"s1\"}\x1b\\");
+			assert!(s.surfaces().live().is_none());
+		}
+	}
+
+	/// Neither a large frame that reaches an outline nor one put off as the
+	/// screen became it is prepared for it.
+	#[test]
+	fn an_outline_puts_no_frame_off_for_a_worker() {
+		let config = Config { surfaces: true, ..Config::default() };
+		let mut s = Screen::with_config(80, 24, config);
+		s.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[]}\x1b\\");
+		s.feed(b"\x1b_tsp;o;{\"id\":\"s1\"}\x1b\\");
+		let text = "transcript ".repeat(1024);
+		let frame = format!(
+			"\x1b_tsp;f;{{\"sf\":\"s1\",\"s\":1,\"ops\":[[\"add\",\"m\",\"s1\",null,{{\"id\":\"m\",\"\
+			 k\":\"text\",\"p\":{{\"text\":\"{text}\"}}}}]]}}\x1b\\"
+		);
+		s.feed_yielding(frame.as_bytes());
+		assert!(s.has_deferred_frame());
+		let before = s.surface_generation();
+		s.outline();
+		assert!(!s.has_deferred_frame());
+		assert_ne!(s.surface_generation(), before, "one on a worker is of the screen it was");
+		s.feed_yielding(frame.as_bytes());
+		assert!(!s.has_deferred_frame());
+	}
+
 	#[test]
 	fn an_outline_follows_its_program_without_what_drawing_it_takes() {
 		let config = Config { surfaces: true, scrollback_lines: 1000, ..Config::default() };

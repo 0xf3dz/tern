@@ -128,6 +128,9 @@ impl Pull {
 	/// window shows.
 	pub(super) fn welcomed(&mut self, version: u32, out: &mut Vec<Request>) {
 		self.on = version >= wire::PULL_LEVEL;
+		if version < wire::SURFACE_CHUNKS_LEVEL {
+			self.whole = None;
+		}
 		self.restart();
 		self.live = true;
 		self.tell_shown(out);
@@ -656,7 +659,7 @@ mod tests {
 	fn outlines_sync_without_their_scrollback() {
 		let mut pull = Pull::default();
 		let mut out = Vec::new();
-		pull.welcomed(wire::PULL_LEVEL, &mut out);
+		pull.welcomed(wire::SURFACE_CHUNKS_LEVEL, &mut out);
 		pull.listed(7, vec![1, 2, 3, 4], &mut out);
 		pull.prioritize(&[1, 2, 3, 4], 1, false, Some(&[1]), &mut out);
 		let (mut synced, mut paged) = (Vec::new(), Vec::new());
@@ -685,7 +688,7 @@ mod tests {
 	fn an_outline_needed_whole_takes_a_fresh_screen() {
 		let mut pull = Pull::default();
 		let mut out = Vec::new();
-		pull.welcomed(wire::PULL_LEVEL, &mut out);
+		pull.welcomed(wire::SURFACE_CHUNKS_LEVEL, &mut out);
 		pull.listed(7, vec![1, 2], &mut out);
 		pull.prioritize(&[1, 2], 0, false, Some(&[]), &mut out);
 		assert!(pull.snapshot(1) && pull.snapshot(2));
@@ -708,10 +711,30 @@ mod tests {
 		pull.lost();
 		pull.prioritize(&[1, 2], 1, false, Some(&[1]), &mut out);
 		out.clear();
-		pull.welcomed(wire::PULL_LEVEL, &mut out);
+		pull.welcomed(wire::SURFACE_CHUNKS_LEVEL, &mut out);
 		pull.listed(7, vec![1, 2], &mut out);
 		assert!(out.contains(&fresh));
 		assert!(out.contains(&Request::Sync { pane: 2, epoch: 7, have: Some(9) }));
+	}
+
+	/// A daemon whose live screens leave out a half received message, as the
+	/// host may run after a reconnect, sends every pane's whole: one asked for
+	/// again later could miss a frame.
+	#[test]
+	fn an_older_daemon_sends_no_outlines() {
+		let mut pull = Pull::default();
+		let mut out = Vec::new();
+		pull.welcomed(wire::SURFACE_CHUNKS_LEVEL, &mut out);
+		pull.listed(7, vec![1], &mut out);
+		pull.prioritize(&[1], 0, false, Some(&[]), &mut out);
+		assert!(pull.snapshot(1), "an outline is enough");
+		pull.lost();
+		out.clear();
+		pull.welcomed(wire::SURFACE_CHUNKS_LEVEL - 1, &mut out);
+		pull.listed(8, vec![1], &mut out);
+		assert!(out.contains(&Request::Sync { pane: 1, epoch: 8, have: None }));
+		assert!(!pull.snapshot(1), "its screen comes whole");
+		assert!(!pull.can_outline(1));
 	}
 
 	/// A window that never says its order (one running only its own panes,

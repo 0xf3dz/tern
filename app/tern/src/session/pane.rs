@@ -1440,7 +1440,7 @@ impl Pane {
 		self
 			.term
 			.as_ref()
-			.is_some_and(|term| term.screen().is_outline())
+			.is_some_and(|term| term.with_screen_summary(|s| s.outline))
 	}
 
 	/// Whether its live surface is a chat session
