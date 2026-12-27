@@ -2489,6 +2489,60 @@ exit
 		let _ = fs::remove_dir_all(&integration);
 	}
 
+	/// Asserts the native prompt started. Only `native-prompt.bash` writes
+	/// this, so it proves the integration found the script beside it.
+	fn assert_native_prompt(output: &str) {
+		assert!(output.contains("\x1b_npp;s;"), "the native prompt did not start:\n{output:?}");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn bash_finds_the_native_prompt_beside_a_path_with_a_backslash() {
+		// A Unix directory name may hold a literal `\`: only a
+		// `BASH_SOURCE` with no `/` at all is the Windows spelling whose
+		// backslashes separate, and this path keeps its own.
+		if !Path::new("/bin/bash").exists() {
+			return;
+		}
+		let integration = scratch("bash-backslash").join("cache\\dir").join("shell");
+		install(&integration).expect("install");
+		let home = home("bash-backslash-home", ".bashrc");
+		let output =
+			run_shell("/bin/bash", &[], &home, &home, &integration, "exit\n", "native-prompt=rainbow");
+		assert_native_prompt(&output);
+		let _ = fs::remove_dir_all(&home);
+		let _ = fs::remove_dir_all(&integration);
+	}
+
+	#[cfg(windows)]
+	#[test]
+	fn bash_finds_the_native_prompt_beside_a_windows_env_path() {
+		// Tern passes `ENV` as the Windows spelling
+		// (`C:\Users\me\bash\kitty.bash`), where `%/*` finds no `/`.
+		let Some(bash) = git_bash() else {
+			return;
+		};
+		let integration = scratch("bash-windows-path").join("shell");
+		install(&integration).expect("install");
+		let home = home("bash-windows-path-home", ".bashrc");
+		let output =
+			run_shell(&bash, &[], &home, &home, &integration, "exit\n", "native-prompt=rainbow");
+		assert_native_prompt(&output);
+		let _ = fs::remove_dir_all(&home);
+		let _ = fs::remove_dir_all(&integration);
+	}
+
+	/// Git for Windows' bash, which is what a Windows pane runs.
+	#[cfg(windows)]
+	fn git_bash() -> Option<String> {
+		let root = std::env::var_os("ProgramFiles")?;
+		["Git\\bin\\bash.exe", "Git\\usr\\bin\\bash.exe"]
+			.into_iter()
+			.map(|relative| Path::new(&root).join(relative))
+			.find(|path| path.is_file())
+			.map(|path| path.to_string_lossy().into_owned())
+	}
+
 	#[test]
 	fn bash_reports_its_prompts_and_commands() {
 		if !Path::new("/bin/bash").exists() {
