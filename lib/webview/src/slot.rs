@@ -137,6 +137,8 @@ pub enum WebEvent {
 		/// Width and height in device pixels.
 		size: [u32; 2],
 	},
+	/// The requested still failed, not the page. No new image was installed.
+	SnapshotFailed,
 	/// The Web Inspector asked for with [`WebDocument::web_inspect`] did not
 	/// open in a window of its own: where it is instead.
 	Inspector(WebInspector),
@@ -1149,6 +1151,7 @@ pub fn take_in(doc: &mut Document, node: NodeId, event: &WebEvent) -> bool {
 		WebEvent::Title(title) => title.clone_into(&mut slot.title),
 		WebEvent::Url(url) if !url.is_empty() => url.clone_into(&mut slot.url),
 		WebEvent::Focus(focused) => slot.focused = *focused,
+		WebEvent::SnapshotFailed => slot.capture = None,
 		WebEvent::Snapshot { key, size } => {
 			replaced = slot
 				.still
@@ -1382,6 +1385,22 @@ mod tests {
 			assert_eq!(image.pixel(50, 50), Rgba8([red, 0, 0, 255]));
 			assert!(!doc.node(screen).dirty().contains(Dirty::CONTENT));
 		}
+	}
+
+	#[test]
+	fn a_failed_capture_cannot_claim_the_next_unrelated_still() {
+		let (mut doc, _, page) = scene("width:100px;height:100px");
+		assert!(doc.take_web_requests(page).load);
+		doc.web_capture(page);
+		assert!(doc.take_web_requests(page).snapshot);
+		assert!(take_in(&mut doc, page, &WebEvent::SnapshotFailed));
+		doc.web_snapshot(page);
+		keep_capture(&mut doc, page, &stencil_platform::WebViewSnapshot {
+			width:  1,
+			height: 1,
+			rgba:   vec![255; 4],
+		});
+		assert!(doc.take_web_capture(page).is_none());
 	}
 
 	#[test]

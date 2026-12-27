@@ -3986,6 +3986,14 @@ impl Renderer {
 		self.fragments.when_landed(wake)
 	}
 
+	/// After trimming a hidden window with no more submissions, wake it
+	/// once the GPU has finished with its retired imported images. The
+	/// owner can then trim again to finish handing those images back.
+	#[cfg(target_os = "macos")]
+	pub fn when_images_idle(&mut self, wake: impl FnOnce() + Send + 'static) -> bool {
+		shared_mut(&mut self.sh).externals.when_idle(wake)
+	}
+
 	/// Releases at once what [`Self::trim_fragments`] lets go of with time,
 	/// for a window that left the screen and may run no frame to do it: free
 	/// targets, side renders' canvases and freed images. The canvases and

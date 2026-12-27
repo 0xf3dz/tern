@@ -109,6 +109,12 @@ versions (`src/changelog.rs`).
 - A tab didn't show that its agent rang the bell when you had already seen that agent finish
 - A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
 
+### Changed
+
+#### macOS
+
+- Browser blocks parked by scripts keep running without sending every frame to the window
+
 ## 1.0.5
 
 ### Changed

@@ -62,6 +62,9 @@ use crate::{ClipboardData, Code, Cursor, PointerButton, WebNav, WebViewEvent, ke
 #[cfg(feature = "webview-drive")]
 use crate::{WebAnswer, WebCall};
 
+#[cfg(target_os = "macos")]
+mod offstage;
+
 /// What pauses the media of a page as it parks ([`Inner::silence`]).
 const PAUSE_MEDIA: &str =
 	"() => { for (const media of document.querySelectorAll('video, audio')) media.pause(); }";
@@ -156,41 +159,44 @@ struct Drive {
 /// A page's state.
 pub(super) struct Inner {
 	/// The host.
-	host:    Rc<Host>,
+	host:     Rc<Host>,
 	/// Its block.
-	block:   Cell<Block>,
+	block:    Cell<Block>,
 	/// What was asked of the block before it opened, in order: an op's
 	/// name, its fields and what hears its answer.
-	queued:  RefCell<Vec<(&'static str, Json, Option<Answered>)>>,
+	queued:   RefCell<Vec<(&'static str, Json, Option<Answered>)>>,
 	/// The web view it belongs to; `None` while it is ready or parked.
-	view:    RefCell<Option<Rc<View>>>,
+	view:     RefCell<Option<Rc<View>>>,
 	/// The profile it keeps its data in; `None`: a store of its own.
-	profile: Option<String>,
+	profile:  Option<String>,
 	/// Where it is, as its reports said.
-	seen:    RefCell<Seen>,
+	seen:     RefCell<Seen>,
 	/// Taken up from parking, showing the address asked for
 	/// ([`Page::resumed`]).
-	resumed: Cell<bool>,
+	resumed:  Cell<bool>,
 	/// Where the menus of its own items go (a Web Inspector's,
 	/// [`Inspected::page`]); `None`: nowhere.
 	#[cfg(target_os = "macos")]
-	menus:   Option<Menus>,
+	menus:    Option<Menus>,
 	/// Device px of its frames per CSS px, as its host laid it out.
-	scale:   Cell<f64>,
+	scale:    Cell<f64>,
 	/// Shown: presented to the app.
-	shown:   Cell<bool>,
+	shown:    Cell<bool>,
 	/// The window it presents into (an `HWND` as an address), once given.
 	#[cfg(windows)]
-	window:  Cell<Option<usize>>,
+	window:   Cell<Option<usize>>,
 	/// Its view holds the keyboard.
-	focused: Cell<bool>,
+	focused:  Cell<bool>,
 	/// Its presentation's buffers and where they show, as the frame
 	/// thread shows them.
 	#[cfg(target_os = "macos")]
-	frames:  Arc<Frames>,
+	frames:   Arc<Frames>,
+	/// A driven page running without a screen, and any still asked of it.
+	#[cfg(target_os = "macos")]
+	offstage: offstage::Offstage,
 	/// What driving it keeps.
 	#[cfg(feature = "webview-drive")]
-	drive:   Drive,
+	drive:    Drive,
 }
 
 /// What shows a menu of a page's own items ([`wire::Event::Menu`]), whose
@@ -324,6 +330,8 @@ impl Page {
 
 	/// Loads `url`.
 	pub fn load(&self, url: &str) {
+		#[cfg(target_os = "macos")]
+		self.inner.offstage.invalidate();
 		{
 			let mut seen = self.inner.seen.borrow_mut();
 			url.clone_into(&mut seen.asked);
@@ -335,6 +343,8 @@ impl Page {
 	/// Moves through history, reloads or stops.
 	pub fn go(&self, nav: WebNav) {
 		if nav != WebNav::Stop {
+			#[cfg(target_os = "macos")]
+			self.inner.offstage.invalidate();
 			self.inner.seen.borrow_mut().failed = false;
 		}
 		let go = match nav {
@@ -355,6 +365,10 @@ impl Page {
 
 	/// Shows (`true`: it renders, and its frames come) or hides the page.
 	pub fn set_visible(&self, visible: bool) {
+		#[cfg(target_os = "macos")]
+		if self.inner.offstage.defer_visibility(visible) {
+			return;
+		}
 		self.inner.show(visible);
 	}
 
@@ -545,6 +559,8 @@ impl Inner {
 			focused: Cell::new(false),
 			#[cfg(target_os = "macos")]
 			frames: Arc::default(),
+			#[cfg(target_os = "macos")]
+			offstage: offstage::Offstage::default(),
 			#[cfg(feature = "webview-drive")]
 			drive: Drive::default(),
 		});
@@ -641,6 +657,8 @@ impl Inner {
 	/// Lays the page out at `width` × `height` CSS px, drawn at `scale`
 	/// device px per CSS px (as near as the host draws).
 	pub(super) fn lay_out(&self, width: u32, height: u32, scale: f64) {
+		#[cfg(target_os = "macos")]
+		self.offstage.invalidate();
 		let scale = if scale > 0.0 { scale } else { 1.0 };
 		self.scale.set(scale);
 		let scale = scale.clamp(SCALES.0, SCALES.1);
@@ -672,6 +690,8 @@ impl Inner {
 	/// not presented and of no web view ([`Host::park`]), when it may
 	/// ([`parkable`](Self::parkable)), else closes.
 	fn retire(self: &Rc<Self>) {
+		#[cfg(target_os = "macos")]
+		self.offstage.reset();
 		if !self.parkable() {
 			self.close();
 			return;
@@ -743,6 +763,12 @@ impl Inner {
 
 	/// Notes where `event` says the page is.
 	fn note(&self, event: &WebViewEvent) {
+		#[cfg(target_os = "macos")]
+		match event {
+			WebViewEvent::Url(_) => self.offstage.invalidate(),
+			WebViewEvent::Gone(_) | WebViewEvent::Failed(_) => self.offstage.cancel(),
+			_ => {},
+		}
 		match event {
 			WebViewEvent::Url(url) if !url.is_empty() => {
 				let mut seen = self.seen.borrow_mut();
@@ -910,6 +936,8 @@ impl Inner {
 	/// page's window themselves, saying nothing of their frames: the view
 	/// hears it at the commit. The initial `about:blank` paints nothing.
 	fn committed(&self, url: String) {
+		#[cfg(target_os = "macos")]
+		self.offstage.invalidate();
 		if url != "about:blank" {
 			#[cfg(target_os = "macos")]
 			self.frames.committed(Instant::now());
@@ -975,16 +1003,20 @@ impl Inner {
 	/// that the frame thread left to the main thread
 	/// ([`Left::Frame`](super::frames::Left::Frame)): it goes to the sink,
 	/// which hands the buffer back once it shows another. A frame of a
-	/// page no longer shown, or in a buffer unknown here, goes back at
-	/// once.
+	/// page no longer shown goes back at once. If its binding ended, the
+	/// host already has it back: never release a newer use of that id.
 	#[cfg(target_os = "macos")]
 	pub(super) fn frame(&self, buffer: u32, at: Instant) {
 		let Some(block) = self.block() else {
 			return;
 		};
-		let found = self.frames.buffer(buffer);
-		let view = self.view().filter(|_| self.shown.get());
-		let (Some((surface, width, height)), Some(view)) = (found, view) else {
+		let Some((surface, width, height)) = self.frames.buffer(buffer, at) else {
+			return;
+		};
+		let Some(view) = self
+			.view()
+			.filter(|_| self.shown.get() && !self.offstage.active())
+		else {
 			// Blocks are numbered in 32 bits on the frame channel.
 			mach::released(block as u32, buffer);
 			return;
@@ -1018,6 +1050,8 @@ impl Inner {
 
 	/// The host is gone: the page reports `why` and does nothing more.
 	pub(super) fn lost(&self, why: &str) {
+		#[cfg(target_os = "macos")]
+		self.offstage.cancel();
 		#[cfg(target_os = "macos")]
 		self.forget();
 		let block = self.block.replace(Block::Closed);

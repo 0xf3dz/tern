@@ -26,6 +26,9 @@ pub(super) const fn key(block: u64, buffer: u32) -> usize {
 
 /// A buffer the host draws a page's frames into.
 pub(super) struct Buffer {
+	/// When this binding arrived on the frame channel. Buffer ids start
+	/// over at each presentation, even while old frames are still queued.
+	announced:   Instant,
 	/// The surface (a reference of the page's own).
 	pub surface: Surface,
 	/// Width in device px.
@@ -84,7 +87,7 @@ pub(super) fn arrived(blocks: &Blocks, event: mach::Event, at: Instant) -> Optio
 		mach::Event::Buffer { block, buffer, width, height, port } => {
 			match (frames(block), mach::surface(port)) {
 				(Some(frames), Some(surface)) => {
-					let buffer_of = Buffer { surface: Surface(surface), width, height };
+					let buffer_of = Buffer { announced: at, surface: Surface(surface), width, height };
 					frames.buffers.lock().insert(buffer, buffer_of);
 				},
 				(frames, surface) => tracing::debug!(
@@ -169,10 +172,11 @@ impl Frames {
 		true
 	}
 
-	/// Buffer `buffer`'s surface and size, while the host has it.
-	pub(super) fn buffer(&self, buffer: u32) -> Option<(Surface, u32, u32)> {
+	/// The surface and size for a frame received at `at`, while its
+	/// original binding stands. Both timestamps come from the one reader.
+	pub(super) fn buffer(&self, buffer: u32, at: Instant) -> Option<(Surface, u32, u32)> {
 		let buffers = self.buffers.lock();
-		let known = buffers.get(&buffer)?;
+		let known = buffers.get(&buffer).filter(|b| b.announced <= at)?;
 		Some((Surface(known.surface.0.clone()), known.width, known.height))
 	}
 
