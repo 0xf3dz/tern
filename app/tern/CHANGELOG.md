@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- In SQLite, declining a commit could mark a comment instead of the SQL keyword or crash on non-ASCII text
+
 ## 1.0.5
 
 ### Changed
