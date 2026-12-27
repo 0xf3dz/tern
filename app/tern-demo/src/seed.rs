@@ -33,17 +33,34 @@ const GREET_ARGS: &str =
 
 const GREET_LANGUAGES: &str =
 	"import sys\n\nfrom languages import HELLO\n\n\ndef greet(name: str, language: str = \"en\") -> \
-	 str:\n    return f\"{HELLO[language]}, {name}!\"\n\n\ndef greet_all(names: list[str]) -> \
+	 str:\n    if language != \"en\":\n        return HELLO[language] + \", \" + name + \"!\"\n    \
+	 return f\"Hello, {name}!\"\n\n\ndef greet_all(names: list[str]) -> \
 	 list[str]:\n    return [greet(name) for name in names]\n\n\nif __name__ == \"__main__\":\n    \
 	 names = sys.argv[1:] or [\"Tern\"]\n    for line in greet_all(names):\n        print(line)\n";
 
-const LANGUAGES: &str = "HELLO = {\n    \"en\": \"Hello\",\n    \"de\": \"Hallo\",\n    \"es\": \
+const LANGUAGES: &str = "HELLO = {\n    \"de\": \"Hallo\",\n    \"es\": \
                          \"Hola\",\n    \"tr\": \"Merhaba\",\n}\n";
 
-const TEST_GREET: &str = "from greet import greet, greet_all\n\n\ndef test_greet():\n    assert \
-                          greet(\"Ada\") == \"Hello, Ada!\"\n\n\ndef test_greet_all():\n    \
-                          assert greet_all([\"Ada\", \"Tern\"]) == [\"Hello, Ada!\", \"Hello, \
-                          Tern!\"]\n";
+const TEST_GREET: &str = r#"import sys
+
+sys.path.insert(0, "src")
+
+from greet import greet, greet_all
+
+
+def test_greet():
+    assert greet("Ada") == "Hello, Ada!"
+
+
+def test_greet_all():
+    assert greet_all(["Ada", "Tern"]) == [greet("Ada"), greet("Tern")]
+
+
+if __name__ == "__main__":
+    test_greet()
+    test_greet_all()
+    print("2 passed")
+"#;
 
 const FAREWELL: &str = "def farewell(name: str) -> str:\n    return f\"Goodbye, {name}!\"\n";
 

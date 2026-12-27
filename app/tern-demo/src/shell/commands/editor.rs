@@ -92,11 +92,8 @@ fn window(line: &str, left: usize, cols: usize) -> String {
 impl Editor {
 	/// The file `name` with `text` in it.
 	fn new(name: String, text: &str) -> Self {
-		let ends = text.is_empty() || text.ends_with('\n');
-		let mut lines: Vec<String> = text.split('\n').map(ToOwned::to_owned).collect();
-		if ends && lines.len() > 1 {
-			lines.pop();
-		}
+		let ends = text.ends_with('\n');
+		let lines = text.strip_suffix('\n').unwrap_or(text).split('\n').map(ToOwned::to_owned).collect();
 		Self {
 			name,
 			lines,
@@ -116,7 +113,7 @@ impl Editor {
 	/// Its text.
 	fn text(&self) -> String {
 		let mut text = self.lines.join("\n");
-		if self.ends && !text.is_empty() {
+		if self.ends {
 			text.push('\n');
 		}
 		text
@@ -606,8 +603,9 @@ mod tests {
 		editor.at = 0;
 		editor.backspace();
 		assert_eq!(editor.text(), "one\ntABwo\n");
-		assert_eq!(Editor::new(String::new(), "no end").text(), "no end");
-		assert_eq!(Editor::new(String::new(), "\n").text(), "\n");
+		for text in ["", "\n", "\n\n", "no end"] {
+			assert_eq!(Editor::new(String::new(), text).text(), text);
+		}
 	}
 
 	#[test]
