@@ -109,6 +109,8 @@ pub enum Deferred {
 	ToggleFullScreen,
 	/// Terminate the application.
 	Quit,
+	/// Decline the quit the system asked for (`window::cancel_quit`).
+	CancelQuit,
 	/// Close the window (`close`, which skips `windowShouldClose:`).
 	Close,
 	/// Show the requested context menus (`popup_next`).
@@ -256,6 +258,8 @@ enum Queued {
 	Resize { coalesce: bool },
 	/// A [`Proxy::wake`](crate::Proxy::wake) to deliver.
 	Wake,
+	/// A `terminate:` to send again, now that the app can be asked.
+	Terminate,
 	/// Reapply the backdrop when the private system preference changes.
 	#[cfg(not(feature = "reduce-transparency"))]
 	Backdrop,
@@ -2572,6 +2576,9 @@ impl StencilView {
 					},
 					Queued::Resize { coalesce } => self.notify_resize(coalesce),
 					Queued::Wake => self.wake(),
+					Queued::Terminate => {
+						NSApplication::sharedApplication(self.mtm()).terminate(None);
+					},
 					#[cfg(not(feature = "reduce-transparency"))]
 					Queued::Backdrop => {
 						self.with_client(|_, host| host.refresh_backdrop());
@@ -2618,6 +2625,7 @@ impl StencilView {
 				}
 			},
 			Deferred::Quit => window::terminate(self.mtm()),
+			Deferred::CancelQuit => window::cancel_quit(self.mtm()),
 			Deferred::Close => {
 				if let Some(window) = self.window() {
 					window.close();
@@ -2645,6 +2653,16 @@ impl StencilView {
 		if self.with_client(|app, host| app.wake(host)).is_none() {
 			self.ivars().queued.borrow_mut().push(Queued::Wake);
 		}
+	}
+
+	/// Whether a callback of the app is running: an event only queues.
+	pub(super) fn is_busy(&self) -> bool {
+		self.is_attached() && self.ivars().client.borrow().is_none()
+	}
+
+	/// Sends `terminate:` again once the app's running callback returned.
+	pub(super) fn terminate_later(&self) {
+		self.ivars().queued.borrow_mut().push(Queued::Terminate);
 	}
 
 	/// Delivers an event to the app; returns whether it was consumed.

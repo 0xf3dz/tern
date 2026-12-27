@@ -1013,9 +1013,16 @@ impl Host {
 			.start_drag(data, image.map(|(image, at)| (image, at.as_dvec2())), allowed);
 	}
 
-	/// Terminates the application after the current callback returns.
+	/// Terminates the application after the current callback returns: also
+	/// the yes to [`Event::QuitRequested`](crate::Event::QuitRequested).
 	pub fn quit(&mut self) {
 		self.view.defer(Deferred::Quit);
+	}
+
+	/// The no to an [`Event::QuitRequested`](crate::Event::QuitRequested)
+	/// the app consumed: a logout, restart or shutdown waiting for it stops.
+	pub fn cancel_quit(&mut self) {
+		self.view.defer(Deferred::CancelQuit);
 	}
 
 	/// Brings the app to the front from wherever the user is (a global
