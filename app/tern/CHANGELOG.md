@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- **One project name**: rename a new window’s first tab once to update the tab, session and window together.
+
 ## 1.0.4
 
 ### Added
