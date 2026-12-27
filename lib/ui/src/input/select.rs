@@ -1212,6 +1212,9 @@ fn append_stored(
 	out: &mut String,
 	after: &mut Option<(NodeId, bool)>,
 ) -> bool {
+	if range.is_empty() || !shown(doc, c) {
+		return false;
+	}
 	let mut any = false;
 	for index in range {
 		let Some((spaced, text)) = doc.virtuals.get(&c).and_then(|v| v.stored_text(index)) else {

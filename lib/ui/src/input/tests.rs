@@ -4088,6 +4088,30 @@ fn an_element_copying_its_source_copies_it_as_a_block() {
 	assert_eq!(selection_source(&app.ui), "intro\noutro");
 }
 
+#[test]
+fn copying_across_a_collapsed_list_skips_its_stored_rows() {
+	let mut app = app();
+	let body = app.ui.body();
+	let before = el(&mut app, body, Tag::P);
+	app.ui.append_text(before, "intro");
+	let wrapper = el(&mut app, body, Tag::Div);
+	let rows = el(&mut app, wrapper, Tag::Div);
+	app.ui
+		.set_uniform_items(rows, crate::ItemSelection::Stored, 1, 24.0);
+	let after = el(&mut app, body, Tag::P);
+	app.ui.append_text(after, "outro");
+	app.ui.update(0.0);
+	select_between(&mut app, before, after);
+	app.ui.update(0.0);
+	app.ui.set_item_text(rows, 0, Rc::from("cached"), false);
+	assert_eq!(selection_text(&app.ui), "intro\ncached\noutro");
+
+	app.ui.set_style(wrapper, "display:none");
+	app.ui.update(0.0);
+	assert_eq!(selection_text(&app.ui), "intro\noutro");
+	assert_eq!(selection_source(&app.ui), "intro\noutro");
+}
+
 /// A selection covering a typeset formula (an `svg` with no text) copies
 /// its copy text in place: inline within its line, a block formula on a
 /// line of its own; one covering an element with text copies its copy text
