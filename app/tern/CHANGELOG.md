@@ -15,6 +15,10 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
+
+### Changed
+
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
 
 #### omp & agent chats
