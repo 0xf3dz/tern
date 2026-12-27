@@ -1364,6 +1364,16 @@ fn the_app_back_in_front_replaces_an_attempt_in_flight() {
 	let silent = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("bind");
 	client.check_link();
 	wait_update(&client, "the link noticing", first_attempt);
+	// Reconnecting is announced before the backoff. Wait for the handshake's
+	// long header, ignoring short headers from the old connection.
+	silent.set_read_timeout(Some(WAIT)).expect("read timeout");
+	let mut header = [0];
+	loop {
+		let (len, _) = silent.recv_from(&mut header).expect("a handshake packet");
+		if len != 0 && header[0] & 0x80 != 0 {
+			break;
+		}
+	}
 	let back = Instant::now();
 	client.check_link();
 	wait_update(&client, "a fresh attempt", first_attempt);
