@@ -1314,12 +1314,12 @@ fn window_corners(doc: &mut Document, stage: NodeId, size: gfx::Size) {
 const EDGE_BAR_REACH: f32 = 16.0;
 
 /// What [`edge_bar`] reads during the press, on the body: the window's, the
-/// panel's and the stage's own nodes, and each mounted pane's root with its
-/// grid. [`publish_edge_bars`] keeps it in step with the stage's panes.
+/// panel's and the stage's own nodes, and each mounted pane's root.
+/// [`publish_edge_bars`] keeps it in step with the stage's panes.
 #[derive(Default)]
 struct EdgeBars {
 	bare:  [NodeId; 3],
-	panes: Vec<(NodeId, Option<GridHandle>)>,
+	panes: Vec<NodeId>,
 }
 
 /// Publishes the stage's panes for [`edge_bar`] once [`sync`] mounted and
@@ -1329,21 +1329,15 @@ fn publish_edge_bars(app: &mut Tern) {
 	let mut bars = app.ui.take_state::<EdgeBars>(body).unwrap_or_default();
 	bars.bare = [body, app.regions.panel, app.stage.root];
 	bars.panes.clear();
-	bars.panes.extend(
-		app.stage
-			.panes
-			.iter()
-			.map(|v| (v.root, v.body.grid_handle())),
-	);
+	bars.panes.extend(app.stage.panes.iter().map(|v| v.root));
 	app.ui.set_state(body, bars);
 }
 
-/// A mouse press between a pane's scrollbar and the window's right edge
-/// (the pointer flung to the screen's edge, past the panel) presses the bar
-/// at its height, as in a browser filling the screen: the drag holds the
-/// thumb, a press beside it pages. Right of the bar there is only the pane's
-/// edge and the window's. Decided during the press, so the bar claims it
-/// before the pane under it sees it.
+/// A mouse press between a pane's `.kit-bar` scrollbar and the window's
+/// right edge (the pointer flung to the screen's edge, past the panel)
+/// presses the bar at its height, as in a browser filling the screen: works
+/// uniformly for every scrollbar built on [`stencil_kit::Scrollbar`]
+/// (chat/terminal, PDF, git diff, code, hex, markdown, notebook, disasm).
 fn edge_bar(doc: &mut Document, ev: &mut Event) {
 	if ev.button != stencil_ui::PointerButton::Primary
 		|| ev.pointer.kind != stencil_ui::PointerType::Mouse
@@ -1354,29 +1348,42 @@ fn edge_bar(doc: &mut Document, ev: &mut Event) {
 	if ev.x < edge - EDGE_BAR_REACH {
 		return;
 	}
-	let Some(bars) = doc.state::<EdgeBars>(doc.body()) else {
+	let Some((bare_ok, visible_panes)) = doc.state::<EdgeBars>(doc.body()).map(|bars| {
+		let bare = bars.bare.contains(&ev.target)
+			|| doc
+				.inclusive_ancestors(ev.target)
+				.any(|a| bars.panes.contains(&a));
+		let panes: Vec<NodeId> = bars
+			.panes
+			.iter()
+			.copied()
+			.filter(|&root| doc.contains(root) && !doc.has_class(root, "off"))
+			.collect();
+		(bare, panes)
+	}) else {
 		return;
 	};
 	// On the window's or the stage's own edge, or a pane's: not on what
 	// floats over them (a toast, a sheet).
-	let bare = bars.bare.contains(&ev.target)
-		|| doc
-			.inclusive_ancestors(ev.target)
-			.any(|a| bars.panes.iter().any(|&(root, _)| root == a));
-	if !bare {
+	if !bare_ok {
 		return;
 	}
-	let grid_root = bars.panes.iter().find_map(|&(_, handle)| {
-		let handle = handle?;
-		let bar = handle.get(doc)?.bar();
-		let r = doc.rect_now(bar).raw();
-		(doc.has_class(bar, "has")
-			&& (edge - EDGE_BAR_REACH..=ev.x).contains(&r.right())
-			&& (r.y..r.bottom()).contains(&ev.y))
-		.then_some(handle.root())
+	let hit_bar = doc.query_all(".kit-bar").ok().and_then(|nodes| {
+		nodes.into_iter().find(|&bar| {
+			let in_visible_pane = doc
+				.inclusive_ancestors(bar)
+				.any(|a| visible_panes.contains(&a));
+			if !in_visible_pane {
+				return false;
+			}
+			let r = doc.rect_now(bar).raw();
+			r.h > 0.0
+				&& (edge - EDGE_BAR_REACH..=ev.x).contains(&r.right())
+				&& (r.y..r.bottom()).contains(&ev.y)
+		})
 	});
-	if let Some(root) = grid_root {
-		stencil_termview::bar_down(doc, root, ev);
+	if let Some(bar) = hit_bar {
+		stencil_kit::Scrollbar::edge_press(doc, bar, ev);
 	}
 }
 
