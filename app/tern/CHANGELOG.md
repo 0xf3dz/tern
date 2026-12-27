@@ -43,6 +43,7 @@ versions (`src/changelog.rs`).
 
 - Prompts queued by plugins could be sent to a different chat, or run at the shell, after the intended chat closed
 - An approval's Needs you card could offer a text reply instead of Allow and Deny until you switched panes
+- After signing in to an agent in its pane, its chat could stop updating and hide approvals until you switched panes
 
 ## 1.0.4
 
