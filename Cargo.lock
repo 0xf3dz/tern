@@ -8949,6 +8949,7 @@ dependencies = [
  "stencil-i18n",
  "stencil-os",
  "stencil-platform",
+ "stencil-thread",
  "stencil-ui",
  "stencil-window",
  "tempfile",
