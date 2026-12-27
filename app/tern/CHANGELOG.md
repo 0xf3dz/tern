@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Find uses from a definition**: ⌘/Ctrl-click or F12 on a symbol’s definition lists its uses without the declaration
+
 ## 1.0.4
 
 ### Added
