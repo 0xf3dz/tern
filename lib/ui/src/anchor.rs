@@ -597,6 +597,23 @@ fn moved(doc: &Document, c: NodeId, a: &Anchor) -> Option<f32> {
 	a.slots.iter().rev().find_map(|s| s.moved(doc, c))
 }
 
+/// A fit can hide a box without removing it. Only keep it while it
+/// belongs to the same root and the same logical items.
+fn hidden_in_batch(doc: &Document, c: NodeId, a: &Anchor) -> bool {
+	let Some(node) = a.node else {
+		return false;
+	};
+	doc.layout_batch > 0
+		&& doc.nodes.get(node).is_some_and(|n| !n.layout.has_box)
+		&& doc.ancestors(node).any(|p| p == c)
+		&& follows_slots(doc, node, &a.slots)
+		&& a.slots.iter().all(|slot| {
+			// The mounted window can still carry a key the model dropped.
+			let v = &doc.virtuals[&slot.container];
+			!v.mapped() && v.index_of(slot.key).is_some()
+		})
+}
+
 /// After a layout, moves every line by how far its anchor moved: a held
 /// one's own, a scroll container's offset (clamped to its new range).
 /// Returns whether a visible line still needs a selection against this
@@ -633,13 +650,13 @@ pub fn adjust(doc: &mut Document) -> bool {
 		} else {
 			moved(doc, c, &a)
 		};
+		let hidden = hidden_in_batch(doc, c, &a);
+		if hidden && delta.is_none() {
+			doc.anchors.insert(c, a);
+			continue;
+		}
 		a.line += delta.unwrap_or(0.0);
 		if !a.held {
-			// A temporarily missing row can return before the batch commits.
-			if doc.layout_batch > 0 && delta.is_none() {
-				doc.anchors.insert(c, a);
-				continue;
-			}
 			// A provisional layout can put the reading line above the
 			// scrollport. Clamp the visible offset but keep the full delta.
 			let settled = doc.layout_batch == 0 && !doc.needs_flush() && !doc.visibility.pending();
@@ -659,20 +676,22 @@ pub fn adjust(doc: &mut Document) -> bool {
 				}
 			}
 		}
-		if delta.is_none() {
+		let Some(delta) = delta else {
 			// Nothing it held is left. A held line on a list whose items all
 			// went (another document shown in its place) lets go; else the
 			// line stays and an anchor is chosen again there.
 			if !a.held || a.slots.is_empty() {
-				a.stale = true;
-				doc.anchors.insert(c, a);
+				doc.anchors.insert(c, Anchor::fresh(a.line, a.held));
 				reselect = true;
 			}
 			continue;
-		}
+		};
 		// Place what it holds as laid out now.
 		if let Some(node) = a.node {
-			if standing(doc, c, node) && follows_slots(doc, node, &a.slots) {
+			if hidden {
+				// The wrapper or slot already moved the line by this much.
+				a.top += delta;
+			} else if standing(doc, c, node) && follows_slots(doc, node, &a.slots) {
 				a.top = doc.offset_in(node, c)[1] + a.edge * doc.nodes[node].layout.height;
 			} else {
 				a.node = None;

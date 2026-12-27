@@ -118,6 +118,9 @@ fn a_layout_batch_keeps_the_reading_position_while_rows_are_hidden() {
 			d.set_style(row, "display:none");
 		}
 		d.flush();
+		if hidden == 5 {
+			assert_eq!(d.node(s).scroll[1], 0.0, "the provisional offset reaches the top");
+		}
 		for &row in &rows[..hidden] {
 			d.set_style(row, "");
 		}
@@ -125,6 +128,46 @@ fn a_layout_batch_keeps_the_reading_position_while_rows_are_hidden() {
 		d.end_layout_batch();
 		assert_eq!(d.node(s).scroll[1], 200.0, "{hidden} hidden rows, gap {gap:?}");
 	}
+}
+
+#[test]
+fn a_hidden_row_moves_with_its_wrapper_without_losing_its_place() {
+	let (mut d, s, rows) = list();
+	let wrapper = d.create(Tag::Div);
+	d.append(s, wrapper);
+	for &row in &rows {
+		d.append(wrapper, row);
+	}
+	d.scroll_to(s, 0.0, 200.0, ScrollBehavior::Instant);
+	d.flush();
+	d.set_scroll_anchor(wrapper, Some(200.0));
+
+	d.begin_layout_batch();
+	for &row in &rows[..6] {
+		d.set_style(row, "display:none");
+	}
+	grow_above(&mut d, s, &[wrapper]);
+	d.flush();
+	assert_eq!(d.node(s).scroll[1], 400.0, "the wrapper moved down");
+	for &row in &rows[..6] {
+		d.set_style(row, "");
+	}
+	d.end_layout_batch();
+	assert_eq!(shown_at(&d, s, rows[5]), 0.0);
+	assert_eq!(d.scroll_anchor(wrapper), Some(200.0));
+}
+
+#[test]
+fn a_removed_row_gives_way_before_more_content_arrives_above() {
+	let (mut d, s, rows) = list();
+	d.scroll_to(s, 0.0, 200.0, ScrollBehavior::Instant);
+	d.flush();
+	d.begin_layout_batch();
+	d.remove(rows[5]);
+	d.flush();
+	grow_above(&mut d, s, &rows);
+	d.end_layout_batch();
+	assert_eq!(shown_at(&d, s, rows[6]), 0.0);
 }
 
 #[test]
