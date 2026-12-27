@@ -56,6 +56,9 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - In SQLite, declining a commit could mark a comment instead of the SQL keyword or crash on non-ASCII text
+### Fixed
+
+- Hovering over a file path followed by a long run of punctuation in the terminal could make Tern pause
 
 ## 1.0.5
 
