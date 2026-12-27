@@ -315,6 +315,9 @@ versions (`src/changelog.rs`).
 
 - **One project name**: rename a new window’s first tab once to update the tab, session and window together.
 - **Find uses from a definition**: ⌘/Ctrl-click or F12 on a symbol’s definition lists its uses without the declaration
+### Changed
+
+- Close block shortcuts close the focused pane, then its tab if empty, and the window if it was the last tab.
 
 ## 1.0.4
 
