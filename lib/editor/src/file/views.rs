@@ -696,6 +696,7 @@ impl FileView {
 	/// The block now shows another file: drops the views and what they
 	/// showed (the status follows from the host).
 	pub fn reset(&mut self, ui: &mut UiDocument) {
+		self.close_contents(ui);
 		if let Some(code) = self.views.code.take() {
 			ui.remove(code.root());
 		}

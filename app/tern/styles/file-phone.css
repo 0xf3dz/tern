@@ -77,6 +77,16 @@
 					background-color: var(--fill-2);
 				}
 			}
+			.ed-contents-toggle {
+				width: 40px;
+				height: 40px;
+				border-radius: var(--ctl-r-touch);
+				color: var(--t2);
+				.ico {
+					width: 16px;
+					height: 16px;
+				}
+			}
 			/* Edit (or Save): the view's one primary, solid */
 			.ed-ph-end {
 				align-items: center;

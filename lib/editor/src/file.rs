@@ -34,6 +34,7 @@
 //! location field through [`EditorAction::Open`].
 
 mod chrome;
+mod contents;
 mod data;
 mod disk;
 mod fit;
@@ -376,6 +377,8 @@ pub struct FileView {
 	headless:          bool,
 	/// The data views' state and toolbar parts.
 	data:              data::DataState,
+	/// The Markdown outline, mounted only while open.
+	contents:          Option<contents::Pane>,
 }
 
 /// The toolbar: its nodes, the crumbs, the mode control and how it fits.
@@ -417,6 +420,10 @@ struct Head {
 	modes:     NodeId,
 	/// The mode control, when the kind has several shown modes.
 	seg:       Option<SegmentedHandle>,
+	/// Markdown's Contents toggle, mounted the first time a Markdown file shows.
+	contents:  Option<NodeId>,
+	/// The toolbar's action group, home of the Contents toggle.
+	actions:   NodeId,
 	/// `.ed-mode-t`: the mode control folded into one toggle button (a
 	/// narrow block).
 	mode_t:    NodeId,
@@ -772,6 +779,8 @@ impl FileView {
 				tools,
 				modes,
 				seg: None,
+				contents: None,
+				actions: toolbar.actions,
 				mode_t,
 				facts,
 				fitting: Fitting {
@@ -849,6 +858,7 @@ impl FileView {
 			facts: FactsState::default(),
 			headless: false,
 			data: data::DataState::new(keys, dchips),
+			contents: None,
 		};
 		view.mount_crumbs(ui, &[]);
 		view.apply_chrome(ui);

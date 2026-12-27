@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Markdown Contents**: jump between nested headings in Rendered or Source view and see which section you’re editing
+
 ## 1.0.4
 
 ### Added
