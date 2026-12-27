@@ -38,6 +38,7 @@ versions (`src/changelog.rs`).
 - Making a terminal pane shorter or narrower could move the cursor or shell prompt to the wrong line
 - Mermaid diagrams could become unreadable in floating panels
 - Pressing Escape while a statusbar widget card was open sent Escape to the focused terminal instead of closing the card
+- Panes a Tailscale user started through the `tern web serve` scripting API named you instead of them in `tern whoami`
 
 #### omp & agent chats
 
@@ -47,6 +48,10 @@ versions (`src/changelog.rs`).
 #### Windows
 
 - The tray icon stayed gone after Restart Session Daemon from its menu, or after an update restarted a window opened from it, until the next start of Tern
+
+#### Linux
+
+- Pages that animate with view transitions could close Tern when browser blocks used WebKitGTK (2.52.6 and other versions that can turn them off)
 
 ## 1.0.4
 
