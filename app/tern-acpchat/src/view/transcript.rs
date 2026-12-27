@@ -252,11 +252,16 @@ fn turn(
 	let mut i = 0;
 	while i < turn.blocks.len() {
 		let at = i;
-		while let Some((_, node)) = assignments.next_if(|(block, _)| *block == at) {
-			if at == 0 {
-				out.reply = None;
+		if assignments.peek().is_some_and(|(block, _)| *block == at) {
+			// A tool-first answer needs an assistant row for cx.agents. Reuse
+			// the empty opening reply at zero, before any blocks were laid out.
+			if at != 0 {
+				out.close();
 			}
-			out.block(node);
+			while let Some((_, node)) = assignments.next_if(|(block, _)| *block == at) {
+				out.blocks.push(node);
+			}
+			out.reply(at);
 		}
 		// A run of file reads draws as one group (omp's read group).
 		let end = assignments

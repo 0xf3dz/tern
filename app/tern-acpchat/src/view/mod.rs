@@ -619,6 +619,13 @@ mod tests {
 			("omp.user", note),
 			("omp.assistant", "Done."),
 		]);
+		// cx.agents:transcript only records tools after an assistant reply.
+		let [_, _, follow_up, reply, call, ..] = child.child_nodes() else {
+			panic!("{child:?}")
+		};
+		assert_eq!(follow_up.props()["role"], "omp.user");
+		assert_eq!(reply.props()["role"], "omp.assistant");
+		assert_eq!(call.kind(), "tool");
 	}
 
 	#[test]
