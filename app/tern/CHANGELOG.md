@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Encrypted PDFs that declare a longer key than their encryption uses failed to open
+
 ## 1.0.5
 
 ### Changed
