@@ -25,6 +25,7 @@ versions (`src/changelog.rs`).
 #### iOS & Android
 
 - Pull a hidden picture-in-picture block inward from either screen edge and release to bring it back, or tap its edge tab as before
+- Browser blocks and web pages in agent replies now open inside Tern on Android
 
 #### Plugins
 

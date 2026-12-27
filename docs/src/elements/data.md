@@ -1735,6 +1735,11 @@ scrollback starts none of them. A page that went idle, or failed, stays as it is
 with the page, and runs apart from Tern and from every other page: its address is one your program chose, not one
 the user did.
 
+On Android, each embedded page uses a separate temporary WebView profile. Android can write its data to disk.
+Tern requests deletion when the page closes. If the WebView provider does not support separate profiles,
+Tern shows an error instead of sharing the browser's cookies. Pages load from the phone's network,
+subject to Android's cleartext HTTP policy. Android WebView cannot open local files in Tern.
+
 **Which address.** `url` is an absolute `http://`, `https://` or `file://` address. Anything else shows the
 caption row alone, with no page. For a program on a remote host, `file://` addresses and `http://` ones on
 `localhost`, `127.0.0.1` or `[::1]` load from that host, as a browser block's do
