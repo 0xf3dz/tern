@@ -119,6 +119,8 @@ fn disk_reload_preserves_pdf_position_and_falls_back_to_a_short_last_page() {
 	run(&mut session, "wait 600");
 	assert_eq!(position(&mut session).unwrap().0, "3 / 3");
 	assert_eq!(reload(&mut session, &[300, 60]).0, "2 / 2");
+	// Another rebuild must keep that short page even below the viewport center.
+	assert_eq!(reload(&mut session, &[300, 60, 300]).0, "2 / 3");
 }
 
 /// How many elements `selector` matches.

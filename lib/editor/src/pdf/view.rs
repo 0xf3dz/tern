@@ -730,8 +730,13 @@ impl PdfView {
 			return;
 		}
 		self.waker = waker.clone();
-		if self.doc.is_some() {
-			self.reload_anchor = self.capture_zoom_anchor(ui, self.viewport_center());
+		if let Some(page) = self.scene.borrow().pages.get(self.current_page) {
+			// The center can be on a neighboring page, especially when a short
+			// last page cannot scroll any higher. Anchor on the page shown.
+			let mut point = self.viewport_center();
+			let top = page.rect.y - ui.node(self.scroll).scroll.y;
+			point.y = point.y.clamp(top, top + page.rect.h);
+			self.reload_anchor = self.capture_zoom_anchor(ui, point);
 		}
 		self.clear(ui);
 		self.bytes = Some(Arc::clone(bytes));
@@ -1648,11 +1653,16 @@ impl PdfView {
 		self.page_labels = opened.page_labels;
 		self.version = opened.version;
 		self.encrypted = opened.is_encrypted;
-		self.current_page = 0;
+		let mut anchor = self.reload_anchor.take();
+		if let Some(anchor) = &mut anchor {
+			anchor.page_idx = anchor.page_idx.min(opened.pages.len().saturating_sub(1));
+		}
+		self.current_page = anchor.map_or(0, |a| a.page_idx);
 
 		{
 			let mut scene = self.scene.borrow_mut();
 			scene.doc_id = self.doc_id;
+			scene.current_page = self.current_page;
 			scene.rotation = self.rotation;
 			scene.pages = opened
 				.pages
@@ -1681,19 +1691,7 @@ impl PdfView {
 		// Measure viewport & lay out pages immediately.
 		self.viewport = self.read_viewport_size(ui);
 		self.relayout_pages(ui);
-		if let Some(mut anchor) = self.reload_anchor.take() {
-			let last = self.num_pages().saturating_sub(1);
-			let clamped = anchor.page_idx > last;
-			anchor.page_idx = anchor.page_idx.min(last);
-			self.restore_zoom_anchor(ui, Some(anchor));
-			if clamped {
-				// At maximum scroll a short final page can still lie below the page
-				// probe.
-				self.set_current_page(ui, last);
-			} else {
-				self.update_current_page_from_scroll(ui, self.last_scroll.1);
-			}
-		}
+		self.restore_zoom_anchor(ui, anchor);
 		if self.find.is_open() {
 			// Refresh matches without scrolling away from the restored position.
 			self.find_changed(ui);
