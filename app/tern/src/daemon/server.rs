@@ -2782,10 +2782,20 @@ impl Daemon {
 				}
 			},
 			Request::Stop => {
-				self.life.stopping |= self
+				let may = self
 					.clients
 					.get(&from)
 					.is_some_and(|c| matches!(c.conn.kind, ClientKind::Window | ClientKind::Tray));
+				// Unsaved text only the file hub has would end with it.
+				let kept = may
+					&& self.hubs.files.as_ref().is_some_and(|hub| {
+						hub.flush()
+							.inspect_err(
+								|error| tracing::error!(%error, "not stopping: open files are not saved"),
+							)
+							.is_err()
+					});
+				self.life.stopping |= may && !kept;
 			},
 			// The build it became would serve again what its user stopped.
 			Request::Upgrade { id, .. } if self.stopping_for_user() => {

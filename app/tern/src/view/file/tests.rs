@@ -1763,11 +1763,11 @@ fn a_new_note_shows_rendered_markdown_once_loaded() {
 	assert_eq!(view.mode(), Mode::Rendered);
 }
 
-/// A note typed into while its hub was replaced by one whose file moved on:
-/// the block shows the conflict bar over the window's text, the file keeps
-/// its own, and Keep mine writes the window's.
+/// A note typed into while its hub was replaced by one whose file moved on
+/// keeps the file's text, and the window's opens as a note of its own. A
+/// file changed under unsaved text shows the bar, and Keep mine writes it.
 #[test]
-fn a_note_in_conflict_shows_the_bar_and_saves_only_when_asked() {
+fn a_note_in_conflict_keeps_both_texts_and_saves_only_when_asked() {
 	let dir = tempfile::tempdir().expect("tmp");
 	let start = |name: &str| {
 		let journals = dir.path().join(name).join("buffers");
@@ -1793,15 +1793,37 @@ fn a_note_in_conflict_shows_the_bar_and_saves_only_when_asked() {
 	std::fs::write(&on_disk, "theirs\n").expect("the file moved on");
 	replace_document(&mut app, h, "mine\n");
 	app.files.client.in_process(LOCAL, &new);
-	until(&mut app, "the conflict bar", |app| {
-		text_of(app, h).as_deref() == Some("mine\n")
-			&& app
-				.files
-				.doc_of_handle(h)
-				.is_some_and(|d| d.load == Load::Ready && d.bar == Bar::Conflict)
+	let holds = |app: &Tern, block: u64, text: &str| {
+		app.files
+			.doc_of_block(block)
+			.filter(|d| d.load == Load::Ready)
+			.and_then(|d| d.text.as_ref())
+			.is_some_and(|t| t.borrow().text.to_string() == text)
+	};
+	until(&mut app, "the window's text as a note of its own", |app| {
+		app.session
+			.panes
+			.iter()
+			.any(|p| p.id != note && holds(app, p.id, "mine\n"))
 	});
+	assert!(holds(&app, note, "theirs\n"));
 	new.flush().expect("written");
 	assert_eq!(std::fs::read_to_string(&on_disk).expect("the note"), "theirs\n");
+	// Nothing can be saved until another program's file is there.
+	std::fs::remove_file(&on_disk).expect("removed");
+	std::fs::create_dir(&on_disk).expect("in the way");
+	std::fs::write(on_disk.join("in-the-way"), "").expect("in the way");
+	replace_document(&mut app, h, "mine\n");
+	new.flush().expect("journaled");
+	std::fs::remove_dir_all(&on_disk).expect("removed");
+	std::fs::write(&on_disk, "outside\n").expect("another program's");
+	new.flush().expect("journaled");
+	until(&mut app, "the conflict bar", |app| {
+		app.files
+			.doc_of_handle(h)
+			.is_some_and(|d| d.bar == Bar::Conflict)
+	});
+	assert_eq!(std::fs::read_to_string(&on_disk).expect("the note"), "outside\n");
 	action(&mut app, note, FileAction::KeepMine);
 	until(&mut app, "the save", |_| {
 		std::fs::read_to_string(&on_disk).is_ok_and(|text| text == "mine\n")

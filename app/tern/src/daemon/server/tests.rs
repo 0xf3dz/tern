@@ -78,6 +78,66 @@ fn received(rx: &Frames) -> impl Iterator<Item = Reply> {
 	})
 }
 
+/// Text only the file hub has, which it cannot write anywhere: a window's
+/// Stop, as accepting a restart sends it, waits until it can.
+#[test]
+fn a_stop_waits_for_text_only_the_file_hub_has() {
+	use files::{
+		hub::Sink,
+		wire::{Reply as Said, Request as Ask},
+	};
+
+	let dir = tempfile::tempdir().expect("temp dir");
+	let journals = dir.path().join("buffers");
+	std::fs::write(&journals, "no folder").expect("in the way");
+	let hub = Hub::start(Some(journals.clone())).expect("hub");
+	let (tx, rx) = flume::unbounded();
+	let sink = Sink::Values(Arc::new(move |reply| {
+		let _ = tx.send(reply);
+	}));
+	let conn = hub.attach(files::hub::Access::Edit, sink);
+	let hear = |what: &dyn Fn(&Said) -> Option<u64>| loop {
+		let reply = rx.recv_timeout(Duration::from_secs(10)).expect("an answer");
+		if let Some(handle) = what(&reply) {
+			break handle;
+		}
+	};
+	hub.request(conn, Ask::Open { id: 1, path: String::from("note:0a1b2c"), create: true });
+	let handle = hear(&|reply| match reply {
+		Said::Chunk { handle, last: true, .. } => Some(*handle),
+		_ => None,
+	});
+	let note = files::hub::notes_dir(&journals).join("0a1b2c.md");
+	std::fs::remove_file(&note).expect("removed");
+	std::fs::create_dir(&note).expect("in the way");
+	std::fs::write(note.join("in-the-way"), "").expect("in the way");
+	let changes = stencil_textbuf::ChangeSet::insert(0, 0, "only here\n");
+	hub.request(conn, Ask::Edit { handle, base: 0, seq: 1, changes });
+	hear(&|reply| match reply {
+		Said::Edited { handle, .. } => Some(*handle),
+		_ => None,
+	});
+
+	let (_, notes) = channel().unwrap();
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	daemon.hubs.files = Some(hub);
+	let _window = join(&mut daemon, 1);
+	daemon.request(1, Request::Hello {
+		version:  wire::VERSION,
+		identity: None,
+		kind:     ClientKind::Window,
+		window:   String::from("1"),
+		fresh:    false,
+		every:    false,
+		native:   false,
+	});
+	daemon.request(1, Request::Stop);
+	assert!(!daemon.life.stopping, "the text would be gone");
+	std::fs::remove_file(&journals).expect("removed");
+	daemon.request(1, Request::Stop);
+	assert!(daemon.life.stopping, "journaled now");
+}
+
 #[cfg(hosts)]
 #[test]
 fn only_windows_that_own_host_looks_change_the_plugin_locale() {

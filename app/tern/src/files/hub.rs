@@ -114,12 +114,13 @@
 //! leaves the text with the windows showing the note, which give it back to
 //! the hub after it ([`Request::Recover`]). It goes on top of the file's
 //! when it is the newer one for sure: the file is still the very one it grew
-//! from, or it is a later revision of a text given back before. When the
-//! two differ and neither is, or another program changed the file under
-//! unsaved text, the note is in conflict as a file is then: the file keeps
-//! its text and the buffer holds the window's, journaled and not saved,
-//! until a window saves or reverts it. Another text given back meanwhile
-//! waits for that. A note that cannot be saved is journaled too.
+//! from, or it is a later revision of a text given back before. Any other
+//! is refused, the buffer staying as its windows have it: the window that
+//! gave it opens it as a note of its own. When another program changed the
+//! file under unsaved text, the note is in conflict as a file is then: the
+//! file keeps its text and the buffer its own, journaled and not saved,
+//! until a window saves or reverts it. A note that cannot be saved is
+//! journaled too.
 //! [`Request::DeleteNote`] removes a note;
 //! Save As turns one into an ordinary file (the note file goes). A note
 //! whose deletion never arrived (its window's link was down and the window
@@ -206,9 +207,12 @@ const RENAMES: usize = 64;
 /// Keys of renames remembered, so one told again moves nothing again.
 const TAKEN: usize = 1024;
 
-/// Texts given back that wait per note, and settled ones remembered.
-const GIVEN: usize = 8;
+/// Texts given back that are remembered per note.
 const SETTLED: usize = 64;
+
+/// Files closed after their own saves that are remembered, for a rename one
+/// of those crossed.
+const CLOSED: usize = 16;
 
 /// Changes kept per buffer for transforming late edits and resuming
 /// windows.
@@ -1195,8 +1199,17 @@ struct SaveRequest {
 	create_dirs: bool,
 }
 
-/// A note's text a window gave back ([`Request::Recover`]), not settled
-/// yet.
+/// A file whose buffer went after its own saves.
+struct Closed {
+	/// Its path.
+	path: PathBuf,
+	/// What the last save wrote.
+	disk: Disk,
+	/// What the saves replaced.
+	past: Vec<Disk>,
+}
+
+/// A note's text a window gives back ([`Request::Recover`]).
 struct Given {
 	/// The connection.
 	conn:    u64,
@@ -1234,24 +1247,8 @@ enum Verdict {
 	Held,
 	/// It is the buffer's text further on.
 	Newer,
-	/// Both differ from what they had in common, and the file holds this
-	/// one of the buffer.
-	Conflict(Disk),
-	/// The buffer's own text goes to the file first, or its conflict is
-	/// settled first.
-	Wait,
-}
-
-/// How far [`State::settle`] goes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Settle {
-	/// It starts the save a text waits for.
-	Save,
-	/// It leaves that to the note's next one: this one just failed.
-	Hold,
-	/// The hub goes away: a text whose window is gone is merged rather than
-	/// left waiting.
-	Last,
+	/// Neither is known to be the newer one.
+	Unknown,
 }
 
 /// The connection a note's own saves run as (failures go to every window
@@ -1273,9 +1270,7 @@ struct Entry {
 	note:       Option<String>,
 	/// When a note's own save is due.
 	save_at:    Option<Instant>,
-	/// A note's texts given back by windows, waiting to be settled.
-	given:      Vec<Given>,
-	/// The ones settled.
+	/// A note's texts windows gave back.
 	settled:    Vec<Settled>,
 	/// Its last window closed it: it goes once its save is written.
 	closing:    bool,
@@ -1357,7 +1352,6 @@ impl Entry {
 			path,
 			note: None,
 			save_at: None,
-			given: Vec::new(),
 			settled: Vec::new(),
 			closing: false,
 			delete: false,
@@ -1460,11 +1454,9 @@ impl Entry {
 			return Verdict::Held;
 		}
 		if newer {
-			return Verdict::Newer;
-		}
-		match self.disk {
-			Some(disk) if !self.saving && self.is_clean() => Verdict::Conflict(disk),
-			_ => Verdict::Wait,
+			Verdict::Newer
+		} else {
+			Verdict::Unknown
 		}
 	}
 
@@ -1589,6 +1581,8 @@ struct State {
 	journal_writes: Vec<PathBuf>,
 	/// The keys of the last [`TAKEN`] renames taken.
 	taken:          VecDeque<u64>,
+	/// The last [`CLOSED`] files closed after saves of their own.
+	closed:         VecDeque<Closed>,
 	/// Renames whose buffers have not followed yet, in order.
 	renames:        VecDeque<Rename>,
 	/// A worker looks at the first of them.
@@ -1667,6 +1661,7 @@ impl State {
 			flushes: Vec::new(),
 			journal_writes: Vec::new(),
 			taken: VecDeque::new(),
+			closed: VecDeque::new(),
 			renames: VecDeque::new(),
 			probing: false,
 			waiting: Vec::new(),
@@ -1705,11 +1700,7 @@ impl State {
 			let mut entry = Entry::new(path.clone(), rope, meta.text);
 			entry.lossy = meta.lossy;
 			entry.disk = meta.disk;
-			if note.is_some() {
-				// Only a note in conflict is journaled.
-				entry.seen = meta.disk.map(Outside::Modified);
-				entry.note = note;
-			}
+			entry.note = note;
 			entry.clean = None;
 			entry.restored = true;
 			entry.journaled = Some(0);
@@ -2139,21 +2130,7 @@ impl State {
 					sink.send(Reply::Resumed { id, handle, version });
 					return;
 				}
-				let entry = self.files.get_mut(&handle);
-				if let Some(entry) = entry.filter(|e| e.note.is_some() && e.loading.is_none()) {
-					let given = Given { conn, id, base, was, replica, version, pending, text };
-					// Given again after a dropped link: its window is there now.
-					if let Some(before) = entry
-						.given
-						.iter_mut()
-						.find(|g| (g.was, g.replica) == (was, replica) && g.text == given.text)
-					{
-						*before = given;
-					} else if entry.given.len() < GIVEN {
-						entry.given.push(given);
-					}
-					self.settle(handle, Settle::Save);
-				}
+				self.take_back(handle, &Given { conn, id, base, was, replica, version, pending, text });
 			},
 			Request::Bytes { id, path, offset, len } => {
 				let note = note_id(&path).map(|id| self.notes.file(id));
@@ -3148,68 +3125,50 @@ impl State {
 		self.broadcast(handle, &Reply::Edited { handle, version, origin, seq, changes });
 	}
 
-	/// Settles the texts windows gave back for note `handle`, in order, up to
-	/// one that waits ([`Verdict::Wait`]), as far as `how` says.
-	fn settle(&mut self, handle: u64, how: Settle) {
-		loop {
-			let Some(entry) = self.files.get(&handle) else {
-				return;
-			};
-			// A window still there has its text, and gives it to the next hub.
-			let at = entry
-				.given
-				.iter()
-				.position(|g| how != Settle::Last || !self.conns.contains_key(&g.conn));
-			let Some(at) = at else {
-				return;
-			};
-			let verdict = entry.weigh(handle, &entry.given[at]);
-			if matches!(verdict, Verdict::Wait) && how != Settle::Last {
-				if how == Settle::Save && !entry.saving && !entry.disputed() {
-					self.start_save(handle, SaveRequest::auto());
-				}
-				return;
-			}
-			// Every window takes it as another's change: no window has this id.
-			let origin = self.replica();
-			let entry = self.files.get_mut(&handle).expect("looked up above");
-			let given = entry.given.remove(at);
-			let changes = match verdict {
-				Verdict::Held => ChangeSet::new(entry.rope.len()),
-				Verdict::Newer | Verdict::Conflict(_) => diff::line_changes(&entry.rope, &given.text),
-				Verdict::Wait => diff::missing_lines(&entry.rope, &given.text),
-			};
-			let changed = !changes.is_empty();
-			if changed {
-				let version = entry.server.commit(changes.clone());
-				entry.apply(&self.lsp, version, origin, 0, changes.clone());
-			}
-			let version = entry.version();
-			let mut conflict = None;
-			if let Verdict::Conflict(disk) = verdict {
-				tracing::info!(id = handle, path = %entry.path.display(),
-					"a note's recovered text is in conflict with its file");
-				conflict = Some(Outside::Modified(disk));
-				entry.seen = conflict;
-			}
-			if entry.settled.len() == SETTLED {
-				entry.settled.remove(0);
-			}
-			entry.settled.push(Settled {
-				was:     given.was,
-				replica: given.replica,
-				version: given.version,
-				at:      (!given.pending && entry.rope == given.text).then_some(version),
+	/// Puts the text a window gave back into note `handle` where the buffer
+	/// lacks it. One not known to be newer is refused, whatever other windows
+	/// show staying as it is: its window has it still.
+	fn take_back(&mut self, handle: u64, given: &Given) {
+		let origin = self.replica();
+		let entry = self.files.get_mut(&handle);
+		let taken = entry
+			.filter(|e| e.note.is_some() && e.loading.is_none())
+			.and_then(|e| match e.weigh(handle, given) {
+				Verdict::Held => Some((e, false)),
+				Verdict::Newer => Some((e, true)),
+				Verdict::Unknown => None,
 			});
-			if changed {
-				self.after_edit(handle);
-				self.broadcast(handle, &Reply::Edited { handle, version, origin, seq: 0, changes });
-			}
-			if let Some(outside) = conflict {
-				self.broadcast(handle, &outside.reply(handle, version));
-			}
-			self.send(given.conn, Reply::Resumed { id: given.id, handle, version });
+		let Some((entry, newer)) = taken else {
+			tracing::info!(
+				id = handle,
+				"a recovered note differs from the one here: left to its window"
+			);
+			let error = Error::Io(String::from("the note holds another text"));
+			return self.send(given.conn, Reply::Failed { id: given.id, error });
+		};
+		let mut edited = None;
+		if newer {
+			let changes = diff::line_changes(&entry.rope, &given.text);
+			let version = entry.server.commit(changes.clone());
+			// Every window takes it as another's change: none has this id.
+			entry.apply(&self.lsp, version, origin, 0, changes.clone());
+			edited = Some(Reply::Edited { handle, version, origin, seq: 0, changes });
 		}
+		let version = entry.version();
+		if entry.settled.len() == SETTLED {
+			entry.settled.remove(0);
+		}
+		entry.settled.push(Settled {
+			was:     given.was,
+			replica: given.replica,
+			version: given.version,
+			at:      (!given.pending && entry.rope == given.text).then_some(version),
+		});
+		if let Some(edited) = edited {
+			self.after_edit(handle);
+			self.broadcast(handle, &edited);
+		}
+		self.send(given.conn, Reply::Resumed { id: given.id, handle, version });
 	}
 
 	/// Schedules the save of a note that changed, or the journal of
@@ -3335,7 +3294,6 @@ impl State {
 			return;
 		};
 		entry.saving = false;
-		let failed = result.is_err();
 		match result {
 			Ok(written) => {
 				tracing::debug!(id = handle, path = %to.as_ref().unwrap_or(&entry.path).display(),
@@ -3437,7 +3395,6 @@ impl State {
 		if entry.closing
 			&& entry.replicas.is_empty()
 			&& entry.save_next.is_empty()
-			&& entry.given.is_empty()
 			&& entry.is_clean()
 		{
 			return self.drop_entry(handle);
@@ -3454,7 +3411,6 @@ impl State {
 		{
 			self.start_save(handle, save);
 		}
-		self.settle(handle, if failed { Settle::Hold } else { Settle::Save });
 	}
 
 	/// Note `handle` is in conflict with its file, which another program
@@ -3540,7 +3496,24 @@ impl State {
 		}
 		let fresh = rename.fresh;
 		let busy = |e: &Entry| e.saving || e.loading.is_some() || e.attaching > 0;
-		let mut moving = Vec::new();
+		// First what a file closed since may have saved across it.
+		let mut moving: Vec<Moving> = self
+			.closed
+			.iter()
+			.filter(|_| fresh)
+			.filter_map(|closed| {
+				Some(Moving {
+					// No buffer has this one.
+					handle: 0,
+					to: below(&closed.path, &from, &to)?,
+					from: closed.path.clone(),
+					shared: false,
+					disk: Some(closed.disk),
+					past: closed.past.clone(),
+					fresh,
+				})
+			})
+			.collect();
 		for (&handle, entry) in &self.files {
 			let Some(to) = below(&entry.path, &from, &to).filter(|_| entry.note.is_none()) else {
 				continue;
@@ -3780,7 +3753,12 @@ impl State {
 			return;
 		};
 		entry.checking = false;
+		// A note journaled as it could not be saved: its file decides whether
+		// it may be now.
+		let journaled = entry.note.is_some() && entry.restored && !entry.disputed();
 		match check {
+			Check::Unchanged if journaled => self.after_edit(handle),
+			Check::Modified(disk) if journaled => self.dispute(handle, disk),
 			Check::Unchanged => {},
 			Check::Touched(disk) => {
 				if entry.disk.is_some_and(|d| d.hash == disk.hash) {
@@ -3842,8 +3820,6 @@ impl State {
 			entry.recheck = false;
 			self.check(handle, CheckKind::Watch);
 		}
-		// A conflict that ended leaves room for the next text given back.
-		self.settle(handle, Settle::Save);
 	}
 
 	/// Tells the windows of `handle` its file changed, once per disk state.
@@ -4004,6 +3980,21 @@ impl State {
 	/// Forgets `handle` and its journal.
 	fn drop_entry(&mut self, handle: u64) {
 		if let Some(entry) = self.files.get(&handle)
+			&& entry.note.is_none()
+			&& entry.is_clean()
+			&& !entry.past.is_empty()
+			&& let Some(disk) = entry.disk
+		{
+			self.closed.push_back(Closed {
+				path: entry.path.clone(),
+				disk,
+				past: entry.past.iter().copied().collect(),
+			});
+			if self.closed.len() > CLOSED {
+				self.closed.pop_front();
+			}
+		}
+		if let Some(entry) = self.files.get(&handle)
 			&& let Some(dir) = &self.journals
 			&& (entry.journaled.is_some() || entry.journaling)
 		{
@@ -4087,25 +4078,6 @@ impl State {
 	/// Writes, here and now, what is not on disk yet (a process quitting,
 	/// the hub stopping or being replaced), except buffers a worker saves.
 	fn flush(&mut self) {
-		self.write_out();
-		let given: Vec<u64> = self
-			.files
-			.iter()
-			.filter(|(_, e)| !e.given.is_empty() && !e.saving)
-			.map(|(&h, _)| h)
-			.collect();
-		if given.is_empty() {
-			return;
-		}
-		for handle in given {
-			self.settle(handle, Settle::Last);
-		}
-		self.write_out();
-	}
-
-	/// Saves the notes with changes, where their own save may, and journals
-	/// what is unsaved then.
-	fn write_out(&mut self) {
 		let _span = tracing::debug_span!("file_hub_flush", count = self.files.len()).entered();
 		let handles: Vec<u64> = self
 			.files
@@ -4121,7 +4093,15 @@ impl State {
 					Ok((_, written)) => {
 						entry.disk = Some(written.disk);
 						entry.clean = Some(version);
+						entry.restored = false;
 						entry.save_at = None;
+						entry.journal_at = None;
+						// Of a save that failed before.
+						if entry.journaled.take().is_some()
+							&& let Some(dir) = &self.journals
+						{
+							journal::remove(dir, &entry.journal_path());
+						}
 						self.broadcast(handle, &Reply::Saved { handle, version, disk: written.disk });
 						continue;
 					},
@@ -4196,13 +4176,14 @@ fn free_beside(path: &Path, open: &[PathBuf]) -> PathBuf {
 
 /// How a buffer goes where a rename puts it, from what is at both paths:
 /// `None` when it stays, the rename undone or, told late, not known to be of
-/// this buffer's file.
+/// this buffer's file (where files have no number, a copy looks the same).
 fn land(moving: &Moving) -> Option<Going> {
 	let there = disk::stat(&moving.to).ok();
 	let here = disk::stat(&moving.from).ok();
 	let moved = there.is_some_and(|there| moving.disk.is_some_and(|disk| there.same(&disk)));
 	if !moving.fresh {
-		let one = here.is_none() || one_file(&moving.from, &moving.to);
+		let known = there.is_some_and(|there| there.inode != 0);
+		let one = known || here.is_none() || one_file(&moving.from, &moving.to);
 		return (moved && one).then_some(Going::Along(there));
 	}
 	let Some(here) = here else {
