@@ -199,11 +199,14 @@ impl Daemon {
 				error = stencil_i18n::Arg::display(&error),
 			));
 		}
-		// The build after opens notes and unsaved files from disk too. What
-		// cannot be written stays with the windows showing it, which give it
-		// back.
-		if let Some(hub) = &self.hubs.files {
-			hub.flush();
+		// The build after opens notes and unsaved files from disk too, and no
+		// window may have the text any more.
+		if let Some(hub) = &self.hubs.files
+			&& let Err(error) = hub.flush()
+		{
+			self.resume_reading();
+			self.restart_plugins();
+			return Err(format!("cannot save open files: {error}"));
 		}
 		// The state file is written in full before anything else tells of
 		// the handover; the store starts its writer again with its next

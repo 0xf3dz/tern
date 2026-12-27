@@ -123,7 +123,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				text.meta.read_only.clone_from(&d.read_only);
 				text.meta.size = size;
 			}
-			if clean {
+			if !first {
 				let dirty = app.files.client.dirty(doc);
 				mark_dirty(app, doc, dirty);
 			}
@@ -195,7 +195,6 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			if let Some(mine) = mine {
 				reopened(app, doc, mine, now);
 			}
-			recover_note(app, doc);
 			settle(app, doc, now);
 			wiki::loaded(app, doc, now);
 			true

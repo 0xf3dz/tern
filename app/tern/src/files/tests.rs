@@ -13,8 +13,8 @@ use stencil_textbuf::{Bias, ChangeSet, Rope};
 
 use super::{
 	client::{FileEvent, Files, Origin},
-	hub::{Hub, WATCH_SETTLE},
-	wire::{DiskChange, Error},
+	hub::{Access, Hub, Sink, WATCH_SETTLE},
+	wire::{DiskChange, Error, Reply, Request},
 };
 use crate::session::{file::FileRef, hosts::LOCAL};
 
@@ -58,10 +58,6 @@ impl Window {
 				FileEvent::Reopened { doc, .. } => self.files.keep(*doc, self.rope.snapshot()),
 				FileEvent::Loaded { doc } => {
 					self.loaded = true;
-					if let Some(changes) = self.files.recover(*doc, &self.rope) {
-						changes.apply(&mut self.rope);
-						self.files.edit(*doc, &changes);
-					}
 					self.files.settled(*doc, true);
 				},
 				FileEvent::Edited { changes, ack: false, .. } => changes.apply(&mut self.rope),
@@ -339,14 +335,14 @@ fn a_renamed_files_unsaved_text_saves_at_its_new_path_in_every_window() {
 	let mut other = Window::open(&hub, Path::new("note:0a1b2c"));
 	a.type_at(0, "unsaved ");
 	until_all_show(&mut [&mut a, &mut b], "unsaved text\n");
-	hub.flush();
+	hub.flush().unwrap();
 	rename(&mut other, &old, &new);
 	for w in [&mut a, &mut b] {
 		w.until(|w| is_named(w, "new.txt"));
 		assert!(!w.heard(|e| matches!(e, FileEvent::Reopened { .. })), "the same buffer");
 		assert!(w.files.dirty(w.doc));
 	}
-	hub.flush();
+	hub.flush().unwrap();
 	// What a hub started now would find is the new path's journal.
 	let restarted = hub_in(dir.path());
 	assert_eq!(Window::open(&restarted, &new).text(), "unsaved text\n");
@@ -376,6 +372,108 @@ fn a_save_that_ran_across_a_rename_lands_at_the_new_path() {
 	save(&mut w);
 	assert_eq!(std::fs::read_to_string(&new).unwrap(), "again saved text\n");
 	assert!(!old.exists());
+}
+
+/// Another program wrote the renamed file before a crossing save could reach
+/// it: both texts stay where they are, and the window is told.
+#[test]
+fn a_crossing_save_leaves_a_file_changed_since_alone() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut w = Window::open(&hub, &old);
+	w.type_at(0, "saved ");
+	std::fs::rename(&old, &new).unwrap();
+	std::fs::write(&new, "someone else's\n").unwrap();
+	save(&mut w);
+	w.files.moved(&FileRef::local(&old), &FileRef::local(&new));
+	w.until(|w| w.heard(in_conflict));
+	assert!(w.heard(|e| matches!(e, FileEvent::SaveFailed { .. })));
+	assert!(w.files.dirty(w.doc));
+	assert_eq!(w.text(), "saved text\n");
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "someone else's\n");
+	assert_eq!(std::fs::read_to_string(&old).unwrap(), "saved text\n");
+}
+
+/// A rename told again, to the hub that took it or to another, touches no
+/// file that has the old name since; nor does opening one by that name open
+/// the renamed file.
+#[test]
+fn a_rename_told_again_leaves_a_new_file_by_the_old_name_alone() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut w = Window::open(&hub, &old);
+	rename(&mut w, &old, &new);
+	w.until(|w| is_named(w, "new.txt"));
+	let mut fresh = Window::open(&hub, &old);
+	assert_eq!(fresh.text(), "", "a new file");
+	fresh.type_at(0, "text\n");
+	save(&mut fresh);
+	fresh.type_at(0, "other ");
+	save(&mut fresh);
+	let (tx, rx) = flume::unbounded();
+	let sink = Sink::Values(Arc::new(move |reply| {
+		let _ = tx.send(reply);
+	}));
+	let conn = hub.attach(Access::Edit, sink);
+	for (id, key) in [(1, 7), (2, 7), (3, 8)] {
+		hub.request(conn, Request::Moved {
+			id,
+			key,
+			fresh: false,
+			from: old.to_string_lossy().into_owned(),
+			to: new.to_string_lossy().into_owned(),
+		});
+		assert_eq!(rx.recv_timeout(PATIENCE), Ok(Reply::Moved { id }));
+	}
+	save(&mut fresh);
+	assert_eq!(std::fs::read_to_string(&old).unwrap(), "other text\n");
+	assert_eq!(std::fs::read_to_string(&new).unwrap(), "text\n");
+}
+
+/// A save asked behind a rename under way, then the last close: it is still
+/// written.
+#[test]
+fn a_save_behind_a_rename_outlives_the_close() {
+	let (_dir, path) = fixture("a.txt", "text\n");
+	let beside = path.with_file_name("beside.txt");
+	std::fs::write(&beside, "").unwrap();
+	let hub = hub();
+	let mut w = Window::open(&hub, &path);
+	w.type_at(0, "saved ");
+	w.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+	rename(&mut w, &beside, &path.with_file_name("moved.txt"));
+	w.files.save(w.doc, None, None);
+	w.files.close(w.doc);
+	let start = Instant::now();
+	while std::fs::read_to_string(&path).unwrap() != "saved text\n" {
+		assert!(start.elapsed() < PATIENCE, "the save was dropped");
+		thread::sleep(Duration::from_millis(2));
+	}
+}
+
+/// A rename while the first open is under way: the window ends up with the
+/// renamed file, not a new one by the old name.
+#[test]
+fn a_rename_during_the_first_open_opens_the_renamed_file() {
+	let (_dir, old) = fixture("old.txt", "text\n");
+	let new = old.with_file_name("new.txt");
+	let hub = hub();
+	let mut files = Files::new();
+	files.in_process(LOCAL, &hub);
+	let doc = files.open(&FileRef::local(&old), true);
+	let mut w = Window { files, doc, rope: Rope::new(), loaded: false, heard: Vec::new() };
+	rename(&mut w, &old, &new);
+	w.until(|w| w.loaded && w.text() == "text\n");
+	w.type_at(0, "typed ");
+	save(&mut w);
+	let start = Instant::now();
+	while old.exists() || std::fs::read_to_string(&new).unwrap() != "typed text\n" {
+		w.drive();
+		assert!(start.elapsed() < PATIENCE, "saved elsewhere");
+		thread::sleep(Duration::from_millis(2));
+	}
 }
 
 /// Renamed with the link down: told once it is back, before the window
@@ -872,19 +970,41 @@ fn a_note_outlives_its_window_and_its_hub() {
 	assert_eq!(back.text(), "typed just before quitting");
 }
 
-/// A hub under `dir` and a window that typed `text` into its empty note
-/// `0a1b2c`: the hub has the text and cannot save it (a folder is in the
-/// file's place), however long the test takes.
-fn unsaved_note(dir: &Path, text: &str) -> (Arc<Hub>, Window) {
-	let hub = hub_in(dir);
-	let mut w = Window::open(&hub, Path::new("note:0a1b2c"));
+/// A hub under `dir` and a window that opened its note `0a1b2c`, holding
+/// `text`: from now on the hub cannot save it (a folder is in the file's
+/// place), however long the test takes.
+fn stuck_note(dir: &Path, text: &str) -> (Arc<Hub>, Window) {
 	let file = note_file(dir, "0a1b2c");
-	std::fs::remove_file(&file).unwrap();
+	std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+	std::fs::write(&file, text).unwrap();
+	let hub = hub_in(dir);
+	let w = Window::open(&hub, Path::new("note:0a1b2c"));
+	std::fs::rename(&file, dir.join("aside")).unwrap();
 	std::fs::create_dir(&file).unwrap();
 	std::fs::write(file.join("in-the-way"), "").unwrap();
+	(hub, w)
+}
+
+/// [`stuck_note`], empty, once the window typed `text` and the hub has it.
+fn unsaved_note(dir: &Path, text: &str) -> (Arc<Hub>, Window) {
+	let (hub, mut w) = stuck_note(dir, "");
 	w.type_at(0, text);
 	w.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
 	(hub, w)
+}
+
+/// `hub`, of [`stuck_note`], goes with what it did not save, as in a crash;
+/// the note's file, which its path is returned for, is as it last was.
+fn crash(dir: &Path, hub: Arc<Hub>, windows: &mut [&mut Window]) -> PathBuf {
+	for w in windows {
+		w.files.disconnect(LOCAL);
+	}
+	drop(hub);
+	let _ = std::fs::remove_dir_all(dir.join("buffers"));
+	let file = note_file(dir, "0a1b2c");
+	std::fs::remove_dir_all(&file).unwrap();
+	std::fs::rename(dir.join("aside"), &file).unwrap();
+	file
 }
 
 /// Whether `e` says the note is in conflict with its file.
@@ -909,10 +1029,11 @@ fn until_all_show(windows: &mut [&mut Window], text: &str) {
 /// every window showing it holds the text, and the note gets it back once.
 #[test]
 fn a_replaced_hub_gets_an_unsaved_note_back_from_its_windows() {
-	let (lost, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-	let (old, mut a) = unsaved_note(lost.path(), "# What's new\n");
+	let dir = tempfile::tempdir().unwrap();
+	let (old, mut a) = unsaved_note(dir.path(), "# What's new\n");
 	let mut b = Window::open(&old, Path::new("note:0a1b2c"));
 	assert_eq!(b.text(), "# What's new\n");
+	crash(dir.path(), old, &mut [&mut a, &mut b]);
 	let hub = hub_in(dir.path());
 	a.files.in_process(LOCAL, &hub);
 	b.files.in_process(LOCAL, &hub);
@@ -920,7 +1041,7 @@ fn a_replaced_hub_gets_an_unsaved_note_back_from_its_windows() {
 		w.loaded = false;
 		w.until(|w| w.loaded);
 	}
-	hub.flush();
+	hub.flush().unwrap();
 	let saved = std::fs::read_to_string(note_file(dir.path(), "0a1b2c")).unwrap();
 	assert_eq!(saved, "# What's new\n");
 	until_all_show(&mut [&mut a, &mut b], "# What's new\n");
@@ -932,16 +1053,15 @@ fn a_replaced_hub_gets_an_unsaved_note_back_from_its_windows() {
 /// it, also over a crash, until one is chosen.
 #[test]
 fn a_note_whose_file_moved_on_keeps_both_texts() {
-	let (lost, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-	let (_old, mut w) = unsaved_note(lost.path(), "mine\n");
-	let file = note_file(dir.path(), "0a1b2c");
-	std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+	let dir = tempfile::tempdir().unwrap();
+	let (old, mut w) = unsaved_note(dir.path(), "mine\n");
+	let file = crash(dir.path(), old, &mut [&mut w]);
 	std::fs::write(&file, "theirs\n").unwrap();
 	let hub = hub_in(dir.path());
 	w.files.in_process(LOCAL, &hub);
 	w.until(|w| w.heard(in_conflict));
 	assert_eq!(w.text(), "mine\n");
-	hub.flush();
+	hub.flush().unwrap();
 	assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n");
 	let ticket = w.files.bytes(&FileRef::local("note:0a1b2c"), 0..u64::MAX);
 	w.until(|w| {
@@ -952,7 +1072,7 @@ fn a_note_whose_file_moved_on_keeps_both_texts() {
 	});
 	// The last window closes it, and the hub goes away.
 	w.files.close(w.doc);
-	hub.flush();
+	hub.flush().unwrap();
 	std::mem::forget((w, hub));
 	let hub = hub_in(dir.path());
 	let mut w = Window::open(&hub, Path::new("note:0a1b2c"));
@@ -960,7 +1080,7 @@ fn a_note_whose_file_moved_on_keeps_both_texts() {
 	w.until(|w| w.heard.iter().filter(|e| in_conflict(e)).count() == 2);
 	assert_eq!(w.text(), "mine\n");
 	w.type_at(0, "still ");
-	hub.flush();
+	hub.flush().unwrap();
 	assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n", "not saved unasked");
 	w.files.save(w.doc, None, None);
 	w.until(|w| w.heard(|e| matches!(e, FileEvent::Saved { .. })));
@@ -973,17 +1093,77 @@ fn a_note_whose_file_moved_on_keeps_both_texts() {
 	assert_eq!(journals, 0);
 }
 
+/// The file holds the same content as before, written again since: what was
+/// typed and deleted on purpose meanwhile does not come back by itself.
+#[test]
+fn an_old_copy_of_an_undone_note_is_not_saved_over_it() {
+	let dir = tempfile::tempdir().unwrap();
+	let (old, mut w) = unsaved_note(dir.path(), "deleted since\n");
+	let file = crash(dir.path(), old, &mut [&mut w]);
+	std::fs::write(file.with_extension("new"), "").unwrap();
+	std::fs::rename(file.with_extension("new"), &file).unwrap();
+	let hub = hub_in(dir.path());
+	w.files.in_process(LOCAL, &hub);
+	w.until(|w| w.heard(in_conflict));
+	hub.flush().unwrap();
+	assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+}
+
+/// An edit that only deletes is one: the lines it lacks are no reason to
+/// take it for contained in a file that moved on.
+#[test]
+fn a_deletion_the_file_moved_on_from_is_kept_in_conflict() {
+	let dir = tempfile::tempdir().unwrap();
+	let (old, mut w) = stuck_note(dir.path(), "a\nb\n");
+	let changes = ChangeSet::delete(w.rope.len(), 2..4);
+	changes.apply(&mut w.rope);
+	w.files.edit(w.doc, &changes);
+	w.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+	let file = crash(dir.path(), old, &mut [&mut w]);
+	std::fs::write(&file, "a\nb\nc\n").unwrap();
+	let hub = hub_in(dir.path());
+	w.files.in_process(LOCAL, &hub);
+	w.until(|w| w.heard(in_conflict));
+	assert_eq!(w.text(), "a\n");
+	assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\nb\nc\n");
+}
+
+/// Another program wrote the note's file: neither the note's own save nor a
+/// flush writes over it, whichever comes first.
+#[test]
+fn a_flush_never_writes_over_a_note_another_program_changed() {
+	let dir = tempfile::tempdir().unwrap();
+	let hub = hub_in(dir.path());
+	let mut w = Window::open(&hub, Path::new("note:0a1b2c"));
+	w.type_at(0, "mine\n");
+	w.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
+	let file = note_file(dir.path(), "0a1b2c");
+	std::fs::write(&file, "theirs, longer\n").unwrap();
+	hub.flush().unwrap();
+	assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs, longer\n");
+}
+
+/// Text that is neither in its file nor journaled exists in the hub alone:
+/// the flush says so, and a handover does not go on.
+#[test]
+fn a_flush_that_can_write_nothing_fails() {
+	let dir = tempfile::tempdir().unwrap();
+	std::fs::write(dir.path().join("buffers"), "no folder").unwrap();
+	let (hub, mut w) = unsaved_note(dir.path(), "only here\n");
+	assert!(hub.flush().is_err());
+	w.drive();
+	assert_eq!(w.text(), "only here\n");
+}
+
 /// Windows that saw different revisions of the lost buffer: the latest one
 /// wins whatever the order they come back in, and nothing doubles.
 #[test]
 fn an_older_copy_of_a_lost_note_never_replaces_a_newer_one() {
-	let (lost, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-	let (old, mut a) = unsaved_note(lost.path(), "one\n");
+	let dir = tempfile::tempdir().unwrap();
+	let (old, mut a) = unsaved_note(dir.path(), "one\n");
 	let mut b = Window::open(&old, Path::new("note:0a1b2c"));
 	let mut late = Window::open(&old, Path::new("note:0a1b2c"));
-	for w in [&mut a, &mut b, &mut late] {
-		w.files.disconnect(LOCAL);
-	}
+	crash(dir.path(), old, &mut [&mut a, &mut b, &mut late]);
 	// Typed as the hub went away: only this window has it.
 	b.type_at(4, "two\n");
 	let hub = hub_in(dir.path());
@@ -994,7 +1174,7 @@ fn an_older_copy_of_a_lost_note_never_replaces_a_newer_one() {
 	until_all_show(&mut [&mut b, &mut a], "one\ntwo\n");
 	late.files.in_process(LOCAL, &hub);
 	until_all_show(&mut [&mut late], "one\ntwo\n");
-	hub.flush();
+	hub.flush().unwrap();
 	for w in [&mut a, &mut b, &mut late] {
 		w.drive();
 		assert_eq!(w.text(), "one\ntwo\n");
@@ -1021,7 +1201,7 @@ fn a_window_back_at_a_note_catches_up_instead_of_undoing_it() {
 	a.files.in_process(LOCAL, &hub);
 	until_all_show(&mut [&mut a, &mut b], "zero\none\ntwo\n");
 	assert!(!a.heard(|e| matches!(e, FileEvent::Reopened { .. })));
-	hub.flush();
+	hub.flush().unwrap();
 	let saved = std::fs::read_to_string(note_file(dir.path(), "0a1b2c")).unwrap();
 	assert_eq!(saved, "zero\none\ntwo\n");
 }
