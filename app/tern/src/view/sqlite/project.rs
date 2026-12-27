@@ -70,6 +70,8 @@ enum Job {
 		xml:   String,
 		/// Close the project once saved.
 		close: bool,
+		/// The fileless SQL tabs it holds ([`execute::fileless`]).
+		tabs:  Vec<(u32, u64)>,
 	},
 }
 
@@ -86,8 +88,15 @@ pub fn read(app: &mut Tern, id: u64, path: PathBuf) {
 
 /// Writes block `id`'s project `xml` to `path` (its document on the
 /// block's host); once written it is the block's project file ([`saved`]).
-pub fn write(app: &mut Tern, id: u64, path: PathBuf, xml: String, close: bool) {
-	start_io(app, id, path, Job::Write { xml, close });
+pub fn write(
+	app: &mut Tern,
+	id: u64,
+	path: PathBuf,
+	xml: String,
+	close: bool,
+	tabs: Vec<(u32, u64)>,
+) {
+	start_io(app, id, path, Job::Write { xml, close, tabs });
 }
 
 /// Starts `job` on `path` as block `id`'s document, replacing any it had
@@ -181,7 +190,7 @@ pub fn poll(app: &mut Tern, id: u64) -> bool {
 				super::project_read(app, id, &path, ended);
 			}
 		},
-		Job::Write { xml, close } => match ended {
+		Job::Write { xml, close, tabs } => match ended {
 			Ok(_) => {
 				if let Some(view) = app
 					.stage
@@ -195,7 +204,7 @@ pub fn poll(app: &mut Tern, id: u64) -> bool {
 					&tr!("sqlite.project.saved_the_project"),
 					&crate::session::display_path(&path),
 				);
-				saved(app, id, &path, close);
+				saved(app, id, &path, close, &tabs);
 			},
 			Err(why) => {
 				tracing::warn!(id, path = %path.display(), error = %why, "couldn't save the project");
@@ -340,6 +349,7 @@ fn current(app: &Tern, id: u64) -> Option<Project> {
 /// database, read-only, pragmas and attachments); `close` closes it after.
 pub fn save_to(app: &mut Tern, id: u64, path: &Path, close: bool) {
 	execute::flush(app, id);
+	let tabs = execute::fileless(app, id);
 	let Some(project) = current(app, id) else {
 		return execute::project_unsaved(app, id);
 	};
@@ -367,21 +377,24 @@ pub fn save_to(app: &mut Tern, id: u64, path: &Path, close: bool) {
 		Reload::Status,
 		Op::ProjectXml { project: Box::new(project), path: path.to_path_buf() },
 		crate::session::display_path(path),
-		tools::Then::ProjectSaved { path: path.to_path_buf(), close },
+		tools::Then::ProjectSaved { path: path.to_path_buf(), close, tabs },
 	);
+	// A close waiting for it may have waited in the path's dialog before.
+	super::bound_step(app, id);
 	app.render();
 }
 
 /// A save to `path` worked: it is the block's project file now, in the
-/// recent list; a save the close sequence asked for lets it go on.
-pub fn saved(app: &mut Tern, id: u64, path: &Path, close: bool) {
+/// recent list; a save the close sequence asked for lets it go on. `tabs`:
+/// the fileless SQL tabs it holds.
+pub fn saved(app: &mut Tern, id: u64, path: &Path, close: bool, tabs: &[(u32, u64)]) {
 	tracing::debug!(id, path = %path.display(), "project saved");
 	app.session
 		.set_sqlite_project_file(id, Some(path.to_path_buf()));
 	if let Some(block) = app.session.pane(id).and_then(Pane::sqlite).cloned() {
 		super::remember(app, &block, Some(path));
 	}
-	execute::project_saved(app, id);
+	execute::project_saved(app, id, tabs);
 	if close {
 		super::cleared(app, id, super::Stage::Project);
 	}
