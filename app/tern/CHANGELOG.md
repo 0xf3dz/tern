@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Close block shortcuts close the focused pane, then its tab if empty, and the window if it was the last tab.
+
 ## 1.0.4
 
 ### Added

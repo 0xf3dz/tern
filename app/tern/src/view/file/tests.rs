@@ -1559,6 +1559,43 @@ fn closing_a_tab_writes_each_unsaved_file_before_it_closes() {
 	}
 }
 
+#[cfg(desktop)]
+#[test]
+fn the_last_panes_unsaved_file_keeps_the_window_open_until_saved() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.confirm_close = crate::settings::ConfirmClose::Never;
+	app.session.close_tab(0);
+	let file = file_in(dir.path(), "last.md", "original\n");
+	let pane = open(&mut app, Open::new(file.clone(), Where::Tab)).expect("an editor");
+	let h = open_document(&mut app, pane, &file, false);
+	until(&mut app, "the editor load", |app| {
+		loaded(app, h)
+			&& app
+				.files
+				.doc_of_block(pane)
+				.is_some_and(|d| d.load == Load::Ready)
+	});
+	replace_document(&mut app, h, "edited\n");
+
+	for button in [2, 0] {
+		guard::close_focused(&mut app);
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("one unsaved-file question");
+		};
+		assert!(app.session.pane(pane).is_some());
+		assert!(!app.close_window);
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button,
+			checked: false,
+		});
+	}
+	until(&mut app, "the window closing after save", |app| app.close_window);
+	assert!(app.session.pane(pane).is_none());
+	assert_eq!(std::fs::read_to_string(&file.path).expect("the file"), "edited\n");
+}
+
 /// Save in a block's close question writes a file that does not exist
 /// yet before the block closes.
 #[test]
