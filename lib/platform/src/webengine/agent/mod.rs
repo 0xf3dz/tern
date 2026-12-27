@@ -48,6 +48,7 @@ mod frames;
 mod mach;
 mod page;
 mod pool;
+mod shm;
 mod warm;
 mod wire;
 
@@ -75,13 +76,13 @@ use stencil_thread::{Builder, Qos, Wake};
 pub use wire::MenuEntry;
 use wire::{Answer, Fault, Message};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::engine::Sink;
 #[cfg(target_os = "macos")]
-use super::engine::{Sink, Tick};
-use super::{
-	engine::{Caps, Clock},
-	webkit::Report,
-	wpe,
-};
+use super::engine::Tick;
+#[cfg(not(target_os = "linux"))]
+use super::engine::Clock;
+use super::{engine::Caps, webkit::Report, wpe};
 #[cfg(feature = "webview-drive")]
 use crate::WebEdit;
 use crate::{Cursor, WebInspector};
@@ -100,6 +101,13 @@ enum Incoming {
 	/// What the presentation channel's thread left to the main thread.
 	#[cfg(target_os = "macos")]
 	Present(frames::Left),
+	/// An update from a block's optional shared-memory arena.
+	Shm {
+		/// The block id.
+		block: u64,
+		/// The event.
+		event: shm::ShmEvent,
+	},
 }
 
 /// The main thread's hosts, and how ABKit fared with them.
@@ -152,9 +160,9 @@ struct Channel {
 	blocks:  frames::Blocks,
 }
 
-/// Where a host's pages present: their own windows, which their web
-/// processes draw into ([`Page::present_into`]), so nothing comes back.
-#[cfg(windows)]
+/// Where a host's pages present: their own windows on Windows, or per-block
+/// shared-memory arenas on Linux.
+#[cfg(not(target_os = "macos"))]
 struct Channel;
 
 impl Channel {
@@ -175,7 +183,7 @@ impl Channel {
 	}
 
 	/// A channel for a new host.
-	#[cfg(windows)]
+	#[cfg(not(target_os = "macos"))]
 	#[expect(clippy::unnecessary_wraps, reason = "macOS's can fail")]
 	const fn open() -> Result<Self, String> {
 		Ok(Self)
@@ -200,8 +208,9 @@ impl Channel {
 			.map(drop)
 	}
 
-	/// Nothing arrives on Windows.
-	#[cfg(windows)]
+	/// Nothing arrives on the host-wide channel outside macOS (each block's
+	/// shared-memory arena has its own consumer thread).
+	#[cfg(not(target_os = "macos"))]
 	#[expect(clippy::unnecessary_wraps, clippy::unused_self, reason = "macOS's listens")]
 	fn listen(&self, _: flume::Sender<Incoming>, _: Wake) -> std::io::Result<()> {
 		Ok(())
@@ -215,8 +224,8 @@ impl Channel {
 		mach::close(self.port);
 	}
 
-	/// Nothing to stop on Windows.
-	#[cfg(windows)]
+	/// Nothing to stop outside macOS.
+	#[cfg(not(target_os = "macos"))]
 	#[expect(clippy::unused_self, reason = "macOS's closes its service")]
 	const fn close(&self) {}
 }
@@ -245,6 +254,7 @@ pub struct Host {
 	pid:              u32,
 	/// The display's clock, which ticks the host while it presents a
 	/// visible page.
+	#[cfg(not(target_os = "linux"))]
 	clock:            Option<Clock>,
 	/// The pages presented and visible.
 	shown:            Cell<usize>,
@@ -252,6 +262,8 @@ pub struct Host {
 	gone:             RefCell<Option<String>>,
 	/// It came up: it welcomed the app, and presents.
 	welcomed:         Cell<bool>,
+	/// Its welcome listed `"shm"` (optional shared-memory arena upgrade).
+	shm:              Cell<bool>,
 	/// Its pages' clipboard is the system's ([`wire::hello`]): their Edit
 	/// commands and keys need no carrying to and from it.
 	system_clipboard: Cell<bool>,
@@ -294,6 +306,30 @@ impl Host {
 		self.system_clipboard.get()
 	}
 
+	/// Whether the host supports the optional shared-memory arena upgrade (`"shm"`).
+	pub(super) const fn has_shm(&self) -> bool {
+		self.shm.get()
+	}
+
+	/// Target presentation FPS for shared-memory arenas.
+	pub(super) fn target_fps(&self) -> u32 {
+		#[cfg(not(target_os = "linux"))]
+		{
+			self
+				.clock
+				.map_or(60, |clock| clock.hz.round().clamp(1.0, 240.0) as u32)
+		}
+		#[cfg(target_os = "linux")]
+		{
+			60
+		}
+	}
+
+	/// Sender and wake handle for a block's shared-memory consumer thread.
+	fn shm_waker(&self) -> (flume::Sender<Incoming>, Wake) {
+		(self.heard.clone(), self.wake.clone())
+	}
+
 	/// Whether it opens a page's Web Inspector in a block of its own, as
 	/// its welcome said.
 	#[cfg(target_os = "macos")]
@@ -310,6 +346,8 @@ impl Host {
 	/// since the last host started included) and its threads, and greets
 	/// it.
 	fn start(caps: Caps, wake: Wake) -> Result<Self, String> {
+		#[cfg(target_os = "linux")]
+		let _ = caps;
 		let executable = wpe::host().ok_or(
 			"no ABHost is installed (~/.o2/lib/abkit; STENCIL_WEBKIT_DIR names the directory of a \
 			 build)",
@@ -332,10 +370,12 @@ impl Host {
 			pages: RefCell::default(),
 			channel,
 			pid: launched.pid,
+			#[cfg(not(target_os = "linux"))]
 			clock: caps.clock,
 			shown: Cell::new(0),
 			gone: RefCell::new(None),
 			welcomed: Cell::new(false),
+			shm: Cell::new(false),
 			system_clipboard: Cell::new(false),
 			inspects: Cell::new(false),
 			preconnects: Cell::new(None),
@@ -428,13 +468,13 @@ impl Host {
 		profile: Option<&str>,
 		url: &str,
 		report: Report,
-		#[cfg(target_os = "macos")] sink: Sink,
+		#[cfg(any(target_os = "macos", target_os = "linux"))] sink: Sink,
 		cursor: impl Fn(Cursor) + 'static,
 	) -> Result<Page, String> {
 		if let Some(why) = self.gone.borrow().clone() {
 			return Err(why);
 		}
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", target_os = "linux"))]
 		let view = page::View::new(report, sink, cursor);
 		#[cfg(windows)]
 		let view = page::View::new(report, cursor);
@@ -463,14 +503,19 @@ impl Host {
 	}
 
 	/// The page of block `block`, while it is open.
-	#[cfg(target_os = "macos")]
-	fn page_of(&self, block: u32) -> Option<Rc<page::Inner>> {
+	fn page_of_block(&self, block: u64) -> Option<Rc<page::Inner>> {
 		self
 			.pages
 			.borrow()
 			.iter()
 			.filter_map(Weak::upgrade)
-			.find(|page| page.block() == Some(u64::from(block)))
+			.find(|page| page.block() == Some(block))
+	}
+
+	/// The page of block `block`, while it is open.
+	#[cfg(target_os = "macos")]
+	fn page_of(&self, block: u32) -> Option<Rc<page::Inner>> {
+		self.page_of_block(u64::from(block))
 	}
 
 	/// A page is now presented and visible (`true`), or no longer: the
@@ -507,6 +552,7 @@ impl Host {
 					);
 					self.system_clipboard.set(welcome.has("systemClipboard"));
 					self.inspects.set(welcome.has("inspect"));
+					self.shm.set(welcome.has("shm"));
 					self.preconnects.set(Some(welcome.has("preconnect")));
 					if welcome.revision < wire::REVISION {
 						let build = match (&welcome.commit, &welcome.built) {
@@ -519,10 +565,16 @@ impl Host {
 							welcome.revision,
 							wire::REVISION,
 						));
-					} else if welcome.has("present") {
-						self.welcomed.set(true);
 					} else {
-						self.outdated("This ABHost cannot present its pages (an older build)");
+						#[cfg(target_os = "linux")]
+						let can_present = welcome.has("present") && welcome.has("shm");
+						#[cfg(not(target_os = "linux"))]
+						let can_present = welcome.has("present");
+						if can_present {
+							self.welcomed.set(true);
+						} else {
+							self.outdated("This ABHost cannot present its pages (an older build)");
+						}
 					}
 					self.warm_welcomed();
 				},
@@ -536,6 +588,11 @@ impl Host {
 				Incoming::Due => self.tend(),
 				#[cfg(target_os = "macos")]
 				Incoming::Present(event) => self.presented(event),
+				Incoming::Shm { block, event } => {
+					if let Some(page) = self.page_of_block(block) {
+						page.shm_event(event);
+					}
+				},
 			}
 		}
 	}
@@ -588,11 +645,14 @@ impl Host {
 		}
 		self.requests.take();
 		self.channel.close();
+		#[cfg(not(target_os = "linux"))]
 		if self.shown.replace(0) > 0
 			&& let Some(clock) = self.clock
 		{
 			(clock.run)(None);
 		}
+		#[cfg(target_os = "linux")]
+		self.shown.set(0);
 		let mut waiting: Vec<_> = self.waiting.take().into_iter().collect();
 		waiting.sort_unstable_by_key(|(id, _)| *id);
 		for (_, then) in waiting {
@@ -615,6 +675,7 @@ impl Host {
 /// blocks ready for the pages to come ([`pool`]), unless one runs already
 /// (it gets its ready blocks) or ABKit was given up ([`verdict`]); `caps`
 /// and `wake` as for [`Host::get`].
+#[cfg(not(target_os = "linux"))]
 pub fn start_ahead(caps: Caps, wake: Wake) {
 	match Host::get(caps, wake) {
 		Ok(host) => host.fill(),

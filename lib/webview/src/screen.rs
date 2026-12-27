@@ -76,47 +76,109 @@ pub fn show(doc: &mut Document, node: NodeId, pixels: WebPixels) {
 	if !doc.web_slot(node).is_some_and(|s| s.in_scene) {
 		return;
 	}
-	#[cfg(target_os = "macos")]
-	let external = matches!(pixels, WebPixels::Surface { .. });
-	let (key, size) = match pixels {
-		WebPixels::Still(still) => {
-			let size = [still.width, still.height];
-			let image = ImageData {
-				width:  still.width,
-				height: still.height,
-				format: ImageFormat::Rgba8Premul,
-				bytes:  still.rgba,
-			};
-			(doc.add_image_for(node, image), size)
-		},
+	// Fast path: rewrite dirty regions (or a same-size still) in place on the existing GPU
+	// texture instead of reallocating and re-uploading unchanged texels.
+	let existing_mutable = doc.web_slot(node).and_then(|s| {
 		#[cfg(target_os = "macos")]
-		WebPixels::Surface { surface, release } => {
-			let image = gfx::ExternalImage::iosurface(surface, move || drop(release));
-			let size = image.size();
-			(doc.add_external_image(image), size)
-		},
-	};
-	let old = slot_mut(doc, node).and_then(|s| {
-		#[cfg(target_os = "macos")]
-		{
-			s.external_frame = external;
+		if s.external_frame {
+			return None;
 		}
-		s.frame.replace((key, size))
+		s.frame
 	});
-	if let Some((old, _)) = old {
-		doc.remove_image(old);
-	}
-	sync(doc, node);
-	// A replacement frame stretches over the same box. It changes no
-	// geometry or accessible content; sync records any tree or style edits.
-	// Keep normal invalidation for a first frame or an app-exposed screen.
-	if old.is_some()
-		&& let Some((screen, _)) = doc.web_slot(node).and_then(|s| s.screen)
-		&& matches!(doc.attr(screen, "aria-hidden"), Some(AttrValue::Str(v)) if v == "true")
-	{
-		doc.mark_repaint(screen);
-	} else {
-		repaint(doc, node);
+	match pixels {
+		WebPixels::Patch(patch) => {
+			let Some((key, size)) = existing_mutable else {
+				return;
+			};
+			if size != [patch.width, patch.height] || patch.regions.is_empty() {
+				return;
+			}
+			for (rect, bytes) in patch.regions {
+				let region = gfx::ImageRegion {
+					x:      rect.x,
+					y:      rect.y,
+					width:  rect.width,
+					height: rect.height,
+				};
+				doc.update_image(key, region, &bytes, rect.width as usize * 4);
+			}
+			sync(doc, node);
+			if let Some((screen, _)) = doc.web_slot(node).and_then(|s| s.screen)
+				&& matches!(doc.attr(screen, "aria-hidden"), Some(AttrValue::Str(v)) if v == "true")
+			{
+				doc.mark_repaint(screen);
+			} else {
+				repaint(doc, node);
+			}
+			return;
+		},
+		WebPixels::Still(still)
+			if existing_mutable.is_some_and(|(_, size)| size == [still.width, still.height]) =>
+		{
+			if let Some((key, _)) = existing_mutable {
+				let region = gfx::ImageRegion {
+					x:      0,
+					y:      0,
+					width:  still.width,
+					height: still.height,
+				};
+				doc.update_image(key, region, &still.rgba, still.width as usize * 4);
+				sync(doc, node);
+				if let Some((screen, _)) = doc.web_slot(node).and_then(|s| s.screen)
+					&& matches!(doc.attr(screen, "aria-hidden"), Some(AttrValue::Str(v)) if v == "true")
+				{
+					doc.mark_repaint(screen);
+				} else {
+					repaint(doc, node);
+				}
+				return;
+			}
+		},
+		other => {
+			#[cfg(target_os = "macos")]
+			let external = matches!(other, WebPixels::Surface { .. });
+			let (key, size) = match other {
+				WebPixels::Still(still) => {
+					let size = [still.width, still.height];
+					let image = ImageData {
+						width:  still.width,
+						height: still.height,
+						format: ImageFormat::Rgba8Premul,
+						bytes:  still.rgba,
+					};
+					(doc.add_image_for(node, image), size)
+				},
+				WebPixels::Patch(_) => unreachable!("handled above"),
+				#[cfg(target_os = "macos")]
+				WebPixels::Surface { surface, release } => {
+					let image = gfx::ExternalImage::iosurface(surface, move || drop(release));
+					let size = image.size();
+					(doc.add_external_image(image), size)
+				},
+			};
+			let old = slot_mut(doc, node).and_then(|s| {
+				#[cfg(target_os = "macos")]
+				{
+					s.external_frame = external;
+				}
+				s.frame.replace((key, size))
+			});
+			if let Some((old, _)) = old {
+				doc.remove_image(old);
+			}
+			sync(doc, node);
+			// A replacement frame stretches over the same box. It changes no
+			// geometry or accessible content; sync records any tree or style edits.
+			// Keep normal invalidation for a first frame or an app-exposed screen.
+			if old.is_some()
+				&& let Some((screen, _)) = doc.web_slot(node).and_then(|s| s.screen)
+				&& matches!(doc.attr(screen, "aria-hidden"), Some(AttrValue::Str(v)) if v == "true")
+			{
+				doc.mark_repaint(screen);
+			} else {
+				repaint(doc, node);
+			}
+		},
 	}
 }
 

@@ -29,9 +29,10 @@
 use std::{
 	cell::{Cell, RefCell},
 	rc::Rc,
+	sync::Arc,
 };
 #[cfg(target_os = "macos")]
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 
 #[cfg(target_os = "macos")]
 use objc2_core_foundation::CFRetained;
@@ -44,10 +45,12 @@ use stencil_input::Held;
 use super::calls::{self, Answers};
 #[cfg(target_os = "macos")]
 use super::{
-	super::engine::{Frame, IoSurface, Sink},
+	super::engine::IoSurface,
 	frames::{Frames, key},
 	mach,
 };
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::super::engine::{Format, Frame, Shm, Sink};
 use super::{
 	super::{
 		Clipboard, SCALES,
@@ -55,7 +58,7 @@ use super::{
 		keys,
 		webkit::Report,
 	},
-	Answered, Edit, Host,
+	Answered, Edit, Host, shm,
 	wire::{self, Answer, Event, Fault, FaultKind},
 };
 use crate::{ClipboardData, Code, Cursor, PointerButton, WebNav, WebViewEvent, keycodes};
@@ -79,7 +82,7 @@ pub(super) struct View {
 	/// Where the page reports.
 	report: Report,
 	/// Where its frames go.
-	#[cfg(target_os = "macos")]
+	#[cfg(any(target_os = "macos", target_os = "linux"))]
 	sink:   Sink,
 	/// Where its cursor goes.
 	cursor: Box<dyn Fn(Cursor)>,
@@ -87,15 +90,15 @@ pub(super) struct View {
 
 impl View {
 	/// A web view the page reports to through `report`, handing its cursor
-	/// to `cursor`; macOS: its frames go to `sink`.
+	/// to `cursor`; macOS and Linux: its frames go to `sink`.
 	pub(super) fn new(
 		report: Report,
-		#[cfg(target_os = "macos")] sink: Sink,
+		#[cfg(any(target_os = "macos", target_os = "linux"))] sink: Sink,
 		cursor: impl Fn(Cursor) + 'static,
 	) -> Self {
 		Self {
 			report,
-			#[cfg(target_os = "macos")]
+			#[cfg(any(target_os = "macos", target_os = "linux"))]
 			sink,
 			cursor: Box::new(cursor),
 		}
@@ -188,6 +191,11 @@ pub(super) struct Inner {
 	/// thread shows them.
 	#[cfg(target_os = "macos")]
 	frames:  Arc<Frames>,
+	/// Optional shared-memory arena for low-latency frames/input/ticks/cursor/audio.
+	shm:     RefCell<Option<Arc<shm::ShmArena>>>,
+	/// Whether a navigation committed whose first shm frame has not painted yet.
+	#[cfg(target_os = "linux")]
+	painting: Cell<bool>,
 	/// What driving it keeps.
 	#[cfg(feature = "webview-drive")]
 	drive:   Drive,
@@ -318,6 +326,7 @@ impl Page {
 
 	/// Whether its host is gone: the page does nothing more, and a page
 	/// opened in its place starts another host.
+	#[cfg(not(target_os = "linux"))]
 	pub fn ended(&self) -> bool {
 		self.inner.host.ended()
 	}
@@ -359,20 +368,28 @@ impl Page {
 	}
 
 	/// Keep a driven page running offstage without playing its audio.
-	#[cfg(target_os = "macos")]
+	#[cfg(any(target_os = "macos", target_os = "linux"))]
 	pub fn set_muted(&self, muted: bool) {
+		if let Some(shm) = self.inner.active_shm() {
+			shm.set_muted(muted);
+			return;
+		}
 		self.inner.tell("muted", json!({ "value": muted }));
 	}
 
 	/// Gives the page keyboard focus (`true`) or takes it away.
 	pub fn set_focused(&self, focused: bool) {
 		if self.inner.focused.replace(focused) != focused {
+			if let Some(shm) = self.inner.active_shm() {
+				shm.set_focus(focused);
+				return;
+			}
 			self.inner.tell("focus", json!({ "value": focused }));
 		}
 	}
 
-	/// Feeds `input` to the page; a wheel step goes as the host's `wheel`
-	/// input (`precise: false` for a notch, `stop: true` for a gesture's end).
+	/// Feeds `input` to the page; through the shared-memory input ring when
+	/// upgraded, else as the host's `input` op.
 	pub fn input(&self, input: &Input) {
 		self.inner.input(input);
 	}
@@ -381,6 +398,11 @@ impl Page {
 	/// no key events.
 	#[cfg(target_os = "macos")]
 	pub fn commit(&self, text: &str) {
+		if let Some(shm) = self.inner.active_shm()
+			&& shm.push_text(text)
+		{
+			return;
+		}
 		self.inner.play(json!({ "type": "text", "text": text }));
 	}
 
@@ -545,6 +567,9 @@ impl Inner {
 			focused: Cell::new(false),
 			#[cfg(target_os = "macos")]
 			frames: Arc::default(),
+			shm: RefCell::new(None),
+			#[cfg(target_os = "linux")]
+			painting: Cell::new(false),
 			#[cfg(feature = "webview-drive")]
 			drive: Drive::default(),
 		});
@@ -560,13 +585,13 @@ impl Inner {
 	pub(super) fn open(host: &Rc<Host>, profile: Option<&str>, scale: f64) -> Rc<Self> {
 		#[cfg(target_os = "macos")]
 		let inner = Self::new(host, profile, scale, None);
-		#[cfg(windows)]
+		#[cfg(not(target_os = "macos"))]
 		let inner = Self::new(host, profile, scale);
 		let (this, back) = (Rc::downgrade(&inner), Rc::downgrade(host));
 		let scale = scale.clamp(SCALES.0, SCALES.1);
 		// Blocks can open ahead of the welcome. Older hosts ignore the
 		// optional audio field and keep playing silently.
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", target_os = "linux"))]
 		let fields = json!({ "profile": profile, "scale": scale, "audio": "system" });
 		#[cfg(windows)]
 		let fields = json!({ "profile": profile, "scale": scale });
@@ -638,12 +663,33 @@ impl Inner {
 		self.block.get() == Block::Closed
 	}
 
+	/// The active shared-memory arena for this page, if connected and alive.
+	fn active_shm(&self) -> Option<Arc<shm::ShmArena>> {
+		self
+			.shm
+			.borrow()
+			.as_ref()
+			.filter(|shm| shm.alive())
+			.cloned()
+	}
+
+	/// Closes and detaches this page's shared-memory arena, if any.
+	fn detach_shm(&self) {
+		if let Some(shm) = self.shm.borrow_mut().take() {
+			shm.close();
+		}
+	}
+
 	/// Lays the page out at `width` × `height` CSS px, drawn at `scale`
 	/// device px per CSS px (as near as the host draws).
 	pub(super) fn lay_out(&self, width: u32, height: u32, scale: f64) {
 		let scale = if scale > 0.0 { scale } else { 1.0 };
 		self.scale.set(scale);
 		let scale = scale.clamp(SCALES.0, SCALES.1);
+		if let Some(shm) = self.active_shm() {
+			shm.set_viewport(width, height, scale);
+			return;
+		}
 		self.tell("viewport", json!({ "width": width, "height": height, "scale": scale }));
 	}
 
@@ -806,6 +852,9 @@ impl Inner {
 				for (name, fields, then) in queued {
 					self.host.request(wire::op(name, Some(block), fields), then);
 				}
+				if self.shown.get() {
+					self.present();
+				}
 				self.poll(0);
 			},
 			Err(fault) => {
@@ -874,8 +923,8 @@ impl Inner {
 				}
 			},
 			// Only a Web Inspector's page brings items of its own: Windows
-			// opens none.
-			#[cfg(windows)]
+			// and Linux open none.
+			#[cfg(not(target_os = "macos"))]
 			Event::Menu(_) => {},
 			#[cfg(feature = "webview-drive")]
 			Event::Page(event) => {
@@ -913,6 +962,8 @@ impl Inner {
 		if url != "about:blank" {
 			#[cfg(target_os = "macos")]
 			self.frames.committed(Instant::now());
+			#[cfg(target_os = "linux")]
+			self.painting.set(true);
 			#[cfg(windows)]
 			self.report(WebViewEvent::Painted);
 		}
@@ -933,6 +984,7 @@ impl Inner {
 		#[cfg(target_os = "macos")]
 		self.frames.set_shown(shown);
 		if !shown {
+			self.detach_shm();
 			self.tell("present", json!({ "to": null }));
 			#[cfg(target_os = "macos")]
 			self.forget();
@@ -941,23 +993,82 @@ impl Inner {
 		self.present();
 	}
 
-	/// Asks the host to present the page: to its Mach service (macOS), or
-	/// into the page's window once it has one (Windows). A host that cannot
-	/// present that way (it answers `unsupported`: an `ABHost` that
-	/// predates this system's presentation) is outdated; any other refusal
-	/// fails the page.
+	/// Asks the host to present the page: using zero-copy GPU textures where
+	/// supported (macOS Mach IOSurface, Windows HWND), upgraded optionally with
+	/// the shared-memory arena (`"shm"`) when the host advertises it, or pure
+	/// shared-memory presentation on Linux (and when `STENCIL_WEBKIT_SHM=only`).
 	fn present(self: &Rc<Self>) {
-		#[cfg(target_os = "macos")]
-		let to = self.host.target();
-		#[cfg(windows)]
-		let Some(to) = self.window.get().map(|window| json!({ "hwnd": window })) else {
+		// If the block has not opened yet, defer creating OS shm objects until
+		// `opened()` fires, when `self.host.has_shm()` is already settled from `welcome`.
+		if self.block.get() == Block::Opening {
+			return;
+		}
+		let Some(block) = self.block() else {
 			return;
 		};
+		self.detach_shm();
+
+		#[cfg(target_os = "macos")]
+		let shm_only = std::env::var_os("STENCIL_WEBKIT_SHM")
+			.is_some_and(|v| v == "only" || v == "1");
+		#[cfg(target_os = "macos")]
+		let mut to = if shm_only && self.host.has_shm() {
+			json!({})
+		} else {
+			self.host.target()
+		};
+		#[cfg(windows)]
+		let Some(mut to) = self.window.get().map(|window| json!({ "hwnd": window })) else {
+			return;
+		};
+		#[cfg(target_os = "linux")]
+		let mut to = json!({});
+
+		if self.host.has_shm() {
+			#[cfg(target_os = "macos")]
+			let flags = if shm_only {
+				shm::FLAG_FRAMEBUFFER | shm::FLAG_PIXEL_RGBA8 | shm::FLAG_INPUT | shm::FLAG_AUDIO
+			} else {
+				shm::FLAG_INPUT | shm::FLAG_AUDIO
+			};
+			#[cfg(windows)]
+			let flags = shm::FLAG_INPUT | shm::FLAG_AUDIO;
+			#[cfg(target_os = "linux")]
+			let flags = shm::FLAG_FRAMEBUFFER | shm::FLAG_INPUT | shm::FLAG_AUDIO;
+
+			let (heard, wake) = self.host.shm_waker();
+			match shm::ShmArena::create(block, flags, self.host.target_fps(), heard, wake) {
+				Ok(arena) => {
+					to["shm"] = arena.spec();
+					self.shm.replace(Some(arena));
+				},
+				Err(why) => {
+					tracing::warn!(block, error = %why, "cannot create shared-memory arena");
+					#[cfg(target_os = "linux")]
+					{
+						self.report(WebViewEvent::Failed(why));
+						return;
+					}
+					#[cfg(target_os = "macos")]
+					if shm_only {
+						to = self.host.target();
+					}
+				},
+			}
+		} else {
+			#[cfg(target_os = "linux")]
+			{
+				self.host.outdated("This ABHost lacks shared-memory presentation (`shm`)");
+				return;
+			}
+		}
+
 		let this = Rc::downgrade(self);
 		let presented: Answered = Box::new(move |answer: Answer| {
 			let (Err(fault), Some(inner)) = (answer, this.upgrade()) else {
 				return;
 			};
+			inner.detach_shm();
 			if !inner.shown.get() || inner.block.get() == Block::Closed {
 				return;
 			}
@@ -969,6 +1080,58 @@ impl Inner {
 			inner.report(WebViewEvent::Failed(fault.message));
 		});
 		self.send("present", json!({ "to": to }), Some(presented));
+	}
+
+	/// Handles an update delivered by this page's shared-memory consumer thread.
+	pub(super) fn shm_event(&self, event: shm::ShmEvent) {
+		match event {
+			shm::ShmEvent::Frame(frame) => {
+				#[cfg(any(target_os = "macos", target_os = "linux"))]
+				{
+					let Some(view) = self.view().filter(|_| self.shown.get()) else {
+						return;
+					};
+					#[cfg(target_os = "macos")]
+					let shows = !view.sink.screen.grabbing();
+					match frame {
+						shm::ShmFrame::Full { width, height, stride, rgba, data } => {
+							let format = if rgba { Format::Rgba8888 } else { Format::Argb8888 };
+							(view.sink.frame)(Frame::Shm(Shm {
+								width,
+								height,
+								stride,
+								format,
+								data: &data,
+							}));
+						},
+						shm::ShmFrame::Patch(patch) => {
+							(view.sink.frame)(Frame::Patch(patch));
+						},
+					}
+					#[cfg(target_os = "macos")]
+					if shows
+						&& let Some(block) = self.block()
+						&& self.frames.painted(block as u32, Instant::now())
+					{
+						self.painted();
+					}
+					#[cfg(target_os = "linux")]
+					if self.painting.replace(false) {
+						self.report(WebViewEvent::Painted);
+					}
+				}
+				#[cfg(windows)]
+				drop(frame);
+			},
+			shm::ShmEvent::Cursor(name) => {
+				if let Some(view) = self.view() {
+					(view.cursor)(super::cursor(&name));
+				}
+			},
+			shm::ShmEvent::Closed => {
+				self.detach_shm();
+			},
+		}
 	}
 
 	/// A frame of the page, in buffer `buffer`, that arrived at `at` and
@@ -1018,6 +1181,7 @@ impl Inner {
 
 	/// The host is gone: the page reports `why` and does nothing more.
 	pub(super) fn lost(&self, why: &str) {
+		self.detach_shm();
 		#[cfg(target_os = "macos")]
 		self.forget();
 		let block = self.block.replace(Block::Closed);
@@ -1037,6 +1201,7 @@ impl Inner {
 
 	/// Closes the block with its page.
 	pub(super) fn close(&self) {
+		self.detach_shm();
 		let block = self.block.replace(Block::Closed);
 		if self.shown.replace(false) {
 			self.host.showing(false);
@@ -1056,10 +1221,15 @@ impl Inner {
 		}
 	}
 
-	/// Feeds `input` to the page: positions and distances in CSS px, keys
-	/// as their DOM key values and codes.
+	/// Feeds `input` to the page: through the lock-free shared-memory ring
+	/// when upgraded, else as JSON `input` ops over standard input.
 	fn input(&self, input: &Input) {
 		let scale = self.scale.get();
+		if let Some(shm) = self.active_shm()
+			&& shm.push_input(input, scale)
+		{
+			return;
+		}
 		match input {
 			Input::Motion { x, y, held, .. } => self.play(json!({
 				"type": "mouse", "action": "move", "x": x / scale, "y": y / scale,

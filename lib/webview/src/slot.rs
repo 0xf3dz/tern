@@ -1520,4 +1520,38 @@ mod tests {
 		let slot = doc.web_slot(page).expect("the slot");
 		assert_eq!(slot.load_url(), "https://example.com/");
 	}
+
+	#[test]
+	fn dirty_region_patch_updates_existing_frame_in_place_without_reallocating() {
+		use stencil_platform::{WebPatch, WebPixels, WebRect, WebViewSnapshot};
+
+		let (mut doc, _, page) = scene("position:relative;width:100px;height:100px");
+		doc.set_web_in_scene(page, true);
+		let full = WebViewSnapshot { width: 4, height: 4, rgba: vec![0; 4 * 4 * 4] };
+		crate::screen::show(&mut doc, page, WebPixels::Still(full));
+		let (first_key, first_size) = doc.web_slot(page).unwrap().frame.unwrap();
+		assert_eq!(first_size, [4, 4]);
+
+		let patch = WebPatch {
+			width:   4,
+			height:  4,
+			regions: vec![(WebRect { x: 1, y: 1, width: 2, height: 2 }, vec![255; 2 * 2 * 4])],
+		};
+		crate::screen::show(&mut doc, page, WebPixels::Patch(patch));
+		let (after_patch_key, after_patch_size) = doc.web_slot(page).unwrap().frame.unwrap();
+		assert_eq!(after_patch_key, first_key, "patch must update existing texture key in place");
+		assert_eq!(after_patch_size, [4, 4]);
+
+		// Same-size full frame also updates in place without changing image key.
+		let full2 = WebViewSnapshot { width: 4, height: 4, rgba: vec![128; 4 * 4 * 4] };
+		crate::screen::show(&mut doc, page, WebPixels::Still(full2));
+		assert_eq!(doc.web_slot(page).unwrap().frame.unwrap().0, first_key);
+
+		// A resized frame allocates a new image key.
+		let resized = WebViewSnapshot { width: 6, height: 4, rgba: vec![64; 6 * 4 * 4] };
+		crate::screen::show(&mut doc, page, WebPixels::Still(resized));
+		let (resized_key, resized_size) = doc.web_slot(page).unwrap().frame.unwrap();
+		assert_ne!(resized_key, first_key);
+		assert_eq!(resized_size, [6, 4]);
+	}
 }
