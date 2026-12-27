@@ -146,9 +146,21 @@
 		}
 	}
 	html.tn-w-cwd .tn-head .tn-cwd,
-	html.tn-w-git .tn-head .tn-git,
-	.tn-pane:has(.sf-dock:not(.sf-folded) .sf-place:not(.sf-cut)) .tn-head .tn-cwd {
+	html.tn-w-git .tn-head .tn-git {
 		display: none;
+	}
+	/* A page covers the inline dock; a stand-in keeps the previous dock mounted but hidden. */
+	.tn-pane:has(
+		:is(.tv:not(.covered) > .tv-dock, .tv.covered > .tv-cover)
+			> .sf-dock:not(.sf-folded, .sf-hidden)
+			.sf-place:not(.sf-cut)
+	) {
+		> .tn-head .tn-cwd {
+			display: none;
+		}
+		&.lone > .tn-head .tn-title {
+			display: block;
+		}
 	}
 	.tn-pane.on .tn-head {
 		color: var(--t2);

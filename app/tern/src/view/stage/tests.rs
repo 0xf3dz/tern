@@ -2165,6 +2165,17 @@ fn the_composer_keeps_its_folder_chip_when_headers_or_the_directory_widget_name_
 			.into_iter()
 			.find(|&el| app.ui.ancestors(el).any(|at| at == root));
 		assert!(chip.is_some(), "{case}: the composer keeps its folder chip");
+		if app.session.settings.pane_headers == PaneHeaders::Always {
+			// Rewind covers the chat without removing its dock.
+			let cwd = app.ui.query_all_in(root, ".tn-head .tn-cwd").unwrap()[0];
+			let grid = app.stage.grid_handle(pane).expect("the grid");
+			grid.with_grid(&mut app.ui, |g, ui| g.set_cover(ui, stencil_termview::Cover::On));
+			app.ui.update(50.0);
+			assert!(
+				app.ui.node(cwd).layout().has_box,
+				"a covered chip leaves the folder in the header"
+			);
+		}
 	}
 }
 

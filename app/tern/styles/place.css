@@ -129,9 +129,6 @@
 			display: block;
 		}
 	}
-	.tn-pane.lone:has(.sf-dock:not(.sf-folded) .sf-place:not(.sf-cut)) .tn-head .tn-title {
-		display: block;
-	}
 	.tn-stage :scope.lone.on .tn-cwd .leaf {
 		color: var(--t1);
 	}
