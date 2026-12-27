@@ -1099,15 +1099,17 @@ fn agents_wait_reads_a_reply_ready_during_the_last_poll_interval() {
 	window.take_controls();
 	window.inspect().expect("the daemon answers");
 
-	// The agent finishes as soon as the window takes its first snapshot.
-	for timeout in ["0.25", "0.26"] {
-		let mut working = true;
+	// The agent finishes after the first snapshot, or in the last case
+	// after the early read but in time for the regular poll.
+	for (timeout, working) in [("0.25", 1), ("0.26", 1), ("0.31", 2)] {
+		let mut polls = 0;
 		let (output, _) = tern_answered(
 			&d.socket,
 			&[&window],
 			&["agents", "wait", "7", "--timeout", timeout],
 			|_, _| {
-				if std::mem::take(&mut working) {
+				polls += 1;
+				if polls <= working {
 					Some(agent_answer(agent_row(7, "working", None), false, None))
 				} else {
 					Some(agent_answer(agent_row(7, "idle", Some("done")), false, Some("reply")))
