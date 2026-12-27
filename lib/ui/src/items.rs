@@ -892,13 +892,13 @@ impl Virtual {
 		// scroll range through the mapping the next check applies.
 		let at = self.view.1;
 		let to = input::align_axis(start - at, end - at, view[0], view[1], at, block);
-		let (reach, last) = (MAX_EXTENT - self.view_len, self.model.total() - self.view_len);
 		if to <= 0.0 {
 			to
-		} else if to > last {
-			reach + (to - last)
 		} else {
-			to / self.scale
+			// The larger inverse wins: the 1:1 tail meets the scaled
+			// range at the last full view. Cross-axis clipping can zero
+			// `view_len` without changing that range.
+			(to / self.scale).max(MAX_EXTENT + (to - self.model.total()))
 		}
 	}
 

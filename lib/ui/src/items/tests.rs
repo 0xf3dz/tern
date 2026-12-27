@@ -934,6 +934,15 @@ fn what_follows_items_past_the_extent_limit_keeps_its_own_height() {
 	mount(&mut d, c, &mut rows, "u");
 	let top = shown_at(&d, s, rows[&(len - 1)]);
 	assert!((top - 76.0).abs() <= 4.0, "revealed at the top as far as the end lets it: {top}");
+
+	// A scroller off to the side still has the same vertical range.
+	d.set_viewport(800.0, 600.0, 1.0);
+	d.set_style(s, "position:absolute;left:800px;top:0;width:300px");
+	d.scroll_to(s, 0.0, 0.0, ScrollBehavior::Instant);
+	d.flush();
+	assert!(d.visible_items(c).is_empty());
+	d.reveal_item(c, len - 1, ScrollBlock::Start);
+	assert_eq!(d.node(s).scroll[1], end, "horizontal clipping must not change the reveal");
 }
 
 /// A closure-driven container of `len` 20px rows in a 300px scroller.
