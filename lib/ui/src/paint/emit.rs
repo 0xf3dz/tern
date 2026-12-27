@@ -2448,10 +2448,9 @@ impl<'a> Emitter<'a> {
 			self.animating = true;
 			alpha
 		};
-		let (base, track_color) = match n.style.computed.get(Property::ScrollbarColor) {
-			Value::Colors(c) if c.len() >= 2 => (c[0], c[1]),
-			Value::Colors(c) if !c.is_empty() => (c[0], Rgba::TRANSPARENT),
-			_ => (Rgba::new(0.0, 0.0, 0.0, 0.42), Rgba::TRANSPARENT),
+		let base = match n.style.computed.get(Property::ScrollbarColor) {
+			Value::Colors(c) if !c.is_empty() => c[0],
+			_ => Rgba::new(0.0, 0.0, 0.0, 0.42),
 		};
 		let held_axis = doc.input.bar_axis().filter(|&(n, _)| n == node).map(|(_, a)| a);
 		let g = snapped.geometry(doc, node);
@@ -2462,33 +2461,16 @@ impl<'a> Emitter<'a> {
 			};
 			let held = held_axis == Some(axis);
 			if held {
-				// Widen the thumb by 2px inward and show a subtle capsule platter
-				// under the pointer, echoing `.kit-bar` even on inline scrollboxes.
+				// Widens 2px inward, with no track behind it: it paints under the
+				// scroller's own mask, whose edge fades would cut a track visibly.
 				let mut thumb = bar.thumb;
-				let mut platter = bar.track;
 				if axis == 1 {
 					thumb.x -= 2.0;
 					thumb.w += 2.0;
-					platter.x -= 4.0;
-					platter.w += 6.0;
-					platter.y -= 2.0;
-					platter.h += 4.0;
 				} else {
 					thumb.y -= 2.0;
 					thumb.h += 2.0;
-					platter.y -= 4.0;
-					platter.h += 6.0;
-					platter.x -= 2.0;
-					platter.w += 4.0;
 				}
-				let platter_color = if track_color.a() > 0.0 {
-					track_color.fade(alpha)
-				} else {
-					base.with_alpha((base.a() * 0.16).min(0.18)).fade(alpha)
-				};
-				let platter_r = gfx::Radii::all((platter.w.min(platter.h)) * 0.5);
-				self.scene
-					.fill(platter, platter_r, &gfx::Paint::Solid(platter_color));
 				let fg = n.style.computed.color(Property::Color);
 				let stronger = base.premultiply().lerp(fg.premultiply(), 0.35).unpremultiply();
 				let radii = gfx::Radii::all((policy.thumb + 2.0) * 0.5);
