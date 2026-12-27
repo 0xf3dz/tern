@@ -1987,3 +1987,49 @@ fn wide_list_numbers_stay_inside_the_list() {
 		assert!(wide >= single - 0.5, "{last} starts at {wide}, a single digit at {single}");
 	}
 }
+
+/// A list hangs its markers on the side its source prose reads from: code
+/// blocks with their headers, inline code and commit chips do not decide.
+#[test]
+fn list_direction_comes_from_its_prose() {
+	let rtl = |src: &str| {
+		let (doc, md) = mount(src);
+		!with_class(&doc, md, "rtl").is_empty()
+	};
+	assert!(rtl("- שלום abc"));
+	assert!(rtl("- `f474651040` שלום."));
+	assert!(rtl("1. ```sh\n   ls\n   ```\n\n   שלום."));
+	assert!(rtl("- src/a.rs:4 שלום"));
+	assert!(!rtl("- abc שלום"));
+	assert!(!rtl("- `שלום` 12"));
+}
+
+#[test]
+fn a_right_to_left_marker_does_not_reverse_a_fenced_command() {
+	let (mut doc, md) = mount("1. שלום\n\n   ```text\n   --help\n   ```");
+	let item = with_class(&doc, md, "li-t")[0];
+	let li = doc.parent(item).unwrap();
+	let marker = doc.children(li)[0];
+	let pre = doc.query_all(".md pre").unwrap()[0];
+	let line = doc.rect(item).raw();
+	assert!(doc.rect(marker).raw().x >= line.right() - 1.0, "number on the right");
+	let code = doc.glyph_info(pre);
+	assert!(code.first().expect("command").position.x < line.w / 2.0);
+	assert!(code.iter().map(|g| g.source.start).is_sorted(), "dashes before help");
+}
+
+/// Inline code keeps its own order inside a right-to-left list.
+#[test]
+fn inline_code_reads_left_to_right_in_a_right_to_left_list() {
+	let (mut doc, md) = mount("- הריצו `--help` עכשיו");
+	doc.add_sheet("markdown.css", stencil_markdown_view::SHEET.css);
+	doc.update(0.0);
+	let list = with_class(&doc, md, "rtl")[0];
+	let glyphs = doc.glyph_info(list);
+	let code: Vec<usize> = glyphs
+		.iter()
+		.filter(|g| doc.text_content(g.node) == "--help")
+		.map(|g| g.source.start)
+		.collect();
+	assert_eq!(code, [0, 1, 2, 3, 4, 5], "source bytes in visual order");
+}
