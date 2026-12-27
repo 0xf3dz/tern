@@ -65,6 +65,11 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Pasting a long query into Manual search could freeze Tern; searches over 16 distinct words or 4096 bytes now return no results
+### Fixed
+
+#### macOS
+
+- After an update, Tern could hold on to a second copy of terminal history until the programs it started ended
 
 ## 1.0.5
 
