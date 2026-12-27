@@ -652,8 +652,6 @@ struct Doc {
 	total:    u64,
 	/// Requests waiting for the window's changes to be acknowledged.
 	held:     Vec<Held>,
-	/// A save of its own file was sent and not answered.
-	saving:   bool,
 	/// It was read again and the app has not put its text back yet
 	/// ([`Files::settled`]): what is held waits for that too.
 	settling: bool,
@@ -687,6 +685,9 @@ pub struct Files {
 	deletions:  Vec<(HostId, String)>,
 	/// Renames not answered yet, in order.
 	renames:    Vec<Rename>,
+	/// The paths documents and watches had before renames made with their
+	/// link down, by id: a hub too old to follow renames is asked by those.
+	before:     HashMap<u64, String>,
 	/// Makes this window's renames its own at any hub ([`Request::Moved`]).
 	seed:       u64,
 	/// Preferences this window has supplied, replayed before documents resume.
@@ -723,6 +724,7 @@ impl Files {
 			events: Vec::new(),
 			deletions: Vec::new(),
 			renames: Vec::new(),
+			before: HashMap::new(),
 			seed: crate::canvas::client::client_id(),
 			lsp_config: None,
 		}
@@ -841,7 +843,6 @@ impl Files {
 			create,
 			total: 0,
 			held: Vec::new(),
-			saving: false,
 			settling: false,
 			resuming: None,
 			refused: false,
@@ -1330,22 +1331,28 @@ impl Files {
 
 	/// `from`, a file or a folder, was renamed or moved to `to` on its host:
 	/// the host's buffers of the files there follow, in every window
-	/// ([`FileEvent::Moved`]).
+	/// ([`FileEvent::Moved`]). Nothing for a hub too old to.
 	pub fn moved(&mut self, from: &FileRef, to: &FileRef) {
 		let id = self.ticket();
 		let host = from.host;
 		let (from, to) = (path_string(&from.path), path_string(&to.path));
 		let link = self.links.get(&host).filter(|l| l.up());
-		let follows = link.is_none_or(Link::follows);
+		if link.is_some_and(|l| !l.follows()) {
+			return;
+		}
+		let up = link.is_some();
 		// What is asked by its path from now on is asked by the new one; an
 		// open under way still names the old one.
-		for d in self.docs.values_mut() {
+		for (&doc, d) in &mut self.docs {
 			if d.host == host
 				&& d.handle.is_none()
 				&& let Some(path) = renamed(&d.path, &from, &to)
 			{
-				d.path = path;
-				d.astray = link.is_some();
+				let before = std::mem::replace(&mut d.path, path);
+				if !up {
+					self.before.entry(doc).or_insert(before);
+				}
+				d.astray = up;
 			}
 		}
 		for (&id, ticket) in &mut self.tickets {
@@ -1353,14 +1360,12 @@ impl Files {
 				&& *h == host
 				&& let Some(path) = renamed(asked, &from, &to)
 			{
-				if let Some(link) = link.filter(|_| !follows) {
-					link.send(Request::Unwatch { id });
-					link.send(Request::Watch { id, path: path.clone() });
+				let before = std::mem::replace(asked, path);
+				if !up {
+					self.before.entry(id).or_insert(before);
 				}
-				*asked = path;
 			}
 		}
-		let up = link.is_some();
 		// Moved on before a hub heard of it: one rename.
 		if let Some(last) = self.renames.last_mut()
 			&& last.host == host
@@ -1380,21 +1385,31 @@ impl Files {
 				.push(Rename { id, host, from, to, sent: false });
 		}
 		if up {
-			for doc in self.tell_renames(host, id) {
-				self.read_again(doc);
-			}
+			self.tell_renames(host, id);
 		}
 	}
 
 	/// Tells `host`'s hub, linked now, the renames from request `since` on.
-	/// An older one is told nothing: the documents to open again at their
-	/// new paths instead.
-	fn tell_renames(&mut self, host: HostId, since: u64) -> Vec<u64> {
-		let mut again = Vec::new();
+	/// One too old to follow them is told nothing, and asked by the paths from
+	/// before them.
+	fn tell_renames(&mut self, host: HostId, since: u64) {
 		let Some(link) = self.links.get(&host).filter(|l| l.up()) else {
-			return again;
+			return;
 		};
-		if link.follows() {
+		let follows = link.follows();
+		self.before.retain(|id, before| {
+			let path = match (self.docs.get_mut(id), self.tickets.get_mut(id)) {
+				(Some(d), _) if d.host == host => &mut d.path,
+				(None, Some(Ticket::Watch(h, path, _))) if *h == host => path,
+				(None, None) => return false,
+				_ => return true,
+			};
+			if !follows {
+				*path = std::mem::take(before);
+			}
+			false
+		});
+		if follows {
 			for r in &mut self.renames {
 				if r.host == host && r.id >= since {
 					link.send(Request::Moved {
@@ -1408,37 +1423,9 @@ impl Files {
 					r.sent = true;
 				}
 			}
-			return again;
+		} else {
+			self.renames.retain(|r| r.host != host);
 		}
-		let told = self
-			.renames
-			.iter()
-			.filter(|r| r.host == host && r.id >= since);
-		for r in told {
-			for (&doc, d) in &mut self.docs {
-				// One opened since names what is there now.
-				if d.host != host || d.handle.is_none() || doc > r.id {
-					continue;
-				}
-				let Some(path) = renamed(&d.path, &r.from, &r.to) else {
-					continue;
-				};
-				d.path = path;
-				if !again.contains(&doc) {
-					again.push(doc);
-				}
-				// A save under way wrote the old path.
-				if std::mem::take(&mut d.saving) {
-					d.held.insert(0, Held::Save {
-						to:          None,
-						over:        None,
-						create_dirs: false,
-					});
-				}
-			}
-		}
-		self.renames.retain(|r| r.host != host || r.id < since);
-		again
 	}
 
 	/// Keeps `text`, what note `doc`'s replica held when its buffer was lost
@@ -1640,7 +1627,6 @@ impl Files {
 		let mut closed = false;
 		for held in std::mem::take(&mut d.held) {
 			closed |= matches!(held, Held::Close);
-			d.saving |= matches!(held, Held::Save { to: None, .. });
 			link.send(match held {
 				Held::Save { to, over, create_dirs } => {
 					Request::Save { handle, version: d.sync.version(), to, over, create_dirs }
@@ -1659,6 +1645,8 @@ impl Files {
 	/// (a link that came back, or a new one), re-sending opens not
 	/// answered.
 	fn resume(&mut self, host: HostId) {
+		// First: watches and documents go on where the renames put them.
+		self.tell_renames(host, 0);
 		if let Some(link) = self.links.get(&host).filter(|l| l.up()) {
 			if let Some(config) = &self.lsp_config {
 				link.send(Request::LspConfig { config: config.clone() });
@@ -1687,10 +1675,6 @@ impl Files {
 			for lost in &mut d.lost {
 				lost.given = false;
 			}
-		}
-		// Before the documents: they resume where the renames put them.
-		for doc in self.tell_renames(host, 0) {
-			self.part(doc);
 		}
 		let docs: Vec<u64> = self
 			.docs
@@ -1796,8 +1780,9 @@ impl Files {
 				let Some(doc) = self.doc_of(host, handle) else {
 					return;
 				};
+				let follows = self.links.get(&host).is_some_and(Link::follows);
 				let d = self.docs.get_mut(&doc).expect("handles name documents");
-				if d.path != meta.path && !d.is_note() {
+				if follows && d.path != meta.path && !d.is_note() {
 					self
 						.events
 						.push(FileEvent::Moved { doc, to: meta.path.clone() });
@@ -1839,9 +1824,9 @@ impl Files {
 				let Some(d) = self.docs.get_mut(&doc) else {
 					return;
 				};
-				// Asked by a name the file no longer had: a hub that follows
-				// renames brings the buffer after it, unless nothing was there.
-				let wanted = (std::mem::take(&mut d.astray) && (!follows || meta.disk.is_none()))
+				// Asked by a name the file no longer had: its hub brings the
+				// buffer after it, unless nothing was there.
+				let wanted = (std::mem::take(&mut d.astray) && meta.disk.is_none())
 					.then(|| d.path.clone())
 					.filter(|path| !same_path(path, &meta.path));
 				// A restarted hub numbers anew: another document may hold the
@@ -1854,7 +1839,7 @@ impl Files {
 				}
 				let dirty = d.restart(old.unwrap_or_default(), &meta, version, recovers);
 				d.replica = replica;
-				if resumed.is_some() && d.path != meta.path && !d.is_note() {
+				if follows && resumed.is_some() && d.path != meta.path && !d.is_note() {
 					self
 						.events
 						.push(FileEvent::Moved { doc, to: meta.path.clone() });
@@ -2015,17 +2000,11 @@ impl Files {
 				let d = self.docs.get_mut(&doc).expect("handles name documents");
 				d.clean = Some(version);
 				d.base = Some(disk);
-				d.saving = false;
 				let clean = !d.dirty();
 				self.events.push(FileEvent::Saved { doc, disk, clean });
 			},
 			Reply::SaveFailed { handle, failure } => {
 				if let Some(doc) = self.doc_of(host, handle) {
-					self
-						.docs
-						.get_mut(&doc)
-						.expect("handles name documents")
-						.saving = false;
 					self.events.push(FileEvent::SaveFailed { doc, failure });
 				}
 			},
@@ -2361,14 +2340,77 @@ mod tests {
 		assert_eq!(d.lost.len(), 1, "the whole text before it is kept");
 	}
 
-	/// A hub too old to follow a rename has the file opened again at its new
-	/// path: the link dropping before it answers, and a save asked before the
+	/// A hub too old to follow a rename (level 101) hears nothing of it, told
+	/// as it is made or with the link down: no document lets go of its buffer
+	/// or is asked for by the new path, where another window's may be.
+	#[test]
+	fn a_hub_too_old_to_follow_a_rename_is_asked_nothing_anew() {
+		let old_hub = Client::replaying(MOVED_LEVEL - 1);
+		let (from, to) = (FileRef::local("/d/old.txt"), FileRef::local("/d/new.txt"));
+		let meta = Meta {
+			path:      String::from("/d/old.txt"),
+			text:      stencil_textbuf::encoding::Meta::default(),
+			lossy:     false,
+			read_only: false,
+			clean:     true,
+			restored:  false,
+			disk:      None,
+		};
+		let mut files = Files::new();
+		files.connect(LOCAL, &old_hub);
+		let doc = files.open(&from, true);
+		let opening = files.open(&from, true);
+		let watch = files.ticket();
+		files.watch(watch, &from);
+		let open = Reply::Meta {
+			id:      doc,
+			handle:  7,
+			replica: 9,
+			meta:    meta.clone(),
+			version: 0,
+			size:    0,
+		};
+		files.reply(LOCAL, open);
+		files.reply(LOCAL, Reply::Chunk {
+			handle: 7,
+			offset: 0,
+			text:   Rope::new(),
+			done:   0,
+			last:   true,
+		});
+		let asked = |files: &Files| {
+			let Some(Ticket::Watch(_, watched, _)) = files.tickets.get(&watch) else {
+				panic!("still watched");
+			};
+			assert!(files.renames.is_empty() && files.before.is_empty());
+			[&files.docs[&doc].path, &files.docs[&opening].path, watched].map(Clone::clone)
+		};
+		files.moved(&from, &to);
+		assert_eq!(asked(&files), ["/d/old.txt"; 3]);
+		let d = &files.docs[&doc];
+		assert_eq!((d.handle, d.resuming), (Some(7), None), "kept its buffer");
+		// Its save goes out at once.
+		files.save(doc, None, None);
+		assert!(files.docs[&doc].held.is_empty());
+
+		files.disconnect(LOCAL);
+		files.moved(&from, &to);
+		files.connect(LOCAL, &old_hub);
+		assert_eq!(asked(&files), ["/d/old.txt"; 3]);
+		let d = &files.docs[&doc];
+		assert_eq!(d.handle, Some(7), "resumes its buffer");
+		let id = d.resuming.expect("resuming");
+		files.reply(LOCAL, Reply::Meta { id, handle: 8, replica: 9, meta, version: 0, size: 0 });
+		assert!(!files.poll().any(|e| matches!(e, FileEvent::Moved { .. })));
+	}
+
+	/// The link dropping as a file is read again, and a save asked before the
 	/// text is back, lose neither.
 	#[test]
-	fn a_file_opened_again_for_a_rename_keeps_its_text_and_saves() {
+	fn a_file_read_again_keeps_its_text_and_saves() {
 		let dir = tempfile::tempdir().expect("temp dir");
 		let dir = dir.path().canonicalize().expect("canonical");
-		let (old, new) = (dir.join("old.txt"), dir.join("new.txt"));
+		let old = dir.join("old.txt");
 		std::fs::write(&old, "text\n").expect("write fixture");
 		let hub = Arc::new(Hub::start(None).expect("hub"));
 		let mut files = Files::new();
@@ -2399,9 +2441,7 @@ mod tests {
 						let changes = ChangeSet::insert(rope.len(), 0, "unsaved ");
 						changes.apply(&mut rope);
 						files.edit(doc, &changes);
-						std::fs::rename(&old, &new).expect("rename");
-						files.docs.get_mut(&doc).expect("open").path = path_string(&new);
-						files.read_again(doc);
+						files.resync(doc);
 						files.save(doc, None, None);
 						files.in_process(LOCAL, &hub);
 						again = true;
@@ -2416,8 +2456,7 @@ mod tests {
 			assert!(start.elapsed() < Duration::from_secs(10), "never saved");
 			std::thread::sleep(Duration::from_millis(2));
 		}
-		assert_eq!(std::fs::read_to_string(&new).expect("the file"), "unsaved text\n");
-		assert!(!old.exists(), "the old name came back");
+		assert_eq!(std::fs::read_to_string(&old).expect("the file"), "unsaved text\n");
 	}
 
 	/// The link drops while an unsaved text still streams to a window that

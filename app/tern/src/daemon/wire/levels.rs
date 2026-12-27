@@ -234,8 +234,7 @@ use super::*;
 pub const VERSION: u32 = 102;
 
 /// The first level whose daemons have open files follow a rename
-/// (`crate::files::wire::Request::Moved`). A window has an older one open
-/// them again at the new path.
+/// (`crate::files::wire::Request::Moved`). An older one is told nothing.
 pub const MOVED_LEVEL: u32 = 102;
 
 /// The first level whose daemons weigh a note's text a window gives back
