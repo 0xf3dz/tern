@@ -42,6 +42,10 @@ versions (`src/changelog.rs`).
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
 - A malformed TIFF image could crash Tern by running it out of memory
 
+#### Browser blocks
+
+- Video and animations could trigger accessibility updates on every frame even when only the pixels changed
+
 #### omp & agent chats
 
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
