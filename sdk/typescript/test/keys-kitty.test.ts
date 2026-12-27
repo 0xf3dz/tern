@@ -40,6 +40,7 @@ describe('KeyDecoder kitty CSI u', () => {
       for (const [seq, want] of [
          ['\x1b[49;2u', k('!', '!', { shift: true })] as const,
          ['\x1b[49:33;2u', k('!', '!', { shift: true })] as const,
+         ['\x1b[49:38;2u', k('&', '&', { shift: true })] as const,
          ['\x1b[47;2u', k('?', '?', { shift: true })] as const,
          ['\x1b[97;2u', k('a', 'A', { shift: true })] as const,
          ['\x1b[97:65;2u', k('a', 'A', { shift: true })] as const,
@@ -134,6 +135,9 @@ describe('KeyDecoder kitty CSI u', () => {
       assertSplits('\x1b[97:55296;2u', [k('a', 'A', { shift: true })]);
       assertSplits('\x1b[97;1;55296u', [k('a', 'a')]);
       assertSplits('\x1b[97;1:2u', [k('a', 'a')]);
+      for (const code of [27, 127, 133]) {
+         assertSplits(`\x1b[49:${code};2u`, [k('!', '!', { shift: true })]);
+      }
       assertSplits('\x1b[97:3u', [k('a', 'a')]);
    });
 

@@ -282,11 +282,12 @@ function usShift(base: string): string {
    return US_SHIFT[base] ?? (Array.from(upper).length === 1 ? upper : base);
 }
 
-/** A valid Unicode scalar value in a `:`-separated numeric field. */
-function scalarParam(part: string | undefined): number | undefined {
+/** A printable character in a shifted-key or associated-text field. */
+function textParam(part: string | undefined): string | undefined {
    if (part === undefined || !/^[0-9]+$/.test(part)) return undefined;
    const n = Number(part);
-   return n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? n : undefined;
+   if (n < 0x20 || (n >= 0x7f && n <= 0x9f)) return undefined;
+   return n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : undefined;
 }
 
 /** A kitty character key from its base character, resolved text and modifiers. */
@@ -307,16 +308,13 @@ function kittyKey(params: string, modParam: number | undefined, mods: Mods): Key
    const codePart = codes[0] ?? '';
    if (!/^[0-9]+$/.test(codePart)) return null;
    const code = Number(codePart);
-   const sc = scalarParam(codes[1]);
-   const shifted = sc === undefined || sc === 0 ? undefined : String.fromCodePoint(sc);
+   const shifted = textParam(codes[1]);
    let assoc: string | undefined;
    if (fields.length > 2) {
       let s = '';
       for (const part of (fields[2] ?? '').split(':')) {
-         const cp = scalarParam(part);
-         if (cp !== undefined && !(cp < 0x20 || (cp >= 0x7f && cp <= 0x9f))) {
-            s += String.fromCodePoint(cp);
-         }
+         const ch = textParam(part);
+         if (ch !== undefined) s += ch;
       }
       assoc = s === '' ? undefined : s;
    }
