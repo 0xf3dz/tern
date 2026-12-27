@@ -1132,8 +1132,8 @@ enum Going {
 	/// what the buffer last matched of it, if it ever did.
 	Apart(Option<Disk>, SaveFailure),
 	/// Back to its own file, having followed another at the old path: what
-	/// it last matched of its own, when its text still grew from that.
-	Back(Option<Disk>),
+	/// it last matched of its own, and whether its text still grew from that.
+	Back(Disk, bool),
 }
 
 /// A change of a buffer's file on disk its windows were told of and that
@@ -1488,7 +1488,9 @@ impl Entry {
 	/// Has `save` run after the one running; one to the same file asked
 	/// before writes nothing it does not.
 	fn queue_save(&mut self, save: SaveRequest) {
-		self.save_next.retain(|queued| queued.to != save.to);
+		self
+			.save_next
+			.retain(|queued| (queued.conn, &queued.to) != (save.conn, &save.to));
 		self.save_next.push_back(save);
 	}
 
@@ -1604,8 +1606,9 @@ struct State {
 	/// The journals workers write now, by [`Entry::journal_path`]: one at a
 	/// time each.
 	journal_writes: Vec<PathBuf>,
-	/// The keys of the last [`TAKEN`] renames taken.
-	taken:          VecDeque<u64>,
+	/// The keys of the last [`TAKEN`] renames taken, and what each could not
+	/// bring along ([`Reply::Failed`]).
+	taken:          VecDeque<(u64, Option<Error>)>,
 	/// The last [`CLOSED`] files closed after saves of their own.
 	closed:         VecDeque<Closed>,
 	/// Renames whose buffers have not followed yet, in order.
@@ -1985,21 +1988,24 @@ impl State {
 				self.tell_stat(conn, id, &path);
 			},
 			Msg::Checked { handle, version, path, kind, check } => {
-				let Some(entry) = self.files.get_mut(&handle) else {
-					return;
-				};
-				if entry.path == path {
-					return self.checked(handle, version, check);
+				if let Some(entry) = self.files.get_mut(&handle) {
+					if entry.path == path {
+						self.checked(handle, version, check);
+					} else {
+						// Of the path it had before: only what a window asked for
+						// is looked at again.
+						entry.checking = false;
+						let recheck = std::mem::take(&mut entry.recheck);
+						if matches!(kind, CheckKind::Revert(_)) {
+							self.check(handle, kind);
+						} else if recheck {
+							self.check(handle, CheckKind::Watch);
+						}
+					}
 				}
-				// Of the path it had before: only what a window asked for is
-				// looked at again.
-				entry.checking = false;
-				let recheck = std::mem::take(&mut entry.recheck);
-				if matches!(kind, CheckKind::Revert(_)) {
-					self.check(handle, kind);
-				} else if recheck {
-					self.check(handle, CheckKind::Watch);
-				}
+				// A rename may have waited for it.
+				self.next_rename();
+				self.end_flushes();
 			},
 			Msg::Journaled { handle, path, version } => {
 				self.journal_writes.retain(|writing| *writing != path);
@@ -2501,12 +2507,19 @@ impl State {
 					(told.conn, told.id) = (conn, id);
 					return;
 				}
+				if let Some((_, lost)) = self.taken.iter().find(|(taken, _)| *taken == key) {
+					// Its answer was lost: the same one again.
+					sink.send(match lost.clone() {
+						Some(error) => Reply::Failed { id, error },
+						None => Reply::Moved { id },
+					});
+					return;
+				}
 				// A viewer moves no one's buffers.
-				if !self.taken.contains(&key)
-					&& self
-						.conns
-						.get(&conn)
-						.is_some_and(|c| c.access == Access::Edit)
+				if self
+					.conns
+					.get(&conn)
+					.is_some_and(|c| c.access == Access::Edit)
 				{
 					self.renames.push_back(Rename {
 						conn,
@@ -3327,11 +3340,14 @@ impl State {
 				let journal = entry.journal_path();
 				if to.is_some() {
 					entry.past.clear();
-				} else if let Some(before) = entry.disk {
+					entry.followed.clear();
+				} else {
 					entry.saved_since = true;
-					entry.past.push_back(before);
-					if entry.past.len() > PAST {
-						entry.past.pop_front();
+					if let Some(before) = entry.disk {
+						entry.past.push_back(before);
+						if entry.past.len() > PAST {
+							entry.past.pop_front();
+						}
 					}
 				}
 				entry.disk = Some(written.disk);
@@ -3474,9 +3490,41 @@ impl State {
 		at.filter(|at| at != path)
 	}
 
+	/// Answers the save of `handle` held back for a rename ([`Entry::unsaid`]).
+	fn say_saved(&mut self, handle: u64) {
+		let Some(entry) = self.files.get_mut(&handle) else {
+			return;
+		};
+		if !std::mem::take(&mut entry.unsaid) {
+			return;
+		}
+		let reply = match entry.clean.zip(entry.disk) {
+			Some((version, disk)) => Reply::Saved { handle, version, disk },
+			None => Reply::SaveFailed { handle, failure: SaveFailure::Error(Error::NotFound) },
+		};
+		self.broadcast(handle, &reply);
+	}
+
+	/// Answers every save asked of `handle`, which goes: one waiting is done
+	/// when its file `holds` the text already.
+	fn say_saves(&mut self, handle: u64, holds: bool) {
+		self.say_saved(handle);
+		let Some(entry) = self.files.get_mut(&handle) else {
+			return;
+		};
+		let saved = entry.clean.zip(entry.disk).filter(|_| holds);
+		for save in std::mem::take(&mut entry.save_next) {
+			let reply = match saved {
+				Some((version, disk)) if save.to.is_none() => Reply::Saved { handle, version, disk },
+				_ => Reply::SaveFailed { handle, failure: SaveFailure::Error(Error::NotFound) },
+			};
+			self.send(save.conn, reply);
+		}
+	}
+
 	/// Goes on with the first rename waiting, unless a worker looks at it or
-	/// a file it concerns still loads or saves; without one, with what waited
-	/// for the renames.
+	/// a file it concerns still loads, saves or is compared; without one, with
+	/// what waited for the renames.
 	fn next_rename(&mut self) {
 		if self.probing {
 			return;
@@ -3494,18 +3542,13 @@ impl State {
 				.map(|(&h, _)| h)
 				.collect();
 			for handle in due {
+				self.say_saved(handle);
 				let entry = self.files.get_mut(&handle).expect("listed above");
-				let saved = std::mem::take(&mut entry.unsaid)
-					.then_some(entry.clean.zip(entry.disk))
-					.flatten();
 				let save = if entry.saving {
 					None
 				} else {
 					entry.save_next.pop_front()
 				};
-				if let Some((version, disk)) = saved {
-					self.broadcast(handle, &Reply::Saved { handle, version, disk });
-				}
 				if let Some(save) = save {
 					self.start_save(handle, save);
 				}
@@ -3521,7 +3564,8 @@ impl State {
 			return;
 		}
 		let fresh = rename.fresh;
-		let busy = |e: &Entry| e.saving || e.loading.is_some() || e.attaching > 0;
+		// A comparison may settle which file the buffer is of.
+		let busy = |e: &Entry| e.saving || e.checking || e.loading.is_some() || e.attaching > 0;
 		// First what a file closed since may have saved across it.
 		let mut moving: Vec<Moving> = self
 			.closed
@@ -3595,10 +3639,6 @@ impl State {
 		let Some(Rename { conn, id, key, from, to, .. }) = self.renames.pop_front() else {
 			return;
 		};
-		self.taken.push_back(key);
-		if self.taken.len() > TAKEN {
-			self.taken.pop_front();
-		}
 		tracing::debug!(id, path = %to.display(), happened, count = buffers.len(),
 			"open files follow a rename");
 		if happened {
@@ -3623,7 +3663,7 @@ impl State {
 		let mut lost = None;
 		for Landed { handle, to, aside, going } in buffers {
 			match going {
-				Some(Going::Apart(_, failure)) if handle == 0 => {
+				Some(Going::Apart(_, failure)) if !self.files.contains_key(&handle) => {
 					// Its window is gone: the one that renamed it hears of it.
 					let why = match failure {
 						SaveFailure::Changed(_) => String::new(),
@@ -3634,6 +3674,10 @@ impl State {
 				Some(going) => self.go(handle, to, aside, going),
 				None => {},
 			}
+		}
+		self.taken.push_back((key, lost.clone()));
+		if self.taken.len() > TAKEN {
+			self.taken.pop_front();
 		}
 		self.send(conn, match lost {
 			Some(error) => Reply::Failed { id, error },
@@ -3665,6 +3709,7 @@ impl State {
 				);
 				self.broadcast_meta(handle);
 				self.files.get_mut(&handle).expect("looked up above").path = from;
+				self.say_saves(handle, true);
 				return self.give_way(handle);
 			}
 			if let Some(aside) = aside.filter(|_| !there.is_clean()) {
@@ -3672,7 +3717,10 @@ impl State {
 				there.clean = None;
 				there.seen = None;
 				there.past.clear();
+				there.followed.clear();
 				self.rekey(other, aside, None);
+				// The rename replaced what it had saved.
+				self.say_saved(other);
 			} else {
 				gives_way = Some(other);
 			}
@@ -3683,19 +3731,29 @@ impl State {
 			Going::Along(_) => {},
 			Going::Carried(disk) => entry.disk = Some(disk),
 			Going::Apart(disk, failure) => {
+				if let (None, SaveFailure::Changed(own)) = (disk, &failure) {
+					// Its file for the next rename all the same.
+					entry.followed = VecDeque::from([*own]);
+				}
 				entry.disk = disk;
 				entry.clean = None;
 				entry.unsaid = false;
 				failed = Some(failure);
 			},
-			Going::Back(disk) => {
+			Going::Back(own, grew) => {
 				// Without what it grew from, unsaved text is in conflict there;
 				// a clean buffer reads its file again.
-				if disk.is_none() && entry.saved_since {
-					entry.clean = None;
+				if !grew {
+					if entry.saved_since {
+						entry.clean = None;
+					}
+					// What was saved went to the other file.
+					if std::mem::take(&mut entry.unsaid) {
+						failed = Some(SaveFailure::Changed(own));
+					}
 				}
-				entry.disk = disk;
-				entry.followed.clear();
+				entry.disk = grew.then_some(own);
+				entry.followed = VecDeque::from([own]);
 			},
 		}
 		self.rekey(handle, to, gives_way);
@@ -3755,6 +3813,7 @@ impl State {
 		};
 		let reply =
 			Reply::Changed { handle, version: entry.version(), disk: None, kind: DiskChange::Binary };
+		self.say_saves(handle, false);
 		self.broadcast(handle, &reply);
 		self.drop_entry(handle);
 	}
@@ -3768,6 +3827,12 @@ impl State {
 		if entry.loading.is_some() || entry.saving || entry.checking {
 			// Looked at once the load, the save or the comparison is done.
 			entry.recheck = true;
+			return;
+		}
+		if self.probing {
+			// Its file may be elsewhere: looked at again once that is known.
+			let now = Instant::now();
+			entry.settling = Some((now, now));
 			return;
 		}
 		self.check(handle, CheckKind::Watch);
@@ -3817,8 +3882,10 @@ impl State {
 			},
 			Check::Holds(disk) => {
 				// A restored journal already saved, or another program wrote
-				// what the buffer holds: its windows learn it is clean.
-				entry.disk = Some(disk);
+				// what the buffer holds: its windows learn it is clean. Its
+				// text did not come from there, as with a save.
+				entry.follows(disk);
+				entry.saved_since = true;
 				if entry.version() == version {
 					entry.clean = Some(version);
 					entry.restored = false;
@@ -3898,6 +3965,7 @@ impl State {
 		tracing::debug!(id = handle, path = %entry.path.display(), "file turned binary");
 		let reply =
 			Reply::Changed { handle, version: entry.version(), disk: None, kind: DiskChange::Binary };
+		self.say_saves(handle, false);
 		self.broadcast(handle, &reply);
 		self.drop_entry(handle);
 	}
@@ -4237,7 +4305,7 @@ fn land(moving: &Moving) -> Option<Going> {
 	{
 		// The buffer followed whatever came to the old path instead.
 		let same = moving.disk.is_some_and(|disk| disk.hash == own.hash);
-		return Some(Going::Back(same.then_some(*own)));
+		return Some(Going::Back(*own, same));
 	}
 	if !moving.fresh {
 		// The very file, or by now another one than what is at the old path.
@@ -4655,11 +4723,170 @@ pub(super) fn read_text(
 
 #[cfg(test)]
 mod tests {
-	use super::{creatable, resolve, search_root};
+	use std::{
+		collections::VecDeque,
+		path::{Path, PathBuf},
+		sync::Arc,
+	};
+
+	use super::{
+		Access, Check, CheckKind, Disk, Entry, Error, Going, Landed, Msg, Notes, Pool, Rename,
+		Replica, Reply, Request, Rope, SaveFailure, SaveRequest, Sink, State, TextMeta, creatable,
+		resolve, search_root,
+	};
+
+	/// A hub's state with window 1, what that hears, and buffer 42 of
+	/// `/gone/old.txt`, saved there with a rename to `/gone/new.txt` told.
+	fn renaming() -> (State, flume::Receiver<Reply>) {
+		let mut state =
+			State::new(flume::unbounded().0, Pool::start(1).unwrap(), None, None, Notes::new(None));
+		let (tx, replies) = flume::unbounded();
+		let sink = Sink::Values(Arc::new(move |r| {
+			let _ = tx.send(r);
+		}));
+		state.handle(Msg::Join(1, Access::Edit, sink));
+		let path = PathBuf::from("/gone/old.txt");
+		let mut entry = Entry::new(path.clone(), Rope::new(), TextMeta::default());
+		entry.disk = Some(at(2));
+		entry.clean = Some(0);
+		entry.saved_since = true;
+		entry.unsaid = true;
+		entry
+			.replicas
+			.push(Replica { id: 7, conn: Some(1), seq: 0 });
+		state.files.insert(42, entry);
+		state.paths.insert(path.clone(), 42);
+		state.renames.push_back(Rename {
+			conn:   1,
+			id:     9,
+			key:    5,
+			fresh:  false,
+			from:   path,
+			to:     PathBuf::from("/gone/new.txt"),
+			placed: true,
+		});
+		(state, replies)
+	}
+
+	/// A disk state told apart by `n`.
+	fn at(n: u64) -> Disk {
+		Disk { mtime: n.try_into().unwrap(), size: n, inode: n, hash: n }
+	}
+
+	/// However a rename ends for a buffer, the save it held back is answered
+	/// once, and the ones waiting on a buffer that goes are too.
+	#[test]
+	fn a_save_held_back_for_a_rename_is_answered_once() {
+		let changed = || SaveFailure::Changed(at(3));
+		let ends = [
+			(None, true),
+			(Some(Going::Along(None)), true),
+			(Some(Going::Carried(at(3))), true),
+			(Some(Going::Back(at(1), true)), true),
+			(Some(Going::Back(at(1), false)), false),
+			(Some(Going::Apart(None, changed())), false),
+			(Some(Going::Apart(Some(at(1)), changed())), false),
+		];
+		for (going, saved) in ends {
+			let (mut state, replies) = renaming();
+			let end = format!("{going:?}");
+			let to = PathBuf::from("/gone/new.txt");
+			state.landed(true, vec![Landed { handle: 42, to, aside: None, going }]);
+			let answers: Vec<bool> = replies
+				.try_iter()
+				.filter_map(|reply| match reply {
+					Reply::Saved { .. } => Some(true),
+					Reply::SaveFailed { .. } => Some(false),
+					_ => None,
+				})
+				.collect();
+			assert_eq!(answers, [saved], "{end}");
+		}
+		for holds in [true, false] {
+			let (mut state, replies) = renaming();
+			let entry = state.files.get_mut(&42).unwrap();
+			entry.queue_save(SaveRequest {
+				conn:        1,
+				to:          None,
+				over:        None,
+				create_dirs: false,
+			});
+			state.say_saves(42, holds);
+			state.give_way(42);
+			let answers: Vec<bool> = replies
+				.try_iter()
+				.filter_map(|reply| match reply {
+					Reply::Saved { .. } => Some(true),
+					Reply::SaveFailed { .. } => Some(false),
+					_ => None,
+				})
+				.collect();
+			assert_eq!(answers, [true, holds]);
+		}
+	}
+
+	/// Back at its own file, still not compared with it: the next rename
+	/// knows the file all the same.
+	#[test]
+	fn a_buffer_back_at_its_file_still_knows_it() {
+		for going in [Going::Back(at(1), false), Going::Apart(None, SaveFailure::Changed(at(1)))] {
+			let (mut state, _replies) = renaming();
+			let to = PathBuf::from("/gone/new.txt");
+			state.landed(true, vec![Landed { handle: 42, to, aside: None, going: Some(going) }]);
+			let entry = &state.files[&42];
+			assert_eq!((entry.disk, &entry.followed), (None, &VecDeque::from([at(1)])));
+		}
+	}
+
+	/// Told again as the answer was lost, a rename that could not bring a
+	/// closed file's save along fails again.
+	#[test]
+	fn a_rename_told_again_gets_the_same_answer() {
+		let (mut state, replies) = renaming();
+		let to = PathBuf::from("/gone/new.txt");
+		let going = Some(Going::Apart(None, SaveFailure::Error(Error::NotFound)));
+		state.landed(true, vec![Landed { handle: 0, to, aside: None, going }]);
+		state.request(1, Request::Moved {
+			id:    10,
+			key:   5,
+			fresh: false,
+			from:  String::from("/gone/old.txt"),
+			to:    String::from("/gone/new.txt"),
+		});
+		let failed: Vec<u64> = replies
+			.try_iter()
+			.filter_map(|reply| match reply {
+				Reply::Failed { id, .. } => Some(id),
+				Reply::Moved { id } => panic!("{id} said to be done"),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(failed, [9, 10]);
+	}
+
+	/// A comparison under way may settle which file a buffer is of: a rename
+	/// waits for it, and none starts while a worker looks at the rename.
+	#[test]
+	fn a_rename_and_a_comparison_take_turns() {
+		let (mut state, _replies) = renaming();
+		state.files.get_mut(&42).unwrap().checking = true;
+		state.next_rename();
+		assert!(!state.probing);
+		state.handle(Msg::Checked {
+			handle:  42,
+			version: 0,
+			path:    Path::new("/gone/old.txt").into(),
+			kind:    CheckKind::Watch,
+			check:   Check::Unchanged,
+		});
+		assert!(state.probing);
+		state.changed_on_disk(42);
+		let entry = &state.files[&42];
+		assert!(!entry.checking && entry.settling.is_some());
+	}
 
 	#[test]
 	fn path_queries_read_disk_while_the_buffer_is_loading() {
-		use super::{Access, Entry, Msg, Notes, Pool, Reply, Request, Rope, Sink, State, TextMeta};
 		let dir = tempfile::tempdir().unwrap();
 		let root = dunce::canonicalize(dir.path()).unwrap();
 		let path = root.join("loading.rs");
