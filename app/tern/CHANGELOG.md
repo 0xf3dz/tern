@@ -15,6 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- **Copy working directory** takes the full path from the focused pane via the palette, a custom shortcut or the pane menu; you can also click it in the Native prompt.
 - Relayout on close setting (Settings › General › Tabs and splits): re-arrange remaining blocks into an even layout when closing one leaves fewer than the set count (off by default)
 
 ### Changed
