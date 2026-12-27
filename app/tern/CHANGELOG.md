@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- omp chats in WSL panes came back empty or as a bare shell after an update or restart, and `/fork` failed there
+
 ## 1.0.5
 
 ### Changed

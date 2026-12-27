@@ -4180,6 +4180,91 @@ fn a_reopened_agent_block_resumes_its_chat_and_else_starts_afresh() {
 	assert_eq!(args(&daemon, 9), ["-c", "sleep 30"]);
 }
 
+/// An omp in a WSL pane comes back by the POSIX path it reported, typed at
+/// the prompt or in the pane's own command, and forks into a pane beside it.
+/// A stand-in `wsl.exe` logs its arguments and each line typed into it.
+#[cfg(unix)]
+#[test]
+fn an_omp_in_wsl_resumes_after_a_restart_and_forks() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let run = tempfile::tempdir().expect("run dir");
+	let wsl = run.path().join("wsl.exe");
+	std::fs::write(
+		&wsl,
+		"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.log\"\nprintf '\\033]133;A\\a$ \
+		 \\033]133;B\\a'\nwhile read -r line; do printf '%s\\n' \"$line\" >> \"$0.log\"; done\n",
+	)
+	.expect("a stand-in");
+	std::fs::set_permissions(&wsl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+	let log = run.path().join("wsl.exe.log");
+	let logged = |line: &str| {
+		std::fs::read_to_string(&log).is_ok_and(|log| log.lines().any(|logged| logged == line))
+	};
+	let wsl = wsl.to_string_lossy().into_owned();
+	let file = "/home/me/s.jsonl";
+
+	let (wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(&run.path().join("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let shell = PaneState {
+		program: wsl.clone(),
+		cwd: run.path().to_string_lossy().into_owned(),
+		omp_session_file: Some(file.to_owned()),
+		command: Some(String::from("omp")),
+		cut_off: true,
+		cols: 80,
+		rows: 24,
+		..Daemon::snapshot_pane(7, &daemon.panes[&7], 0)
+	};
+	daemon.drop_pane(7);
+	let block = PaneState {
+		pane: 8,
+		args: profile::command_args(&wsl, "omp --session-id x"),
+		command: None,
+		cut_off: false,
+		..shell.clone()
+	};
+	daemon.restore_pane(shell, String::new());
+	daemon.restore_pane(block, String::new());
+	run_until(&mut daemon, &wakeup, &[], |_, _| {
+		logged(&format!("omp --resume '{file}'"))
+			&& logged(&format!("--shell-type login -- omp --session-id x --resume '{file}'"))
+	});
+
+	let window = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, Request::Hello {
+		version:  wire::VERSION,
+		identity: None,
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+		native:   false,
+	}));
+	daemon.note(Note::Request(
+		1,
+		Request::Layout(String::from(
+			r#"{"spaces":[{"id":1,"name":"s"}],"space":1,"active":11,
+			"tabs":[{"id":11,"space":1,"name":null,"root":{"Leaf":7},"focus":7,"zoomed":false}],
+			"panes":[{"id":7,"cwd":"/","command":null}]}"#,
+		)),
+	));
+	heard(&window);
+	daemon.panes.get_mut(&7).expect("it runs").handles.handle = Some(Handle::Omp(file.to_owned()));
+	daemon.fork(
+		1,
+		1,
+		Ok(json::Fork {
+			block:   7,
+			dir:     json::Beside::default(),
+			tab:     false,
+			handoff: None,
+		}),
+	);
+	run_until(&mut daemon, &wakeup, &[], |_, _| logged(&format!("omp --fork '{file}'")));
+}
+
 /// The values window replies carry for `pane`, oldest first.
 #[cfg(unix)]
 fn values_of(replies: &[Reply], pane: u64) -> Vec<Arc<stencil_term::Values>> {

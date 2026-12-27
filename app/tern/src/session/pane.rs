@@ -1661,7 +1661,7 @@ impl Pane {
 			return None;
 		}
 		Some(
-			Path::new(self.omp_session()?)
+			shell_events::host_omp_session(self.omp_session()?)?
 				.with_extension("")
 				.join("local"),
 		)

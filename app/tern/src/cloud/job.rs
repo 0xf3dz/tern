@@ -62,6 +62,7 @@ use crate::{
 	session::{
 		Launch,
 		hosts::{self, StartTab},
+		shell_events,
 	},
 	update,
 };
@@ -1004,9 +1005,9 @@ fn failed_build(provider: &Provider, project: &ProjectKey) -> Result<(Definition
 }
 
 /// The tab's omp panes (window ids `panes`) as this machine's daemon lists
-/// them (`listed`): each running one that reported its session file, and
-/// whether it is mid-turn (its program says so, or wrote output within
-/// [`OMP_QUIET_MS`]).
+/// them (`listed`): each running one that reported a session file this
+/// machine's omp can pack (not one in WSL), and whether it is mid-turn (its
+/// program says so, or wrote output within [`OMP_QUIET_MS`]).
 fn omp_panes(panes: &[u64], listed: &[PaneInfo]) -> Vec<(Ended, bool)> {
 	panes
 		.iter()
@@ -1015,6 +1016,7 @@ fn omp_panes(panes: &[u64], listed: &[PaneInfo]) -> Vec<(Ended, bool)> {
 				.iter()
 				.find(|info| info.pane == hosts::native(pane) && info.exited.is_none())?;
 			let file = info.omp_session_file.clone()?;
+			shell_events::host_omp_session(&file)?;
 			Some((Ended { pane, file }, info.working || info.quiet_ms < OMP_QUIET_MS))
 		})
 		.collect()
