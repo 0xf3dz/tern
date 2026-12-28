@@ -87,6 +87,7 @@ versions (`src/changelog.rs`).
 
 - Terminal history could take up double the memory after an update
 - Updates and downloads ignored System Settings proxies when Tern was opened from Finder or the Dock
+- The Window menu repeated system items each time you switched windows
 
 #### Windows
 
