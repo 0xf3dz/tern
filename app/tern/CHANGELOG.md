@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Hibernation no longer stops a chat when the pane switched to a shell Tern cannot resume it through.
+
 ## 1.0.6
 
 ### Added
