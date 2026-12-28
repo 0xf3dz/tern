@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Files show their code again with the minimap on
+
 ## 1.0.6
 
 ### Added
