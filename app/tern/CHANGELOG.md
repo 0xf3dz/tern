@@ -101,6 +101,7 @@ versions (`src/changelog.rs`).
 - Text you just typed could briefly disappear while omp was busy
 - Very tall or wide screenshots showed as empty previews
 - Antigravity's model picker offered thinking levels the model doesn't have
+- Antigravity's highest thinking level looked like thinking was off
 - Old messages could reappear between folded tool calls after omp compacted a chat
 - Small visual glitches in code block corners, hibernated chats and Carly's working glow
 
