@@ -1697,8 +1697,10 @@ impl Doc for Tern {
 		{
 			return true;
 		}
+		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 		if matches!(event, Event::CloseRequested) {
-			return super::guard::window_requested(self);
+			super::guard::close(self, super::guard::Target::Window);
+			return true;
 		}
 		if matches!(event, Event::QuitRequested) {
 			super::windows::quit::requested(self);
@@ -2153,6 +2155,18 @@ impl stencil_webview::HasWebViews for Tern {
 }
 
 impl Tern {
+	/// Finishes an approved close while the window and its daemon link are live.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn finish_close(&mut self, host: &mut Host) -> bool {
+		if !std::mem::take(&mut self.close_window) {
+			return false;
+		}
+		keep_place(self, host);
+		super::windows::close(self);
+		host.close();
+		true
+	}
+
 	/// One window turn of [`Doc::sync`], before the session releases its
 	/// screens.
 	fn turn(&mut self, host: &mut Host) {
@@ -2164,9 +2178,7 @@ impl Tern {
 		super::keys::refresh(self);
 		{
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-			if std::mem::take(&mut self.close_window) {
-				keep_place(self, host);
-				host.close();
+			if self.finish_close(host) {
 				return;
 			}
 			// The window runs to the screen's foot, under the home indicator,
@@ -2243,7 +2255,10 @@ impl Tern {
 			super::quick::sync(self, host);
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			if !self.is_quick() && super::csd::apply(self, host) {
-				return;
+				super::guard::close(self, super::guard::Target::Window);
+				if self.finish_close(host) {
+					return;
+				}
 			}
 			#[cfg(windows)]
 			if !self.is_quick() {

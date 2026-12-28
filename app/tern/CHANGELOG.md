@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Closing the last window now remembers its position for the next launch.
+
 ## 1.0.6
 
 ### Added
