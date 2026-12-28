@@ -15,7 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
-- GitHub list commands explain that a remote pane needs a GitHub link instead of incorrectly reporting that the checkout has no GitHub remote
+- List pull requests, List issues and List Actions runs open from a pane on a remote host, once Tern is updated there too
 
 ## 1.0.6
 

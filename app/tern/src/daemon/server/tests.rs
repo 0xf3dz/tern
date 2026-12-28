@@ -3690,6 +3690,39 @@ fn a_git_session_creates_repositories_on_the_daemons_machine_two_at_a_time() {
 }
 
 #[test]
+fn a_git_session_names_the_github_repository_of_a_directorys_checkout() {
+	use super::super::git::{GitReply, GitRequest};
+	use crate::github::Repo;
+
+	let tmp = tempfile::tempdir().expect("tmp");
+	let git = tmp.path().join("repo/.git");
+	let dir = tmp.path().join("repo/src");
+	for path in [&git.join("objects"), &git.join("refs"), &dir] {
+		std::fs::create_dir_all(path).expect("dir");
+	}
+	std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+	let (mut daemon, wakeup, rx) = git_daemon();
+	let mut ask = |id: u64, dir: &Path| {
+		let dir = stencil_files::proto::path_string(dir);
+		send_git_request(&mut daemon, id, &GitRequest::GitHub { dir });
+		git_reply(&mut daemon, &wakeup, &rx, |of, reply| match reply {
+			GitReply::GitHub(found) if of == id => Some(found),
+			_ => None,
+		})
+	};
+	let remotes = |config: &str| std::fs::write(git.join("config"), config).expect("config");
+
+	remotes(
+		"[remote \"origin\"]\n\turl = git@github.com:me/fork.git\n[remote \"upstream\"]\n\turl = \
+		 https://github.com/stencil-hq/tern.git\n",
+	);
+	assert_eq!(ask(1, &dir), Ok(Some(Repo::new("stencil-hq", "tern"))), "upstream before origin");
+	remotes("[remote \"origin\"]\n\turl = git@example.com:me/x.git\n");
+	assert_eq!(ask(2, &dir), Ok(None), "no github.com remote");
+	assert_eq!(ask(3, tmp.path()), Ok(None), "no checkout");
+}
+
+#[test]
 fn a_git_session_reads_ai_staging_units_on_the_daemons_machine() {
 	use stencil_git::{
 		GitConfig,

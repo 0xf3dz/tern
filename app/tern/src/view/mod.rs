@@ -571,6 +571,9 @@ pub struct Tern {
 	pub explorer:             explorer::ExplorerManager,
 	/// What GitHub said, for the GitHub blocks ([`github`]).
 	pub github:               crate::github::GitHub,
+	/// A GitHub list waiting for a remote pane's host to name its
+	/// repository ([`github::list`]).
+	pub github_finding:       Option<github::Finding>,
 	/// The force-click peek over a file block.
 	pub quicklook:            quicklook::QuickLook,
 	/// A surface image shown large.
@@ -954,6 +957,7 @@ impl Tern {
 			disasm: disasm::DisasmManager::default(),
 			explorer: explorer::ExplorerManager::default(),
 			github: crate::github::GitHub::default(),
+			github_finding: None,
 			quicklook: quicklook::QuickLook::default(),
 			lightbox: lightbox::Lightbox::default(),
 			annotator: annotate::Annotator::default(),
