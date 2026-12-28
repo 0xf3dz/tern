@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Windows could reopen across two displays with different scaling after a restart or update
+
 ## 1.0.6
 
 ### Added
