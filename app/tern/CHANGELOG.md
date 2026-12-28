@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- The cursor no longer flickers when it rests on the outer edge of a chat’s scrollbar.
+
 ## 1.0.6
 
 ### Added
