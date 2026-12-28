@@ -620,21 +620,21 @@ impl Atlas {
 		let sheet =
 			|format, pages: u32| Sheet::new(device, format, edge, pages.clamp(1, caps.max_layers));
 		Self {
-			mono:                     sheet(Format::R8, geo.mono_pages),
-			color:                    sheet(Format::Rgba8, geo.color_pages),
-			glyphs:                   HashMap::default(),
-			paths:                    HashMap::default(),
-			path_misses:              HashMap::default(),
-			batch_keys:               HashMap::default(),
-			batch:                    Vec::new(),
-			epoch:                    0,
-			textures:                 0,
-			unplaced:                 0,
-			painter:                  None,
+			mono: sheet(Format::R8, geo.mono_pages),
+			color: sheet(Format::Rgba8, geo.color_pages),
+			glyphs: HashMap::default(),
+			paths: HashMap::default(),
+			path_misses: HashMap::default(),
+			batch_keys: HashMap::default(),
+			batch: Vec::new(),
+			epoch: 0,
+			textures: 0,
+			unplaced: 0,
+			painter: None,
 			#[cfg(any(windows, test))]
-			subpixel:                 HashMap::default(),
+			subpixel: HashMap::default(),
 			#[cfg(test)]
-			lookups:                  0,
+			lookups: 0,
 		}
 	}
 
@@ -1077,8 +1077,8 @@ impl Atlas {
 				tracing::debug!(page, rgba, "evicting a glyph atlas page");
 				#[cfg(any(windows, test))]
 				if rgba {
-					// Only evict aliases of this page, not failures planning has yet to
-					// see.
+					// Only evict aliases of this page, not failures planning has yet
+					// to see.
 					self.subpixel.retain(
 						|_, variant| !matches!(self.glyphs.get(&variant.0), Some(Some(slot)) if slot.page == page),
 					);

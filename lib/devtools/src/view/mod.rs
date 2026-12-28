@@ -262,8 +262,9 @@ struct OpenMenu {
 /// The panels' scrolling lists, which take kit's shared scrollbar
 /// ([`stencil_kit::Scrollbar::adopt`]).
 const LISTS: &str = ".an-rows, .dt-app-sec, .dt-ax-tree, .dt-ax-pane, .dt-au-body, .dc-list, \
-	.dt-el-tree, .dt-lay, .dt-ls, .dt-props, .perf-body, .perf-scroll, .mem-body, .lyr-tree, \
-	.lyr-side, .dt-rendering, .dt-rec-list, .dt-film-code, .dt-chg-list, .dt-st-body, .dt-cp-body";
+                     .dt-el-tree, .dt-lay, .dt-ls, .dt-props, .perf-body, .perf-scroll, \
+                     .mem-body, .lyr-tree, .lyr-side, .dt-rendering, .dt-rec-list, .dt-film-code, \
+                     .dt-chg-list, .dt-st-body, .dt-cp-body";
 
 impl Front {
 	/// Mounts the devtools document over `link`.
