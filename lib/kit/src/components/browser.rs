@@ -2748,8 +2748,17 @@ fn reported(doc: &mut Document, root: NodeId, key: u64, ev: &Event) {
 		return;
 	};
 	match event {
-		// The host sees it bubble (see the module docs).
-		WebEvent::Focus(_) => {},
+		// A press inside the native page bypasses the document's normal
+		// outside press. Cancel only the shown tab's address edit.
+		WebEvent::Focus(focused) => {
+			if *focused
+				&& let Some(view) = view_ref(doc, root)
+				&& view.tabs.shown_key() == key
+				&& doc.focused() == Some(view.field)
+			{
+				leave(doc, root, false);
+			}
+		},
 		WebEvent::NewWindow(url) => new_window(doc, root, key, url),
 		WebEvent::Inspector(inspector) => {
 			doc.emit(root, BrowserAction::Inspector(inspector.clone()));
@@ -3170,6 +3179,28 @@ mod tests {
 		list.select(&mut app.ui, Some(0), ListboxReveal::None);
 		assert_eq!(app.ui.input_value(field), "rust one");
 		assert_eq!(list.selected(&app.ui), Some(0));
+	}
+
+	#[test]
+	fn tapping_the_page_cancels_the_address_edit_without_navigating() {
+		let mut app = app("https://a.dev/");
+		let page = the_view(&app).page();
+		let field = field(&app);
+		app.ui.take_web_requests(page);
+		edit(&mut app, |ui, view| view.focus_address(ui));
+		input(&mut app, stencil_ui::InputEvent::Text(String::from("rust")));
+		answer(&mut app, "rust", &["rust language"]);
+		assert_eq!(listed(&app), ["rust language"]);
+
+		stencil_webview::deliver(&mut app.ui, page, WebEvent::Focus(false));
+		assert_eq!(app.ui.focused(), Some(field));
+		assert_eq!(app.ui.input_value(field), "rust");
+		stencil_webview::deliver(&mut app.ui, page, WebEvent::Focus(true));
+		assert_ne!(app.ui.focused(), Some(field));
+		assert_eq!(app.ui.input_value(field), "https://a.dev/");
+		assert!(listed(&app).is_empty());
+		let requests = app.ui.take_web_requests(page);
+		assert!(!requests.load && requests.navs.is_empty());
 	}
 
 	#[test]

@@ -274,7 +274,11 @@ public final class StencilActivity extends NativeActivity {
         addContentView(editor, new ViewGroup.LayoutParams(1, 1));
         // Native focus changes may arrive before the page lets go of the IME.
         decor.getViewTreeObserver().addOnGlobalFocusChangeListener((before, after) -> {
-            if (before instanceof WebView && !surfaceStack.hasFocus()) {
+            if (before == editor && after instanceof WebView) {
+                // Dismiss the address keyboard before WebView handles the tap.
+                // A tap on a page field can then request its own keyboard.
+                inputMethodManager().hideSoftInputFromWindow(editor.getWindowToken(), 0);
+            } else if (before instanceof WebView && !surfaceStack.hasFocus()) {
                 editor.post(() -> applyTextInput(false));
             }
         });
