@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Running `/fork` from an omp chat in Bash could leave the new pane blank when ble.sh attached from `.bashrc`.
+
 ## 1.0.6
 
 ### Added
