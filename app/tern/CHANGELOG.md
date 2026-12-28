@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- `ls` aliased to `eza -al` shows the listing table instead of pieces of rows as files
+
 ## 1.0.6
 
 ### Added
