@@ -857,12 +857,22 @@ mod tests {
 	#[cfg(desktop)]
 	#[test]
 	fn github_lists_explain_the_local_checkout_requirement_from_a_remote_pane() {
+		use std::fs;
+
 		use stencil_harness::{Session as Harness, Viewport};
 		use stencil_i18n::tr;
 
 		let dir = tempfile::tempdir().expect("checkout");
-		let args = vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()];
-		let mut window = Harness::<Tern>::new(args).expect("a GPU and a boot");
+		let git = dir.path().join(".git");
+		fs::create_dir_all(git.join("objects")).expect("objects");
+		fs::create_dir_all(git.join("refs")).expect("refs");
+		fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+		fs::write(
+			git.join("config"),
+			"[remote \"origin\"]\n\turl = git@github.com:stencil-hq/tern.git\n",
+		)
+		.expect("a GitHub origin");
+		let mut window = Harness::<Tern>::new(Vec::new()).expect("a GPU and a boot");
 		let viewport = Viewport { width: 900.0, height: 700.0, scale: 1.0 };
 		window
 			.open("github-remote", dir.path().to_owned(), viewport, false, "")
@@ -876,11 +886,16 @@ mod tests {
 			"ready",
 			"github fixtures goldens/fixtures/github",
 			"remote loopback can@devbox",
-			r#"run "git init -q && git remote add origin git@github.com:stencil-hq/tern.git && git remote -v" done"#,
-			r#"expect "(fetch)""#,
 		] {
 			run(&mut window, line);
 		}
+		let app = window.app();
+		app.session.new_tab_in(dir.path().to_owned());
+		let pane = app.session.focused().expect("a remote pane");
+		assert!(!super::on_this_machine(super::host_of(pane.id)));
+		assert_eq!(crate::github::repo_at(&pane.dir.path), Some(Repo::new("stencil-hq", "tern")));
+		app.render();
+
 		for command in ["List pull requests", "List issues", "List Actions runs"] {
 			run(&mut window, &format!("palette {command}"));
 			run(&mut window, "key Enter");
