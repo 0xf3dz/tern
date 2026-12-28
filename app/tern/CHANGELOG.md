@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Long provider lists in omp’s `/model` dropdown now scroll so every provider is reachable
+
 ## 1.0.6
 
 ### Added
