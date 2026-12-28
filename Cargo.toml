@@ -198,7 +198,6 @@ console_error_panic_hook = "0.1.7"
 # (stencil-kit build script) leaves them off.
 crc32fast = "1.5.3"
 criterion = { version = "0.8.2", default-features = false, features = ["async_tokio", "cargo_bench_support"] }
-cssparser = "0.38.0"
 # stencil-archive: AES-CTR stream mode for WinZip AES decryption (already in Cargo.lock).
 ctr = { version = "0.10.1", default-features = false }
 # stencil-net: `punch::seal`'s Ed25519→X25519 offer sealing (already in the
@@ -539,8 +538,8 @@ parquet = { version = "60.1.0", default-features = false, features = [
 # 0.13 while lol_html and htmlize do: cssparser 0.38's phf 0.14 builds only
 # for runtime.
 phf = { version = "0.13.1", features = ["macros"] }
-# One build: runtime enables `std` (only); phf_macros 0.14 (cssparser's,
-# stencil-css) leaves it off.
+# One build: runtime enables `std` (only); phf_macros 0.14 (merman's
+# cssparser 0.38) leaves it off.
 phf_shared = { version = "0.14.0", default-features = false, features = ["std"] }
 # One build: phf_macros 0.13 (cssparser 0.36, merman-core's lol_html) takes
 # the defaults; runtime phf leaves them off.
