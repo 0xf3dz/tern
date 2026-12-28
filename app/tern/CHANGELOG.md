@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- **Hibernate idle panes** could show the host’s old setting after reconnecting
+
 ## 1.0.6
 
 ### Added

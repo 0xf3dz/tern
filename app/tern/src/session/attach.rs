@@ -3232,6 +3232,11 @@ impl Session {
 						}
 						#[cfg(native)]
 						daemon.set_plugin_locale(&self.plugin.locale);
+						// Auto-reconnect keeps the host entry, including
+						// settings read from the previous daemon connection.
+						if host != LOCAL {
+							let _ = self.request_host_prefs(host, None);
+						}
 						self.relist(host);
 					}
 				},
