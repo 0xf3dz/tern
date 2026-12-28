@@ -1575,6 +1575,14 @@ vi = "Thư mục của ngăn đang chọn không có remote github.com."
 zh-Hans = "当前聚焦窗格的文件夹没有 github.com 远程仓库。"
 zh-Hant = "目前焦點窗格的資料夾沒有 github.com 遠端。"
 
+[github.remote_pane]
+en = "GitHub lists need a local checkout"
+pl = "Listy GitHub wymagają lokalnej kopii repozytorium"
+
+[github.remote_pane_sub]
+en = "Open a github.com link instead."
+pl = "Zamiast tego otwórz link do github.com."
+
 [github.act.commented]
 en = "Commented on #{number}"
 ar = "تم التعليق على #{number}"

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- GitHub list commands explain that a remote pane needs a GitHub link instead of incorrectly reporting that the checkout has no GitHub remote
+
 ## 1.0.6
 
 ### Added

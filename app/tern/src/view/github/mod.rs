@@ -47,8 +47,12 @@ use tern_icons::Icon;
 
 use super::{Tern, services::Capability};
 use crate::{
-	github::{Act, Fail, Page, Query, Repo, Slot, State, Target, model},
-	session::{GitHubBlock, Pane, file::Where},
+	github::{Act, Fail, Page, Query, Slot, State, Target, model},
+	session::{
+		GitHubBlock, Pane,
+		file::Where,
+		hosts::{host_of, on_this_machine},
+	},
 };
 
 /// The toolbar, the state card and what every page shares.
@@ -677,13 +681,23 @@ pub fn route(app: &mut Tern, id: u64, url: &str) -> bool {
 	true
 }
 
-/// Opens the focused pane's repository's `page` list (the palette's List
-/// pull requests, List issues, List Actions runs).
-///
-/// The repository of the
-/// focused GitHub block, else of the checkout the focused pane is in.
+/// Opens a GitHub list for the focused GitHub block or local checkout.
 pub fn list(app: &mut Tern, page: Page) {
-	let Some(repo) = focused_repo(app) else {
+	let repo = match app.session.focused() {
+		Some(pane) if let Some(block) = pane.github() => Some(block.target.repo().clone()),
+		Some(pane) if on_this_machine(host_of(pane.id)) => crate::github::repo_at(&pane.dir.path),
+		Some(_) => {
+			stencil_kit::toast_level(
+				&mut app.ui,
+				ToastLevel::Error,
+				&tr!("github.remote_pane"),
+				&tr!("github.remote_pane_sub"),
+			);
+			return;
+		},
+		None => None,
+	};
+	let Some(repo) = repo else {
 		stencil_kit::toast_level(
 			&mut app.ui,
 			ToastLevel::Error,
@@ -700,19 +714,6 @@ pub fn list(app: &mut Tern, page: Page) {
 		Page::Pulls | Page::Pull => Target::Pulls { repo, state: State::Open, query: String::new() },
 	};
 	open(app, target);
-}
-
-/// The repository the focused pane is about: a GitHub block's, else that
-/// of the checkout its folder is in (on this machine).
-fn focused_repo(app: &Tern) -> Option<Repo> {
-	let pane = app.session.focused()?;
-	if let Some(block) = pane.github() {
-		return Some(block.target.repo().clone());
-	}
-	if !crate::session::hosts::on_this_machine(crate::session::hosts::host_of(pane.id)) {
-		return None;
-	}
-	crate::github::repo_at(&pane.dir.path)
 }
 
 /// Whether the palette offers the GitHub lists: in windows that ask
@@ -851,6 +852,46 @@ mod tests {
 	fn texts(app: &Tern, selector: &str) -> Vec<String> {
 		let found = app.ui.query_all(selector).expect("selector");
 		found.into_iter().map(|n| app.ui.text_content(n)).collect()
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn github_lists_explain_the_local_checkout_requirement_from_a_remote_pane() {
+		use stencil_harness::{Session as Harness, Viewport};
+		use stencil_i18n::tr;
+
+		let dir = tempfile::tempdir().expect("checkout");
+		let args = vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()];
+		let mut window = Harness::<Tern>::new(args).expect("a GPU and a boot");
+		let viewport = Viewport { width: 900.0, height: 700.0, scale: 1.0 };
+		window
+			.open("github-remote", dir.path().to_owned(), viewport, false, "")
+			.expect("a window");
+		let run = |window: &mut Harness<Tern>, line: &str| {
+			let (result, _) = window.control(line);
+			result.unwrap_or_else(|e| panic!("{line}: {e}"));
+		};
+		for line in [
+			"locale en",
+			"ready",
+			"github fixtures goldens/fixtures/github",
+			"remote loopback can@devbox",
+			r#"run "git init -q && git remote add origin git@github.com:stencil-hq/tern.git && git remote -v" done"#,
+			r#"expect "(fetch)""#,
+		] {
+			run(&mut window, line);
+		}
+		for command in ["List pull requests", "List issues", "List Actions runs"] {
+			run(&mut window, &format!("palette {command}"));
+			run(&mut window, "key Enter");
+			let app = window.app();
+			let title = texts(app, ".toast [part=text]");
+			let hint = texts(app, ".toast .toast-sub");
+			assert_eq!(title, [tr!("github.remote_pane")], "{command}");
+			assert_eq!(hint, [tr!("github.remote_pane_sub")], "{command}");
+			assert!(blocks(app).is_empty(), "{command} must not use a local checkout");
+			run(&mut window, "wait 7000");
+		}
 	}
 
 	/// A pull request's diff: a thread shows under its line, one on the whole
