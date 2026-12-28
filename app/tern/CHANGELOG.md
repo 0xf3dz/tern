@@ -91,6 +91,7 @@ versions (`src/changelog.rs`).
 #### Windows
 
 - omp chats in WSL panes came back empty or as a bare shell after an update or restart
+- ClearType text could keep using more memory as terminal colors changed or new glyphs scrolled into view
 
 #### omp & agent chats
 
