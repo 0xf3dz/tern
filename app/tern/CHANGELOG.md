@@ -111,6 +111,7 @@ versions (`src/changelog.rs`).
 
 - Accounts blocked by the host's login policy could still update its system service
 - On a shared host, one stuck session could keep everyone else from connecting
+- Closing a remote host's last tab could leave it open in other windows
 
 #### Tabs
 
