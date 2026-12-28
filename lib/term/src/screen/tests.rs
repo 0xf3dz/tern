@@ -312,9 +312,19 @@ fn counting_prompts_leaves_cold_scrollback_packed() {
 	let history = s.save_history();
 	let mut restored = Screen::restore(&s.save(), config).expect("screen");
 	restored.restore_history(&history).expect("history");
-	for screen in [&s, &restored] {
+	for (screen, expected_first_unpacks) in
+		[(&s, 1), (&restored, restored.scroll.history.cold_pages())]
+	{
 		let before = screen.history_bytes();
+		let unpacks = super::scrollback::unpack_count();
 		assert_eq!(screen.prompt_starts(), 4);
+		assert_eq!(super::scrollback::unpack_count() - unpacks, expected_first_unpacks);
+		assert_eq!(screen.history_bytes(), before);
+		// Second count hits the per-page and trimmed-front caches with zero
+		// decodes.
+		let unpacks = super::scrollback::unpack_count();
+		assert_eq!(screen.prompt_starts(), 4);
+		assert_eq!(super::scrollback::unpack_count() - unpacks, 0);
 		assert_eq!(screen.history_bytes(), before);
 	}
 	// Interactive resize parks older cold pages in deferred_history; prompts
@@ -322,7 +332,9 @@ fn counting_prompts_leaves_cold_scrollback_packed() {
 	restored.resize_interactive(20, 3);
 	assert!(restored.has_deferred_reflow());
 	let before_deferred = restored.history_bytes();
+	let unpacks = super::scrollback::unpack_count();
 	assert_eq!(restored.prompt_starts(), 4);
+	assert_eq!(super::scrollback::unpack_count() - unpacks, 0);
 	assert_eq!(restored.history_bytes(), before_deferred);
 	// A change on an open page takes precedence over its packed count, and
 	// survives sealing back to cold.
