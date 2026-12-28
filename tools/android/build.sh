@@ -172,15 +172,7 @@ source tools/android/deps.sh
 verifier=rustls-platform-verifier-$verifier_version.aar
 fetch "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/maven-archive/android-release-support/maven/org/rustls/rustls-platform-verifier/$verifier_version/$verifier" \
 	"$verifier" aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b
-# This component release was built with Kotlin 2.2.10; its standard library
-# contains the jdk7/jdk8 runtime too (no separate jars).
-kotlin=kotlin-stdlib-2.2.10.jar
-fetch "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/$kotlin" \
-	"$kotlin" 9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a
-# Kotlin 2.2 needs D8/R8 8.10.21 or newer; SDK build-tools 35 ships 8.6.
-r8=r8-8.10.21.jar
-fetch "https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.10.21/$r8" \
-	"$r8" bbdf3f6431af895d72a5f4bed6fbdde2b43241ec98b36992c554ce4a6dd7892b
+dex_deps
 
 # Pushed notifications: Firebase Cloud Messaging 24.1.2, the last release
 # before firebase-common kept its state in androidx.datastore (which brings

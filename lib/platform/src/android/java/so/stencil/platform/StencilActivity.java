@@ -60,6 +60,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -177,7 +178,7 @@ public final class StencilActivity extends NativeActivity {
 
     static native void nativeWebEvent(long id, int kind, String value, double a, double b);
 
-    static native void nativeWebSnapshot(long id, int width, int height, byte[] rgba);
+    static native void nativeWebSnapshot(long id, int width, int height, int stride, ByteBuffer rgba);
 
     private static native void nativeOpenUrl(String url);
 
@@ -239,6 +240,7 @@ public final class StencilActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        WebProfiles.onStartup();
         View decor = getWindow().getDecorView();
         decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override

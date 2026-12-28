@@ -138,8 +138,9 @@ impl WebViewId {
 /// ([`Host::create_webview`](crate::Host::create_webview),
 /// [`Host::clear_web_data`](crate::Host::clear_web_data)).
 ///
-/// macOS and Linux honor it; Android isolates private pages in temporary
-/// profiles. The other hosts keep every page in their default store.
+/// macOS and Linux honor it. Android requires multi-profile support for
+/// non-default stores and uses disk-backed temporary profiles for private
+/// pages. The other hosts keep every page in their default store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WebStore<'a> {
 	/// The app's default store, shared by every page that names no other.
@@ -147,8 +148,8 @@ pub enum WebStore<'a> {
 	/// A persistent store of its own: the same name finds the same data in
 	/// every run, and every page naming it shares it.
 	Named(&'a str),
-	/// A store of the view's own that is never written to disk: its data
-	/// goes with the view.
+	/// A store of the view's own. Android requests deletion on close
+	/// and retries on launch. On macOS and Linux it stays in memory.
 	Private,
 }
 

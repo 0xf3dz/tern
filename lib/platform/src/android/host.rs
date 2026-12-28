@@ -944,8 +944,8 @@ impl Host {
 	/// against.
 	pub const fn set_secure_input(&mut self, _on: bool) {}
 
-	/// Loads directly in Android's `WebView`. Private pages have separate
-	/// temporary profiles; other pages share the default store.
+	/// Loads directly in Android's `WebView`. Named and private pages
+	/// require a provider that supports separate profiles.
 	#[cfg(feature = "webview")]
 	pub fn create_webview(
 		&mut self,
@@ -955,9 +955,7 @@ impl Host {
 		_proxy: Option<crate::WebProxy<'_>>,
 		_needs: crate::WebNeeds,
 	) -> WebViewId {
-		self
-			.webviews
-			.create(&self.state, url, rect, store == crate::WebStore::Private)
+		self.webviews.create(&self.state, url, rect, store)
 	}
 
 	/// Nothing: Android's `WebView` offers apps no connecting to a server
@@ -965,11 +963,12 @@ impl Host {
 	#[cfg(feature = "webview")]
 	pub const fn warm_web(&mut self, _store: crate::WebStore<'_>, _url: &str) {}
 
-	/// Clears Android's shared store only when the app asks for that store.
+	/// Clears only the requested store. Private pages own their data until
+	/// close.
 	#[cfg(feature = "webview")]
 	pub fn clear_web_data(&mut self, store: crate::WebStore<'_>) {
-		if store == crate::WebStore::Default {
-			super::webview::Views::clear_data(&self.state);
+		if store != crate::WebStore::Private {
+			super::webview::Views::clear_data(&self.state, store);
 		}
 	}
 

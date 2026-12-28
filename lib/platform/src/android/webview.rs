@@ -6,15 +6,16 @@ use std::{ffi::c_void, sync::OnceLock};
 
 use android_activity::{
 	AndroidApp, AndroidAppWaker,
-	input::{MotionAction, MotionEvent},
+	input::{Keycode, MetaState, MotionAction, MotionEvent},
 };
 use jni::{
 	Env, EnvUnowned, JavaVM, NativeMethod,
 	errors::ThrowRuntimeExAndDefault,
 	jni_sig, jni_str,
-	objects::{JByteArray, JClass, JFloatArray, JLongArray, JObject, JString, JValue},
+	objects::{JByteBuffer, JClass, JFloatArray, JLongArray, JObject, JString, JValue},
 	sys::{jdouble, jint, jlong},
 };
+use parking_lot::Mutex;
 use stencil_math::DCorners;
 
 use super::{State, ime::on_ui_thread};
@@ -47,6 +48,13 @@ fn call_views(
 			.l()?;
 		f(env, &views)
 	});
+}
+
+fn store_name(store: crate::WebStore<'_>) -> Option<String> {
+	match store {
+		crate::WebStore::Named(name) => Some(name.to_owned()),
+		crate::WebStore::Default | crate::WebStore::Private => None,
+	}
 }
 
 /// `StencilActivity.nativeWebEvent`. The kinds are `WebViews`' event codes.
@@ -83,7 +91,18 @@ extern "system" fn native_event<'local>(
 			6 => WebViewEvent::Focus(a != 0.0),
 			7 => WebViewEvent::Painted,
 			8 => WebViewEvent::Scrolled { y: a, down: b != 0.0 },
-			9 => WebViewEvent::SnapshotFailed,
+			9 => {
+				let mut shots = SNAPSHOTS.lock();
+				let shot = shots
+					.iter()
+					.position(|(page, _)| *page == id)
+					.map(|i| shots.swap_remove(i).1);
+				match shot {
+					_ if a < 0.0 => return Ok(()), // Closed during capture.
+					Some(shot) if a > 0.0 => WebViewEvent::Snapshot(shot),
+					_ => WebViewEvent::SnapshotFailed,
+				}
+			},
 			_ => return Ok(()),
 		};
 		report(id, event);
@@ -92,25 +111,48 @@ extern "system" fn native_event<'local>(
 	.resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// `StencilActivity.nativeWebSnapshot`: Android's premultiplied RGBA rows.
+/// The worker stages at most one still per page until the UI thread confirms
+/// the same renderer is live. Never hold the lock during readback.
+static SNAPSHOTS: Mutex<Vec<(jlong, WebViewSnapshot)>> = Mutex::new(Vec::new());
+
+/// `StencilActivity.nativeWebSnapshot`: copy the hardware surface's
+/// premultiplied RGBA rows directly from the image plane, skipping padding.
 extern "system" fn native_snapshot<'local>(
 	mut env: EnvUnowned<'local>,
 	_class: JClass<'local>,
 	id: jlong,
 	width: jint,
 	height: jint,
-	pixels: JByteArray<'local>,
+	stride: jint,
+	pixels: JByteBuffer<'local>,
 ) {
 	env.with_env(|env| -> jni::errors::Result<()> {
-		let rgba = env.convert_byte_array(&pixels)?;
-		report(
-			id,
-			WebViewEvent::Snapshot(WebViewSnapshot {
-				width: width as u32,
-				height: height as u32,
-				rgba,
-			}),
-		);
+		let (Ok(data), Ok(capacity)) =
+			(env.get_direct_buffer_address(&pixels), env.get_direct_buffer_capacity(&pixels))
+		else {
+			return Ok(());
+		};
+		// The last row's trailing padding need not be mapped.
+		if width <= 0
+			|| height <= 0
+			|| stride / 4 < width
+			|| i64::from(height - 1) * i64::from(stride) + i64::from(width) * 4 > capacity as i64
+		{
+			return Ok(());
+		}
+		let (row, rows, stride) = (width as usize * 4, height as usize, stride as usize);
+		let mut rgba = Vec::new();
+		if rgba.try_reserve_exact(row * rows).is_err() {
+			return Ok(());
+		}
+		for y in 0..rows {
+			// SAFETY: Java holds the acquired Image open and immutable across
+			// this call. Each row fits the direct buffer checked above.
+			let bytes = unsafe { std::slice::from_raw_parts(data.add(y * stride), row) };
+			rgba.extend_from_slice(bytes);
+		}
+		let shot = WebViewSnapshot { width: width as u32, height: height as u32, rgba };
+		SNAPSHOTS.lock().push((id, shot));
 		Ok(())
 	})
 	.resolve::<ThrowRuntimeExAndDefault>();
@@ -151,7 +193,7 @@ impl Views {
 					),
 					NativeMethod::from_raw_parts(
 						jni_str!("nativeWebSnapshot"),
-						jni_str!("(JII[B)V"),
+						jni_str!("(JIIILjava/nio/ByteBuffer;)V"),
 						native_snapshot as *mut c_void,
 					),
 				])?;
@@ -183,17 +225,35 @@ impl Views {
 		None
 	}
 
-	pub fn create(&mut self, state: &State, url: &str, rect: Rect, private: bool) -> WebViewId {
+	pub fn create(
+		&mut self,
+		state: &State,
+		url: &str,
+		rect: Rect,
+		store: crate::WebStore<'_>,
+	) -> WebViewId {
 		let id = WebViewId::next();
 		let page = Page { id, rect, look: WebViewLook::default(), visible: false };
 		let url = url.to_owned();
+		let private = store == crate::WebStore::Private;
+		let name = store_name(store);
 		call_views(state, "create the web view", move |env, views| {
 			let url = env.new_string(url)?;
-			env.call_method(views, jni_str!("create"), jni_sig!("(JLjava/lang/String;Z)V"), &[
-				JValue::Long(id.0 as jlong),
-				JValue::Object(&url),
-				JValue::Bool(private),
-			])?;
+			let name = match name {
+				Some(name) => env.new_string(name)?,
+				None => JString::null(),
+			};
+			env.call_method(
+				views,
+				jni_str!("create"),
+				jni_sig!("(JLjava/lang/String;Ljava/lang/String;Z)V"),
+				&[
+					JValue::Long(id.0 as jlong),
+					JValue::Object(&url),
+					JValue::Object(&name),
+					JValue::Bool(private),
+				],
+			)?;
 			Ok(())
 		});
 		page.place(state, true);
@@ -307,15 +367,32 @@ impl Views {
 		});
 	}
 
-	pub fn clear_data(state: &State) {
-		call_views(state, "clear website data", |env, views| {
-			env.call_method(views, jni_str!("clearData"), jni_sig!("()V"), &[])?;
+	pub fn clear_data(state: &State, store: crate::WebStore<'_>) {
+		let name = store_name(store);
+		call_views(state, "clear website data", move |env, views| {
+			let name = match name {
+				Some(name) => env.new_string(name)?,
+				None => JString::null(),
+			};
+			env.call_method(views, jni_str!("clearData"), jni_sig!("(Ljava/lang/String;)V"), &[
+				JValue::Object(&name),
+			])?;
 			Ok(())
 		});
 	}
 
-	pub const fn focused(&self) -> bool {
-		self.focus.is_some()
+	/// A transcript can take plain Escape back from its embedded page.
+	/// Back always follows Tern's normal Android back handling.
+	pub fn takes_key(&self, code: Keycode, meta: MetaState) -> bool {
+		let Some(id) = self.focus else { return false };
+		match code {
+			Keycode::Back => false,
+			Keycode::Escape if super::input::modifiers(meta) == crate::Modifiers::default() => !self
+				.pages
+				.iter()
+				.any(|page| page.id == id && page.look.escapes),
+			_ => true,
+		}
 	}
 
 	/// An unhandled native event continues to Android's View hierarchy.
@@ -394,6 +471,9 @@ fn bounds(state: &State, rect: Rect) -> [f32; 4] {
 /// style.
 fn style(state: &State, look: &WebViewLook) -> Vec<f32> {
 	let scale = state.scale.get();
+	// Only page zoom reflows Chromium. The snapped destination edges can
+	// move a pixel apart during a translation, even at constant zoom.
+	let viewport = |local: f32| (f64::from(local) * scale / look.page_zoom).round() as f32;
 	let mut data = Vec::with_capacity(14 + 8 * look.holes.len());
 	data.extend([
 		if look.offstage {
@@ -404,8 +484,8 @@ fn style(state: &State, look: &WebViewLook) -> Vec<f32> {
 		f32::from(look.interactive),
 		f32::from(look.wheel),
 		f32::from(look.scrollbars),
-		look.zoom as f32,
-		look.page_zoom as f32,
+		viewport(look.size.w),
+		viewport(look.size.h),
 	]);
 	data.extend(
 		look

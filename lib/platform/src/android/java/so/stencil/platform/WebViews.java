@@ -4,11 +4,18 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static so.stencil.platform.StencilActivity.nativeWebEvent;
 import static so.stencil.platform.StencilActivity.nativeWebSnapshot;
 
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.AndroidRuntimeException;
 import android.util.LongSparseArray;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -21,25 +28,18 @@ import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebViewDatabase;
-import androidx.webkit.Profile;
-import androidx.webkit.ProfileStore;
-import androidx.webkit.WebStorageCompat;
-import androidx.webkit.WebViewCompat;
-import androidx.webkit.WebViewFeature;
-import java.nio.ByteBuffer;
-import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
-/** The activity's embedded pages. All commands and callbacks run on the UI thread. */
+/** The activity's embedded pages. Only snapshot readback leaves the UI thread. */
 final class WebViews {
     // nativeWebEvent kinds.
     private static final int TITLE = 0, URL = 1, PROGRESS = 2, FAILED = 3, GONE = 4,
-            HISTORY = 5, FOCUS = 6, PAINTED = 7, SCROLLED = 8, SNAPSHOT_FAILED = 9;
-    private static final String TEMPORARY = "stencil-temporary-";
+            HISTORY = 5, FOCUS = 6, PAINTED = 7, SCROLLED = 8, SNAPSHOT = 9;
     private static final String[] ALLOWED_PREFIXES = {
         "https://", "http://", "data:text/html,", "data:text/html;"
     };
 
-    private static boolean checkedProfiles;
     private final StencilActivity activity;
     private final LongSparseArray<Page> pages = new LongSparseArray<>();
     private boolean paused;
@@ -70,42 +70,6 @@ final class WebViews {
         }
     }
 
-    // Isolate program-chosen URLs from the browser's signed-in cookies.
-    private static boolean isolate(WebView view, String name) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            return false;
-        }
-        if (!checkedProfiles) {
-            // Clean up any temporary profiles left behind by a previous process crash.
-            ProfileStore store = ProfileStore.getInstance();
-            for (String old : store.getAllProfileNames()) {
-                if (old.startsWith(TEMPORARY)) {
-                    store.deleteProfile(old);
-                }
-            }
-            checkedProfiles = true;
-        }
-        WebViewCompat.setProfile(view, name);
-        return true;
-    }
-
-    private static void discardProfile(String name) {
-        ProfileStore store = ProfileStore.getInstance();
-        try {
-            store.deleteProfile(name);
-        } catch (IllegalStateException inUse) {
-            // Some providers retain a destroyed view's profile until exit; wipe it now.
-            Profile profile = store.getProfile(name);
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
-                WebStorageCompat.deleteBrowsingData(profile.getWebStorage(),
-                        () -> profile.getCookieManager().flush());
-            } else {
-                profile.getCookieManager().removeAllCookies(null);
-                profile.getWebStorage().deleteAllData();
-            }
-        }
-    }
-
     /** The layer survives a lost renderer. Reload builds a fresh WebView in its place. */
     private final class Page extends WebViewClient {
         final long id;
@@ -117,9 +81,9 @@ final class WebViews {
         float scale;
         double scrollY;
 
-        Page(long id, String url, boolean privatePage) {
+        Page(long id, String url, String store, boolean privatePage) {
             this.id = id;
-            profile = privatePage ? TEMPORARY + UUID.randomUUID() : null;
+            profile = WebProfiles.name(store, privatePage);
             address = url;
             layer.setVisibility(View.INVISIBLE);
             layer.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
@@ -150,7 +114,7 @@ final class WebViews {
                     fail(null, 1);
                     return;
                 }
-                if (profile != null && !(isolated = isolate(web, profile))) {
+                if (profile != null && !(isolated = WebProfiles.attach(web, profile))) {
                     web.destroy();
                     web = null;
                     fail(null, 2);
@@ -240,10 +204,7 @@ final class WebViews {
         void close() {
             release();
             layer.detach();
-            if (isolated) {
-                // Let WebView's queued destruction run before discarding its profile.
-                activity.surfaceStack.post(() -> discardProfile(profile));
-            }
+            if (isolated) WebProfiles.close(profile);
         }
 
         @Override
@@ -298,8 +259,8 @@ final class WebViews {
         };
     }
 
-    void create(long id, String url, boolean privatePage) {
-        Page page = new Page(id, url, privatePage);
+    void create(long id, String url, String store, boolean privatePage) {
+        Page page = new Page(id, url, store, privatePage);
         pages.put(id, page);
         page.load(url);
     }
@@ -387,8 +348,12 @@ final class WebViews {
         }
     }
 
-    void clearData() {
+    void clearData(String store) {
         if (WebView.getCurrentWebViewPackage() == null) return;
+        if (store != null) {
+            WebProfiles.clear(WebProfiles.name(store, false), null);
+            return;
+        }
         CookieManager.getInstance().removeAllCookies(null);
         WebStorage.getInstance().deleteAllData();
         WebViewDatabase.getInstance(activity).clearHttpAuthUsernamePassword();
@@ -407,28 +372,109 @@ final class WebViews {
         }
     }
 
+    // One readback per page, at most two surfaces across all pages. A 1440 x 3000
+    // viewport becomes 737 x 1536 (4.3 MiB) without cropping its visible area.
+    private static final int SNAPSHOT_EDGE = 1536;
+    private static final Executor READBACK = Executors.newSingleThreadExecutor(
+            task -> new Thread(task, "stencil-web-snapshot"));
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final LongSparseArray<Snapshot> snapshots = new LongSparseArray<>();
+
+    static int snapshotExtent(int extent, int other) {
+        int longest = Math.max(extent, other);
+        if (longest <= SNAPSHOT_EDGE) return extent;
+        return Math.max(1, (int) Math.round((double) SNAPSHOT_EDGE * extent / longest));
+    }
+
     void snapshot(long id) {
-        Page page = pages.get(id);
-        WebView web = page == null ? null : page.web;
-        if (web == null || web.getWidth() == 0 || web.getHeight() == 0) {
-            nativeWebEvent(id, SNAPSHOT_FAILED, null, 0, 0);
+        Snapshot pending = snapshots.get(id);
+        if (pending != null) {
+            pending.again = true;
             return;
         }
-        // ARGB_8888's raw bytes are premultiplied RGBA, unlike getPixels().
-        int width = web.getWidth(), height = web.getHeight();
-        Bitmap bitmap = null;
-        try {
-            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bitmap);
-            canvas.translate(-web.getScrollX(), -web.getScrollY());
-            web.draw(canvas);
-            ByteBuffer pixels = ByteBuffer.allocate(bitmap.getByteCount());
-            bitmap.copyPixelsToBuffer(pixels);
-            nativeWebSnapshot(id, width, height, pixels.array());
-        } catch (IllegalArgumentException | IllegalStateException | OutOfMemoryError e) {
-            nativeWebEvent(id, SNAPSHOT_FAILED, null, 0, 0);
-        } finally {
-            if (bitmap != null) bitmap.recycle();
+        Page page = pages.get(id);
+        WebView web = page == null ? null : page.web;
+        if (web == null || !web.isAttachedToWindow() || web.getWidth() == 0
+                || web.getHeight() == 0 || snapshots.size() >= 2) {
+            nativeWebEvent(id, SNAPSHOT, null, 0, 0);
+            return;
+        }
+        Snapshot shot = new Snapshot(id, web);
+        snapshots.put(id, shot);
+        shot.draw();
+    }
+
+    private final class Snapshot {
+        final long id;
+        final WebView web;
+        final Runnable timeout = () -> transfer(false);
+        ImageReader reader;
+        boolean again;
+
+        Snapshot(long id, WebView web) {
+            this.id = id;
+            this.web = web;
+        }
+
+        void draw() {
+            int w = web.getWidth(), h = web.getHeight();
+            int width = snapshotExtent(w, h), height = snapshotExtent(h, w);
+            try {
+                // Record just the page, not a window crop: frozen pages still need
+                // captures through an invisible parent, without holes or siblings.
+                reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 1);
+                reader.setOnImageAvailableListener(image -> transfer(true), ui);
+                Surface surface = reader.getSurface();
+                Canvas canvas = surface.lockHardwareCanvas();
+                try {
+                    canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+                    canvas.scale((float) width / w, (float) height / h);
+                    canvas.translate(-web.getScrollX(), -web.getScrollY());
+                    web.draw(canvas);
+                } finally {
+                    surface.unlockCanvasAndPost(canvas);
+                }
+                // A dropped render need not produce an image callback.
+                ui.postDelayed(timeout, 1000);
+            } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException
+                    | Surface.OutOfResourcesException | OutOfMemoryError e) {
+                if (reader == null) finish();
+                else transfer(false);
+            }
+        }
+
+        void transfer(boolean ready) {
+            ImageReader source = reader;
+            if (source == null) return; // A callback raced the timeout.
+            reader = null;
+            ui.removeCallbacks(timeout);
+            Page page = pages.get(id);
+            boolean copy = ready && page != null && page.web == web;
+            READBACK.execute(() -> {
+                try (ImageReader owned = source;
+                        Image image = copy ? owned.acquireNextImage() : null) {
+                    if (image != null && image.getFormat() == PixelFormat.RGBA_8888) {
+                        Image.Plane plane = image.getPlanes()[0];
+                        if (plane.getPixelStride() == 4) {
+                            nativeWebSnapshot(id, image.getWidth(), image.getHeight(),
+                                    plane.getRowStride(), plane.getBuffer());
+                        }
+                    }
+                } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException
+                        | OutOfMemoryError e) {
+                    // No pixels staged: finish reports a failed capture.
+                } finally {
+                    ui.post(this::finish);
+                }
+            });
+        }
+
+        void finish() {
+            snapshots.remove(id);
+            Page page = pages.get(id);
+            // Only the UI thread can tell if the renderer survived the readback.
+            nativeWebEvent(id, SNAPSHOT, null, page == null ? -1 : page.web == web ? 1 : 0, 0);
+            if (again && page != null) snapshot(id);
         }
     }
 }

@@ -45,12 +45,11 @@ final class WebLayer extends FrameLayout {
 
     private void sizePage(View page, int width, int height) {
         // A tab can start without a layout; a 1px viewport makes Chromium stay zoomed in.
-        if (width <= 0 || height <= 0) return;
-        // Page zoom shrinks the layout viewport so text reflows.
-        float zoom = style[4] * style[5];
+        int w = (int) style[4];
+        int h = (int) style[5];
+        if (w <= 0 || h <= 0 || width <= 0 || height <= 0) return;
+        // Fit the cached layout viewport to the destination, not the reverse.
         LayoutParams viewport = (LayoutParams) page.getLayoutParams();
-        int w = Math.max(1, Math.round(width / zoom));
-        int h = Math.max(1, Math.round(height / zoom));
         if (viewport.width != w || viewport.height != h) {
             viewport.gravity = Gravity.TOP | Gravity.LEFT;
             viewport.width = w;
@@ -67,7 +66,7 @@ final class WebLayer extends FrameLayout {
         setTranslationX(x);
         setTranslationY(y);
         if (look != null) {
-            // Alpha, pointer, wheel, scrollbars, transform zoom, page zoom;
+            // Alpha, pointer, wheel, scrollbars, viewport width and height;
             // four corner radii, then the surface clip and rounded holes.
             style = look;
             setAlpha(look[0]);

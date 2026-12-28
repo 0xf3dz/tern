@@ -1068,7 +1068,11 @@ impl Looper {
 			},
 			InputEvent::KeyEvent(key) => {
 				#[cfg(feature = "webview")]
-				if self.host.webviews.focused() && key.key_code() != Keycode::Back {
+				if self
+					.host
+					.webviews
+					.takes_key(key.key_code(), key.meta_state())
+				{
 					return InputStatus::Unhandled;
 				}
 				let time = key.event_time() as f64 / 1e9;
