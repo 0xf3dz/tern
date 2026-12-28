@@ -239,7 +239,9 @@ impl Document {
 	/// above (`true`) or unmarks it: a wash or a ring a view drawn above the
 	/// document may hide, so neither it nor its content occludes one
 	/// ([`NativeLayer::occluders`]). A view the document draws shows it as
-	/// painted; it takes no input there either way.
+	/// painted. A decorative top layer that spans an entire native view
+	/// blocks its input without cutting out the page. An explicit hole
+	/// ([`Self::set_native_hole`]) still cuts through.
 	pub fn set_native_decor(&mut self, node: NodeId, decor: bool) {
 		let marks = &mut self.native_views.decor;
 		let at = marks.iter().position(|&n| n == node);

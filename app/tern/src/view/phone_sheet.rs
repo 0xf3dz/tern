@@ -68,6 +68,9 @@ pub(in crate::view) fn install(app: &mut Tern) {
 	let owner = ui!(retain ui, body =>
 		<div id="tn-ps-scrim" aria-hidden="true" hidden on:click={SheetAction::Close}/>
 	);
+	// Only the sheet cuts into a native page. The full-window scrim
+	// catches taps outside the sheet without erasing the page behind it.
+	ui.set_native_decor(owner, true);
 	ui.on_action(owner, sheet_action);
 	reactive::install::<PhoneSheet>(ui, owner, ());
 }

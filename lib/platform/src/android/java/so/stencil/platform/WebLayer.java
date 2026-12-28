@@ -1,7 +1,10 @@
 package so.stencil.platform;
 
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.Region;
 import android.view.Gravity;
@@ -15,6 +18,7 @@ final class WebLayer extends FrameLayout {
     private final Rect clip = new Rect();
     private final Path outline = new Path();
     private final Path holes = new Path();
+    private final Paint clear = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float[] radii = new float[8];
     private final Region hit = new Region();
     private final Region scratch = new Region();
@@ -23,6 +27,7 @@ final class WebLayer extends FrameLayout {
 
     WebLayer(StencilActivity activity) {
         super(activity);
+        clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
         stack = activity.surfaceStack;
         stack.addView(this, new LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
     }
@@ -108,19 +113,19 @@ final class WebLayer extends FrameLayout {
 
     @Override
     protected void dispatchDraw(Canvas canvas) {
+        if (!holes.isEmpty() && visibleRegion().isEmpty()) return;
         int save = canvas.save();
-        if (canvas.clipRect(clip) && (outline.isEmpty() || canvas.clipPath(outline))
-                && (holes.isEmpty() || canvas.clipOutPath(holes))) {
+        if (canvas.clipRect(clip) && (outline.isEmpty() || canvas.clipPath(outline))) {
+            // Hardware WebView can draw through a nonrectangular difference clip.
+            // Cut overlays out of the finished page, never out of the views below it.
+            if (!holes.isEmpty()) canvas.saveLayer(null, null);
             super.dispatchDraw(canvas);
+            if (!holes.isEmpty()) canvas.drawPath(holes, clear);
         }
         canvas.restoreToCount(save);
     }
 
-    // Native input already let this event through; pick the topmost painted page.
-    private boolean accepts(MotionEvent event) {
-        if (getAlpha() == 0 || style[event.getActionMasked() == MotionEvent.ACTION_SCROLL ? 2 : 1] == 0) {
-            return false;
-        }
+    private Region visibleRegion() {
         if (hitDirty) {
             if (outline.isEmpty()) hit.set(clip);
             else {
@@ -133,7 +138,13 @@ final class WebLayer extends FrameLayout {
             }
             hitDirty = false;
         }
-        return hit.contains((int) event.getX(), (int) event.getY());
+        return hit;
+    }
+
+    // Native input already let this event through; pick the topmost painted page.
+    private boolean accepts(MotionEvent event) {
+        return getAlpha() != 0 && style[event.getActionMasked() == MotionEvent.ACTION_SCROLL ? 2 : 1] != 0
+                && visibleRegion().contains((int) event.getX(), (int) event.getY());
     }
 
     @Override

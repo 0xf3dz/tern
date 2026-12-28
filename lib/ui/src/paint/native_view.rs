@@ -57,8 +57,8 @@ pub struct Scratch {
 	slots:         Vec<NodeId>,
 	/// Slots that are not in the paint order, in slot order.
 	unmarked:      Vec<NodeId>,
-	/// Visible hole boxes with the item index they paint at.
-	holes:         Vec<(usize, NativeHole)>,
+	/// Visible holes, their paint index and whether they are decorative scrims.
+	holes:         Vec<(usize, NativeHole, bool)>,
 	/// The holes that show ([`shows`]), whose content is no occluder.
 	cutting:       Vec<NodeId>,
 	/// Per-call memoized clip chain rectangles, indexed by clip arena index
@@ -206,7 +206,8 @@ fn fill(
 			&& let Some(rect) = visible(full, clip_cached(plan, at, clip_cache))
 		{
 			let radius = radius(doc, node, geo) * scale(plan, at);
-			boxes.push((at, NativeHole { rect, radius }));
+			let scrim = views.decor.contains(&node) && !views.holes.contains(&node);
+			boxes.push((at, NativeHole { rect, radius }, scrim));
 		}
 	}
 	for &node in &*unmarked {
@@ -231,16 +232,22 @@ fn fill(
 			layers.push(hidden(node));
 			continue;
 		};
-		let allowed = doc.layer_allows(node);
-		let interactive = allowed && !convert::no_pointer(style);
+		let mut allowed = doc.layer_allows(node);
 		let start = holes.len();
 		let seen = cut.unwrap_or(rect);
-		holes.extend(
-			boxes
-				.iter()
-				.filter(|(after, hole)| *after > at && overlaps(&seen, &hole.rect))
-				.map(|(_, hole)| *hole),
-		);
+		for &(after, hole, scrim) in &*boxes {
+			if after <= at || !overlaps(&seen, &hole.rect) {
+				continue;
+			}
+			// A decorative top layer over the entire view blocks input, not
+			// paint. Keep partial cutouts so input outside them still works.
+			if scrim && hole.radius == Corners::ZERO && hole.rect.contains_rect(&seen) {
+				allowed = false;
+			} else {
+				holes.push(hole);
+			}
+		}
+		let interactive = allowed && !convert::no_pointer(style);
 		let start_cover = holes.len();
 		occluders(doc, plan, at, node, &seen, cutting, clip_cache, holes);
 		let (transform, zoom) = transform(plan, geo);
@@ -584,6 +591,37 @@ mod tests {
 		assert_eq!(doc.hit_test(45.0, 35.0), Some(modal));
 		doc.hide_top_layer(modal);
 		assert!(derive(&mut doc).0[0].interactive);
+	}
+
+	#[test]
+	fn a_sheet_scrim_blocks_input_but_only_the_sheet_cuts_the_page() {
+		use crate::top_layer::{InputTrap, LayerTier};
+		let (mut doc, _, page) = scene();
+		let scrim = doc.create(Tag::Div);
+		let sheet = doc.create(Tag::Div);
+		doc.set_style(scrim, "position:fixed;inset:0;background:rgba(0,0,0,.3)");
+		doc.set_style(
+			sheet,
+			"position:fixed;left:0;top:120px;width:400px;height:180px;background:white",
+		);
+		for node in [scrim, sheet] {
+			doc.append(doc.body(), node);
+			doc.show_top_layer(node, LayerTier::Sheet, InputTrap::None);
+		}
+		doc.set_native_decor(scrim, true);
+		let (layers, holes) = derive(&mut doc);
+		let view = &layers[0];
+		assert!(!view.occluded() && !view.interactive && !view.wheel);
+		assert_eq!(holes[view.holes.clone()].len(), 1);
+		assert_eq!(holes[view.holes.start].rect, Rect::new(0.0, 120.0, 400.0, 180.0));
+		assert_eq!(doc.hit_test(40.0, 50.0), Some(scrim));
+		assert_eq!(doc.hit_test(40.0, 150.0), Some(sheet));
+
+		doc.remove(sheet);
+		doc.remove(scrim);
+		let (layers, _) = derive(&mut doc);
+		assert!(layers[0].interactive && layers[0].wheel && layers[0].holes.is_empty());
+		assert_eq!(doc.hit_test(40.0, 50.0), Some(page));
 	}
 
 	#[test]
