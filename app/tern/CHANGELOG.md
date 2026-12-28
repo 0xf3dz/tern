@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- The browser tool could list or open browser blocks in the first Tern window instead of the window containing the omp pane.
+
 ## 1.0.6
 
 ### Added
