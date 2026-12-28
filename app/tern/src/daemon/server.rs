@@ -83,8 +83,6 @@ use stencil_term::{
 };
 use tern_lens::Registry;
 
-#[cfg(unix)]
-use super::{demo::Demo, transport::Stream};
 use super::{
 	QUICK_WINDOW,
 	identity::{IDENTITY_ENV, Identity, PANE_ENV, PANE_SOCKET_ENV, WINDOW_KEY_ENV},
@@ -102,6 +100,8 @@ use super::{
 		Until,
 	},
 };
+#[cfg(unix)]
+use super::{demo::Demo, transport::Stream};
 use crate::{
 	browse::{self, Batch, Walk},
 	canvas,
