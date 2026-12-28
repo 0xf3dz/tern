@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Hibernated omp panes timed out on wake with "The program did not resume" in fish
+
 ## 1.0.6
 
 ### Added
