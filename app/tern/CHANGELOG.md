@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Terminal file hover previews now recognize scripts without extensions from their shebang, just like the editor
+
 ## 1.0.6
 
 ### Added
