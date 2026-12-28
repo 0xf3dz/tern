@@ -13,6 +13,8 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+## 1.0.6
+
 ### Added
 
 - **Copy working directory**: from the palette, pane menu, your own shortcut, or a click on the directory in the Native prompt
@@ -120,6 +122,10 @@ versions (`src/changelog.rs`).
 
 - Agent failure, waiting and bell marks could reappear, go missing or hide each other
 
+#### Plugins & SDK
+
+- Plugin blocks from a remote host could stay blank after reconnecting if the plugin was updated meanwhile
+
 ## 1.0.5
 
 ### Changed
@@ -181,7 +187,6 @@ versions (`src/changelog.rs`).
 
 - Plugins and SDK apps could get the wrong characters from Shift, the numeric keypad or accents
 - Plugins could miss finished agents, focus changes and closed panes, or hear of them late
-- Plugin blocks from a remote host could stay blank after reconnecting if the plugin was updated meanwhile
 - Go SDK apps could hang or use a full CPU core once their input closed
 
 #### macOS
