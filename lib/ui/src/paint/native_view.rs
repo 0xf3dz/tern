@@ -198,7 +198,18 @@ fn fill(
 	clip_cache.clear();
 	clip_cache.resize(plan.clips.len(), None);
 	for &(at, node, is_hole) in &*marks {
-		if !is_hole || !RasterSpec::shows(doc, node) {
+		if !is_hole {
+			continue;
+		}
+		let scrim = views.decor.contains(&node) && !views.holes.contains(&node);
+		// A scrim takes input even at the transparent start of its fade.
+		// Start the capture then, before the sheet rises over the page.
+		let shows = if scrim {
+			!Look::of_node(doc.node(node)).hidden()
+		} else {
+			RasterSpec::shows(doc, node)
+		};
+		if !shows {
 			continue;
 		}
 		cutting.push(node);
@@ -206,7 +217,6 @@ fn fill(
 			&& let Some(rect) = visible(full, clip_cached(plan, at, clip_cache))
 		{
 			let radius = radius(doc, node, geo) * scale(plan, at);
-			let scrim = views.decor.contains(&node) && !views.holes.contains(&node);
 			boxes.push((at, NativeHole { rect, radius }, scrim));
 		}
 	}
@@ -232,24 +242,33 @@ fn fill(
 			layers.push(hidden(node));
 			continue;
 		};
-		let mut allowed = doc.layer_allows(node);
 		let start = holes.len();
 		let seen = cut.unwrap_or(rect);
+		let mut cover = None;
 		for &(after, hole, scrim) in &*boxes {
 			if after <= at || !overlaps(&seen, &hole.rect) {
 				continue;
 			}
-			// A decorative top layer over the entire view blocks input, not
-			// paint. Keep partial cutouts so input outside them still works.
-			if scrim && hole.radius == Corners::ZERO && hole.rect.contains_rect(&seen) {
-				allowed = false;
+			// Composite a scrim over the page rather than cutting the page
+			// away. A scrolled page can extend beyond the window.
+			if scrim
+				&& hole.radius == Corners::ZERO
+				&& hole.rect.contains_rect(
+					&seen.intersect(&gfx::Rect::from_origin_size(gfx::Vec2::ZERO, doc.viewport)),
+				) {
+				cover = Some(hole);
 			} else {
 				holes.push(hole);
 			}
 		}
+		let allowed = cover.is_none() && doc.layer_allows(node);
 		let interactive = allowed && !convert::no_pointer(style);
 		let start_cover = holes.len();
-		occluders(doc, plan, at, node, &seen, cutting, clip_cache, holes);
+		if let Some(scrim) = cover {
+			holes.push(scrim);
+		} else {
+			occluders(doc, plan, at, node, &seen, cutting, clip_cache, holes);
+		}
 		let (transform, zoom) = transform(plan, geo);
 		layers.push(NativeLayer {
 			node,
@@ -265,6 +284,7 @@ fn fill(
 			interactive,
 			wheel: interactive || (allowed && convert::wheel_only(style)),
 			scrollbars: !style.is(Property::ScrollbarWidth, Keyword::None),
+			scrim: cover.is_some(),
 			holes: start..start_cover,
 			occluders: start_cover..holes.len(),
 		});
@@ -401,6 +421,7 @@ const fn hidden(node: NodeId) -> NativeLayer {
 		interactive: true,
 		wheel: true,
 		scrollbars: true,
+		scrim: false,
 		holes: 0..0,
 		occluders: 0..0,
 	}
@@ -594,9 +615,11 @@ mod tests {
 	}
 
 	#[test]
-	fn a_sheet_scrim_blocks_input_but_only_the_sheet_cuts_the_page() {
+	fn a_sheet_scrim_covers_a_scrolled_page_but_only_the_sheet_cuts_it() {
 		use crate::top_layer::{InputTrap, LayerTier};
-		let (mut doc, _, page) = scene();
+		let (mut doc, stage, page) = scene();
+		doc.set_style(stage, "position:relative;width:400px;height:300px");
+		doc.set_style(page, "position:absolute;top:-80px;width:200px;height:400px");
 		let scrim = doc.create(Tag::Div);
 		let sheet = doc.create(Tag::Div);
 		doc.set_style(scrim, "position:fixed;inset:0;background:rgba(0,0,0,.3)");
@@ -611,7 +634,8 @@ mod tests {
 		doc.set_native_decor(scrim, true);
 		let (layers, holes) = derive(&mut doc);
 		let view = &layers[0];
-		assert!(!view.occluded() && !view.interactive && !view.wheel);
+		assert!(view.scrim && !view.interactive && !view.wheel);
+		assert_eq!(holes[view.occluders.start].rect, Rect::new(0.0, 0.0, 400.0, 300.0));
 		assert_eq!(holes[view.holes.clone()].len(), 1);
 		assert_eq!(holes[view.holes.start].rect, Rect::new(0.0, 120.0, 400.0, 180.0));
 		assert_eq!(doc.hit_test(40.0, 50.0), Some(scrim));
@@ -621,6 +645,7 @@ mod tests {
 		doc.remove(scrim);
 		let (layers, _) = derive(&mut doc);
 		assert!(layers[0].interactive && layers[0].wheel && layers[0].holes.is_empty());
+		assert!(!layers[0].scrim && !layers[0].occluded());
 		assert_eq!(doc.hit_test(40.0, 50.0), Some(page));
 	}
 
