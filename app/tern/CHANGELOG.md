@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Clicking a web address in inline code copied it instead of opening it
+
 ## 1.0.6
 
 ### Added
