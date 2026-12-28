@@ -294,6 +294,45 @@ fn alternate_screen_restores_the_main_screen() {
 }
 
 #[test]
+fn counting_prompts_leaves_cold_scrollback_packed() {
+	let config = Config { scrollback_lines: 1025, ..Config::default() };
+	let mut s = Screen::with_config(24, 3, config.clone());
+	for row in 0..1050 {
+		if row != 0 {
+			s.feed(b"\r\n");
+		}
+		// An evicted prompt, two cold ones (one on the trimmed page),
+		// one in the hot tail and one on the grid.
+		if matches!(row, 0 | 50 | 500 | 1040 | 1049) {
+			s.feed(b"\x1b]133;A\x07");
+		}
+		s.feed(b"line");
+	}
+	assert_eq!(s.history_len(), 1025);
+	let history = s.save_history();
+	let mut restored = Screen::restore(&s.save(), config).expect("screen");
+	restored.restore_history(&history).expect("history");
+	for screen in [&s, &restored] {
+		let before = screen.history_bytes();
+		assert_eq!(screen.prompt_starts(), 4);
+		assert_eq!(screen.history_bytes(), before);
+	}
+	// Interactive resize parks older cold pages in deferred_history; prompts
+	// there still count without unpacking them.
+	restored.resize_interactive(20, 3);
+	assert!(restored.has_deferred_reflow());
+	let before_deferred = restored.history_bytes();
+	assert_eq!(restored.prompt_starts(), 4);
+	assert_eq!(restored.history_bytes(), before_deferred);
+	// A change on an open page takes precedence over its packed count, and
+	// survives sealing back to cold.
+	s.scroll.history.get_mut(300).expect("cold line").prompt = Prompt::Start;
+	assert_eq!(s.prompt_starts(), 5);
+	s.scroll.history.trim_open();
+	assert_eq!(s.prompt_starts(), 5);
+}
+
+#[test]
 fn only_renumbering_the_scrollback_moves_its_generation() {
 	let mut s = Screen::with_config(20, 4, Config { scrollback_lines: 100, ..Config::default() });
 	let feed = |s: &mut Screen, lines: std::ops::Range<u32>| {

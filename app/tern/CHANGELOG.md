@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Hibernating a pane with long scrollback or opening the Clear confirmation on a phone could spike memory usage
+
 ## 1.0.6
 
 ### Added
