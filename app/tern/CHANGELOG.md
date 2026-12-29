@@ -38,6 +38,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - Dragging the side tabs' edge stuttered with long chats open
+- The cursor no longer flickers when it rests on the outer edge of a chat’s scrollbar.
 
 ## 1.0.6
 
