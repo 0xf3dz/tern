@@ -18,6 +18,7 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Running `/fork` from an omp chat in Bash could leave the new pane blank when ble.sh attached from `.bashrc`.
+- Hibernated omp panes timed out on wake with "The program did not resume" in fish
 
 ## 1.0.6
 

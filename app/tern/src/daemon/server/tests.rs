@@ -7776,6 +7776,50 @@ mod hibernation {
 		);
 	}
 
+	/// A program resumed by its login shell wakes only once it has a
+	/// foreground process group of its own, whichever shell runs it.
+	#[test]
+	fn a_program_resumed_by_its_shell_wakes() {
+		if stencil_os::user::is_elevated() {
+			return; // OSC resume is disabled for an elevated daemon.
+		}
+		let path = std::env::var_os("PATH").unwrap_or_default();
+		let shells = ["bash", "fish"]
+			.into_iter()
+			.filter_map(|shell| stencil_os::path::which(shell, &path, None));
+		for shell in shells {
+			let dir = tempfile::tempdir().unwrap();
+			let (wakeup, notes) = channel().unwrap();
+			let store = Store::new(Some(dir.path().join("daemon.state")));
+			let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
+			fed_pane(&mut daemon, 7, "");
+			let mut saved = Daemon::snapshot_pane(7, &daemon.panes[&7], 0);
+			daemon.drop_pane(7);
+			saved.program = shell.to_string_lossy().into_owned();
+			saved.args = Vec::new();
+			saved.cwd = dir.path().to_string_lossy().into_owned();
+			saved.resume = vec![ResumeRecord {
+				pid:           3,
+				argv:          vec!["/bin/cat".into()],
+				cwd:           None,
+				process_cwd:   None,
+				first_process: false,
+				ancestors:     vec![2],
+				user:          stencil_os::user::current_id().unwrap(),
+				started:       Some(1),
+				exited_at_ms:  None,
+			}];
+			assert!(daemon.restore_lazily(&saved, ""));
+			daemon.wake(7).unwrap();
+			settle_sleep(&mut daemon, &wakeup);
+			assert!(daemon.panes[&7].sleep.is_awake(), "{}", shell.display());
+			let term = &daemon.panes[&7].term;
+			let group = term.foreground_pgid().unwrap() as u32;
+			assert_ne!(Some(group), term.child_pid(), "{}", shell.display());
+			assert_eq!(process::name(group).as_deref(), Some("cat"), "{}", shell.display());
+		}
+	}
+
 	#[test]
 	fn the_quick_terminal_never_sleeps_idle_asked_or_restored() {
 		if stencil_os::user::is_elevated() {
