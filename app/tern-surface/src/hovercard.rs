@@ -388,7 +388,9 @@ fn fill_code(ui: &mut Document, code: NodeId, path: &str, line: Option<u32>, tex
 	}
 	let path = crate::files::readable(path);
 	let head = &text[..text.floor_char_boundary(SHEBANG_HEAD_BYTES)];
+	// An installed grammar may list an extension `FileType` does not know.
 	let grammar = FileType::shebang_language(Path::new(path.as_ref()), head.as_bytes())
+		.filter(|_| stencil_highlight::language(&path).is_none())
 		.map_or_else(|| Grammar::Path(path.into_owned()), |name| Grammar::Name(name.to_owned()));
 	stencil_highlight::fill(ui, grammar, fill);
 }
