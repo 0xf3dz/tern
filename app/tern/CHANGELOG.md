@@ -42,6 +42,7 @@ versions (`src/changelog.rs`).
 - Long provider lists in omp’s `/model` dropdown now scroll so every provider is reachable
 - Files show their code again with the minimap on
 - List pull requests, List issues and List Actions runs open from a pane on a remote host, once Tern is updated there too
+- Terminal file hover previews now recognize scripts without extensions from their shebang, just like the editor
 
 ## 1.0.6
 
