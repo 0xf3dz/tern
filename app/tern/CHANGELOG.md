@@ -43,6 +43,7 @@ versions (`src/changelog.rs`).
 - Files show their code again with the minimap on
 - List pull requests, List issues and List Actions runs open from a pane on a remote host, once Tern is updated there too
 - Terminal file hover previews now recognize scripts without extensions from their shebang, just like the editor
+- `ls` aliased to `eza -al` shows the listing table instead of pieces of rows as files
 
 ## 1.0.6
 
