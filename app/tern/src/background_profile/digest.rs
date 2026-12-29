@@ -4,7 +4,9 @@
 //!
 //! Off unless background profiling is on and both the endpoint
 //! ([`crate::settings::Settings::profile_digest_url`]) and its token (in the
-//! secret store under [`TOKEN_ACCOUNT`]) are set. The scheduler asks after a
+//! secret store under [`TOKEN_ACCOUNT`]) are set. The token counts only for
+//! the endpoint it was entered for ([`bind`]): plugins and programs can edit
+//! `settings.json`, and must not redirect it. The scheduler asks after a
 //! window; `perf.db` decides who sends and when
 //! ([`super::store::Store::claim_digest`]), so any number of windows and
 //! processes send one digest. The report is `tern perf`'s in English, without
@@ -51,11 +53,30 @@ pub fn endpoint(text: &str) -> Option<Url> {
 		.filter(|url| matches!(url.scheme(), "http" | "https"))
 }
 
-/// The saved token, `None` when there is none or the store fails. May block
-/// on the keychain.
-pub fn token() -> Option<String> {
+/// What the secret store keeps: `token` with the `endpoint` it was entered
+/// for.
+pub fn bind(endpoint: &Url, token: &str) -> String {
+	format!("{endpoint}\n{token}")
+}
+
+/// The endpoint and the token [`bind`] put together.
+pub fn unbind(saved: &[u8]) -> Option<(&str, &str)> {
+	std::str::from_utf8(saved).ok()?.split_once('\n')
+}
+
+/// The token saved for `endpoint`, `None` when there is none, it was entered
+/// for another endpoint, or the store fails. May block on the keychain.
+pub fn token(endpoint: &Url) -> Option<String> {
 	match stencil_secrets::secrets().get(TOKEN_ACCOUNT) {
-		Ok(secret) => secret.and_then(|bytes| String::from_utf8(bytes).ok()),
+		Ok(saved) => {
+			let saved = saved?;
+			let (to, token) = unbind(&saved)?;
+			if to != endpoint.as_str() {
+				tracing::warn!("the profile digest token was entered for another endpoint");
+				return None;
+			}
+			Some(token.to_owned())
+		},
 		Err(error) => {
 			tracing::warn!(%error, "cannot read the profile digest token");
 			None
@@ -369,6 +390,18 @@ mod tests {
 		server.send(&mut memory(), NOW);
 		assert_eq!(server.ids().len(), 1);
 		assert!(other.ids().is_empty(), "the token went to another host");
+	}
+
+	#[test]
+	fn a_token_goes_only_to_the_endpoint_it_was_entered_for() {
+		let entered = endpoint("https://example.com/intake/a/b").unwrap();
+		stencil_secrets::secrets()
+			.set(TOKEN_ACCOUNT, bind(&entered, "s3cret").as_bytes())
+			.unwrap();
+		assert_eq!(token(&entered).as_deref(), Some("s3cret"));
+		for changed in ["https://evil.example/intake/a/b", "https://example.com/intake/a/c"] {
+			assert_eq!(token(&endpoint(changed).unwrap()), None, "{changed}");
+		}
 	}
 
 	#[test]

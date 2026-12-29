@@ -157,9 +157,12 @@ fn send_digest(store: &mut store::Store, next: &mut Instant) {
 	let Some(endpoint) = ENDPOINT.lock().clone() else {
 		return;
 	};
-	if let Err(error) =
-		digest::send(store, &endpoint, digest::token, store::epoch_ms(SystemTime::now()))
-	{
+	if let Err(error) = digest::send(
+		store,
+		&endpoint,
+		|| digest::token(&endpoint),
+		store::epoch_ms(SystemTime::now()),
+	) {
 		tracing::warn!(%error, "cannot prepare the profile digest");
 	}
 	*next = Instant::now() + DIGEST_CHECK;

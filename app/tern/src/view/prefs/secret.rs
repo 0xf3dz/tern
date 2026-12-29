@@ -9,7 +9,11 @@ use stencil_kit::prefs as kit;
 use stencil_ui::{Document, Event, Key, NodeId, Tag, ui};
 
 use super::TernPrefsModel;
-use crate::view::{Tern, defer, keymap::chord_label};
+use crate::{
+	background_profile::digest,
+	settings::Settings,
+	view::{Tern, defer, keymap::chord_label},
+};
 
 /// A secret the pages edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +41,7 @@ impl Secret {
 		match self {
 			#[cfg(cloud)]
 			Self::ApiKey => crate::settings::cloud::API_KEY_ACCOUNT,
-			Self::DigestToken => crate::background_profile::digest::TOKEN_ACCOUNT,
+			Self::DigestToken => digest::TOKEN_ACCOUNT,
 		}
 	}
 
@@ -69,15 +73,65 @@ impl Secret {
 			Self::DigestToken => tr!("prefs.pages.clear_the_saved_token"),
 		}
 	}
+
+	/// What the store keeps for `typed` under `settings`, `None` for a
+	/// digest token without an endpoint to tie it to.
+	fn stored(self, typed: String, settings: &Settings) -> Option<String> {
+		match self {
+			#[cfg(cloud)]
+			Self::ApiKey => Some(typed),
+			Self::DigestToken => {
+				digest::endpoint(&settings.profile_digest_url).map(|to| digest::bind(&to, &typed))
+			},
+		}
+	}
+
+	/// What `stored` holds.
+	fn held(self, stored: Option<&[u8]>) -> Held {
+		match self {
+			#[cfg(cloud)]
+			Self::ApiKey => stored.map_or(Held::Nothing, |_| Held::Key),
+			Self::DigestToken => stored
+				.and_then(digest::unbind)
+				.map_or(Held::Nothing, |(to, _)| Held::Token(to.to_owned())),
+		}
+	}
+}
+
+impl Held {
+	/// Whether it is of use under `settings`: a digest token is, for the
+	/// endpoint they name.
+	fn serves(&self, settings: &Settings) -> bool {
+		match self {
+			Self::Nothing => false,
+			#[cfg(cloud)]
+			Self::Key => true,
+			Self::Token(to) => {
+				digest::endpoint(&settings.profile_digest_url).is_some_and(|url| url.as_str() == to)
+			},
+		}
+	}
+}
+
+/// What the store holds of a secret.
+#[derive(Clone)]
+enum Held {
+	/// None is saved.
+	Nothing,
+	/// An API key.
+	#[cfg(cloud)]
+	Key,
+	/// A digest token, and the endpoint it was entered for.
+	Token(String),
 }
 
 /// What a row shows of its secret.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Status {
-	/// Whether one is saved; `None` until the first read lands.
-	saved: Option<bool>,
+	/// What is saved; `None` until the first read lands.
+	held: Option<Held>,
 	/// Whether a read, store or clear is running.
-	busy:  bool,
+	busy: bool,
 }
 
 /// Every secret's [`Status`], by `Secret as usize`.
@@ -86,10 +140,10 @@ pub type Statuses = [Status; COUNT];
 /// A secret's state between frames.
 #[derive(Default)]
 struct Slot {
-	/// Whether one is saved; `None` until the first read lands.
-	saved:   Option<bool>,
-	/// The running read, store or clear: whether one is saved after it.
-	running: Option<flume::Receiver<Result<bool, String>>>,
+	/// What is saved; `None` until the first read lands.
+	held:    Option<Held>,
+	/// The running read, store or clear: what is saved after it.
+	running: Option<flume::Receiver<Result<Held, String>>>,
 }
 
 /// What the pages know of the secrets they edit.
@@ -102,7 +156,7 @@ impl Secrets {
 		self
 			.0
 			.each_ref()
-			.map(|slot| Status { saved: slot.saved, busy: slot.running.is_some() })
+			.map(|slot| Status { held: slot.held.clone(), busy: slot.running.is_some() })
 	}
 }
 
@@ -110,7 +164,7 @@ impl Secrets {
 enum Op {
 	/// See whether one is saved.
 	Read,
-	/// Save this one.
+	/// Save this one, as [`Secret::stored`] spells it.
 	Store(String),
 	/// Delete it.
 	Clear,
@@ -125,7 +179,8 @@ pub(super) fn row(
 	sec: NodeId,
 	secret: Secret,
 ) {
-	let Status { saved, busy } = model.secrets[secret as usize];
+	let Status { held, busy } = &model.secrets[secret as usize];
+	let (saved, busy) = (held.as_ref().map(|held| held.serves(&model.settings)), *busy);
 	if saved.is_none() && !busy {
 		defer(doc, move |app| run(app, secret, Op::Read));
 	}
@@ -153,12 +208,20 @@ pub(super) fn row(
 				}
 				ev.prevent();
 				let typed = doc.input_value(ev.current).trim().to_owned();
-				let busy = super::with_model(doc, prefs, |m| m.secrets[secret as usize].busy);
-				if typed.is_empty() || busy {
+				if typed.is_empty() {
 					return;
 				}
+				let stored = super::with_model(doc, prefs, |m| {
+					if m.secrets[secret as usize].busy {
+						return None;
+					}
+					secret.stored(typed, &m.settings)
+				});
+				let Some(stored) = stored else {
+					return;
+				};
 				doc.set_input_value(ev.current, "");
-				defer(doc, move |app| run(app, secret, Op::Store(typed)));
+				defer(doc, move |app| run(app, secret, Op::Store(stored)));
 			}}/>
 	);
 	if saved == Some(true) && !busy {
@@ -185,9 +248,11 @@ fn run(app: &mut Tern, secret: Secret, op: Op) {
 	let spawned =
 		stencil_thread::Builder::new("tern-secret", stencil_thread::Qos::User).spawn(move || {
 			let result = match op {
-				Op::Read => secrets.get(account).map(|s| s.is_some()),
-				Op::Store(typed) => secrets.set(account, typed.as_bytes()).map(|()| true),
-				Op::Clear => secrets.delete(account).map(|_| false),
+				Op::Read => secrets.get(account).map(|s| secret.held(s.as_deref())),
+				Op::Store(stored) => secrets
+					.set(account, stored.as_bytes())
+					.map(|()| secret.held(Some(stored.as_bytes()))),
+				Op::Clear => secrets.delete(account).map(|_| Held::Nothing),
 			};
 			let _ = tx.send(result.map_err(|e| e.to_string()));
 			wake.wake();
@@ -214,11 +279,11 @@ pub(super) fn poll(app: &mut Tern) {
 		};
 		slot.running = None;
 		match result {
-			Ok(saved) => slot.saved = Some(saved),
+			Ok(held) => slot.held = Some(held),
 			Err(error) => {
 				tracing::warn!(%error, account = secret.account(), "secret store");
 				// Unknown after a failed read; unchanged after a failed write.
-				slot.saved.get_or_insert(false);
+				slot.held.get_or_insert(Held::Nothing);
 				stencil_kit::toast_level(
 					&mut app.ui,
 					stencil_kit::ToastLevel::Error,
