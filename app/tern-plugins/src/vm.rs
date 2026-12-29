@@ -491,7 +491,8 @@ pub(crate) struct State {
 	/// The plugin's children this VM's processes join, and the VM's serial
 	/// among the plugin's VMs ([`Vm::join`]).
 	children: RefCell<(Children, u64)>,
-	/// `kv.json` as this VM last read or wrote it.
+	/// `kv.json` as this host VM last read or wrote it; window VMs share a
+	/// copy per process (`api::kv`).
 	pub(crate) kv: RefCell<crate::api::kv::Cache>,
 }
 
