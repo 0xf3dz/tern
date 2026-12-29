@@ -25,6 +25,9 @@ versions (`src/changelog.rs`).
 
 - Windows could reopen across two displays with different scaling after a restart or update
 - Closing the last window now remembers its position for the next launch.
+#### Remote
+
+- **Hibernate idle panes** could show the host’s old setting after reconnecting
 
 ## 1.0.6
 
