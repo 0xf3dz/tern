@@ -79,7 +79,8 @@ impl Flavor {
 		let program = words.iter().position(|word| !assigns(&word.text))?;
 		let (before, args) = words.split_at(program + 1);
 		let omp = before.last()?;
-		if Path::new(&omp.text).file_stem()? != "omp" {
+		let name = Path::new(&omp.text).file_name()?.to_str()?;
+		if !matches!(name, "omp" | "omp.exe" | "omp.cmd" | "omp.bat" | "omp.ps1") {
 			return None;
 		}
 		let mut line = command[..omp.at.end].to_owned();
@@ -197,9 +198,11 @@ impl Flavor {
 				(Self::Posix | Self::Wsl, '`') => return None,
 				(Self::Posix | Self::Fish | Self::Wsl | Self::Nu, '\\') => text.push(chars.next()?.1),
 				(Self::Posix | Self::Fish | Self::Wsl | Self::PowerShell, '$')
-					if chars
-						.peek()
-						.is_some_and(|&(_, next)| matches!(next, '(' | '{')) =>
+					// A word a variable starts may be a flag (`"$OPT"`).
+					if text.is_empty()
+						|| chars
+							.peek()
+							.is_some_and(|&(_, next)| matches!(next, '(' | '{')) =>
 				{
 					return None;
 				},
@@ -292,6 +295,8 @@ mod tests {
 		for command in [
 			"sandbox -k omp go",
 			"ompx go",
+			"/opt/omp.team work",
+			"omp \"$OPT\"",
 			"omp go; echo done",
 			"omp go | tee log",
 			"omp $FLAGS go",
