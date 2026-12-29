@@ -29,6 +29,8 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- A plugin that loads its modules inside a handler could freeze the window while the disk was slow to answer
+
 #### omp & agent chats
 
 - omp's questions rise out of the composer like approvals and secret prompts, instead of a tinted card at the end of the chat (needs the latest omp)
