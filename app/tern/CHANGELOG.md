@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Tabs
+
+- Dragging the side tabs' edge stuttered with long chats open
+
 ## 1.0.6
 
 ### Added
