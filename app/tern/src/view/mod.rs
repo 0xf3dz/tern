@@ -600,7 +600,7 @@ pub struct Tern {
 	pub links:                termlinks::TermLinks,
 	/// Confirmations of programs' requests and pastes, waiting for answers.
 	pub asks:                 ask::Asks,
-	/// Closing the window was confirmed ([`guard`]): the next sync closes it.
+	/// An approved close ([`guard`]), to finish during the host sync.
 	pub close_window:         bool,
 	/// The window's questions and offers about this machine's daemon
 	/// ([`DaemonPrompts`]).

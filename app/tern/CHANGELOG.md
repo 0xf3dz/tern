@@ -24,6 +24,7 @@ versions (`src/changelog.rs`).
 #### Windows
 
 - Windows could reopen across two displays with different scaling after a restart or update
+- Closing the last window now remembers its position for the next launch.
 
 ## 1.0.6
 
