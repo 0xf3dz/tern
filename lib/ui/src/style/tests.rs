@@ -542,6 +542,66 @@ fn ancestor_change_before_scope_pseudo_invalidates_scoped_subjects() {
 }
 
 #[test]
+fn an_ancestor_change_re_matches_scope_roots_not_what_is_below() {
+	let mut doc = doc_with(
+		"@scope (.edge) {
+			html.inactive :scope { margin-left: 4px }
+		}
+		@scope (.side .card, #pinned) to (.stop) {
+			html.inactive :scope { margin-left: 6px }
+			html.inactive :scope > .item { margin-top: 7px }
+		}",
+	);
+	let html = doc.root();
+	let body = doc.body();
+	let edge = el(&mut doc, body, Tag::Div, "edge");
+	let nested = el(&mut doc, edge, Tag::Div, "edge");
+	let side = el(&mut doc, body, Tag::Div, "side");
+	let card = el(&mut doc, side, Tag::Div, "card");
+	let item = el(&mut doc, card, Tag::Div, "item");
+	let pinned = el(&mut doc, body, Tag::Div, "");
+	doc.set_attr(pinned, "id", "pinned");
+	let plain = el(&mut doc, body, Tag::Div, "log");
+	for _ in 0..20 {
+		el(&mut doc, plain, Tag::Span, "line");
+	}
+	let margins = |doc: &mut Document| {
+		[
+			px(&style(doc, edge), Property::MarginLeft),
+			px(&style(doc, nested), Property::MarginLeft),
+			px(&style(doc, card), Property::MarginLeft),
+			px(&style(doc, item), Property::MarginTop),
+			px(&style(doc, pinned), Property::MarginLeft),
+		]
+	};
+	assert_eq!(margins(&mut doc), [0.0; 5]);
+
+	let mut want = vec![html, edge, nested, card, item, pinned];
+	want.sort();
+	for on in [true, false] {
+		let mut restyled = restyled_by(&mut doc, |doc| {
+			doc.toggle_class(html, "inactive", on);
+		});
+		restyled.sort();
+		assert_eq!(restyled, want, "only the roots and the items below them re-match");
+		let values = if on {
+			[4.0, 4.0, 6.0, 7.0, 6.0]
+		} else {
+			[0.0; 5]
+		};
+		assert_eq!(margins(&mut doc), values);
+	}
+
+	// An element that becomes a root while the class is on takes the rule,
+	// and loses it with its class.
+	doc.add_class(html, "inactive");
+	doc.add_class(plain, "edge");
+	assert_eq!(px(&style(&mut doc, plain), Property::MarginLeft), 4.0);
+	doc.remove_class(plain, "edge");
+	assert_eq!(px(&style(&mut doc, plain), Property::MarginLeft), 0.0);
+}
+
+#[test]
 fn saturated_descendant_keys_keep_scope_matching_and_other_keys_precise() {
 	let mut doc = doc_with(
 		".gate *, [data-mode] *, #panel * { padding-right:1px }
