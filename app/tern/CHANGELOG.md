@@ -94,6 +94,7 @@ versions (`src/changelog.rs`).
 - Code blocks in Reader and Spine chats show a language icon, with Copy and Run sliding out on hover in Spine
 - Antigravity's model picker offered thinking levels the highlighted model doesn't have, and picking it could warn about a missing effort level
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
+- Viewing many SVG figures could leave Tern using more memory even after you closed the chat
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
 - A streaming SVG diagram with many unmatched closing tags could make the chat freeze
