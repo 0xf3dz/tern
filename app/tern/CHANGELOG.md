@@ -31,6 +31,7 @@ versions (`src/changelog.rs`).
 #### Plugins
 
 - Plugin-defined command lenses now work in `tern plugin test` and after `plugins load` in headless Tern.
+- The browser tool could list or open browser blocks in the first Tern window instead of the window containing the omp pane.
 
 ## 1.0.6
 
