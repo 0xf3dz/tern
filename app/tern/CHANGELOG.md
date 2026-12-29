@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Each tab remembers its own Files pane width
+
 ## 1.0.7
 
 ### Changed
