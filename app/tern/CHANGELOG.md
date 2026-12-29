@@ -45,6 +45,9 @@ versions (`src/changelog.rs`).
 - Terminal file hover previews now recognize scripts without extensions from their shebang, just like the editor
 - `ls` aliased to `eza -al` shows the listing table instead of pieces of rows as files
 - Hibernating a pane with long scrollback or opening the Clear confirmation on a phone could spike memory usage
+### Changed
+
+- Plain-text `tern capture --scrollback` uses less memory on long terminal histories without embedded surfaces
 
 ## 1.0.6
 
