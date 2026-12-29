@@ -92,6 +92,16 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Code blocks in Reader and Spine chats show a language icon, with Copy and Run sliding out on hover in Spine
+- Antigravity's model picker offered thinking levels the highlighted model doesn't have, and picking it could warn about a missing effort level
+- Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
+- Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
+- Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
+- A streaming SVG diagram with many unmatched closing tags could make the chat freeze
+- The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
+
+#### Plugins
+
+- Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
 
 #### Tabs
 
