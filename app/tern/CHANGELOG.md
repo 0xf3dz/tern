@@ -16,6 +16,7 @@ versions (`src/changelog.rs`).
 ### Changed
 
 - Each tab remembers its own Files pane width
+- Relayout on close also evens out the blocks left behind when one is parked or moved to another tab, session or window
 
 ## 1.0.7
 
