@@ -2437,6 +2437,63 @@ mod tests {
 	}
 
 	#[test]
+	#[cfg(unix)]
+	fn bash_ble_marks_the_first_prompt_when_startup_files_attach_the_editor() {
+		if !Path::new("/bin/bash").exists() {
+			return;
+		}
+		let integration = scratch("bash-ble-first-prompt");
+		install(&integration).expect("install");
+		let home = home("bash-ble-first-prompt-home", ".bashrc");
+		// Replay ble.sh's startup contract: defer to PROMPT_COMMAND during
+		// injection; otherwise draw immediately. Once attached, the editor
+		// owns the prompt and Bash's own PS1 output is suppressed.
+		fs::write(
+			home.join(".bashrc"),
+			r#"BLE_VERSION=0.4
+PS1='ble> '
+blehook() {
+	case $1 in PRECMD+=*) precmd=${1#*=} ;; esac
+}
+draw_prompt() {
+	eval "${precmd-}"
+	local rendered=${PS1//\\[/}
+	printf '%s' "${rendered//\\]/}" >&2
+	exec 2>/dev/null
+}
+ble-attach() {
+	if [[ ${kitty_bash_inject-} ]]; then
+		PROMPT_COMMAND=draw_prompt
+	else
+		draw_prompt
+	fi
+}
+ble-attach
+"#,
+		)
+		.unwrap();
+		let output = run_shell(
+			"/bin/bash",
+			&[],
+			&home,
+			&home,
+			&integration,
+			"printf 'FIRST_PROMPT_%s\\n' OK; exit\n",
+			"enabled",
+		);
+		let _ = fs::remove_dir_all(&home);
+		let _ = fs::remove_dir_all(&integration);
+
+		let (before, after) = output
+			.split_once("ble> ")
+			.expect("editor drew its first prompt");
+		assert!(before.ends_with("\x1b]133;A\x07"), "{output:?}");
+		assert!(after.starts_with("\x1b]133;B\x07"), "{output:?}");
+		assert!(!before.contains("\x1b]133;D;"), "{output:?}");
+		assert!(after.contains("FIRST_PROMPT_OK"), "{output:?}");
+	}
+
+	#[test]
 	fn bash_ble_reports_only_accepted_lines_between_prompt_hooks() {
 		if !Path::new("/bin/bash").exists() {
 			return;
