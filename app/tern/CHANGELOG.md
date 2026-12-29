@@ -28,6 +28,9 @@ versions (`src/changelog.rs`).
 #### Remote
 
 - **Hibernate idle panes** could show the host’s old setting after reconnecting
+#### Plugins
+
+- Plugin-defined command lenses now work in `tern plugin test` and after `plugins load` in headless Tern.
 
 ## 1.0.6
 
