@@ -22,6 +22,12 @@ versions (`src/changelog.rs`).
 
 - Her voice follows your preferences in `USER.md`, talks about one task at a time, and passes on your yes or no instead of answering for you
 
+### Fixed
+
+#### omp & agent chats
+
+- Opening, expanding, scrolling and moving the pointer over a long Bash command, such as an inline script, no longer stutters
+
 ## 1.0.7
 
 ### Changed
