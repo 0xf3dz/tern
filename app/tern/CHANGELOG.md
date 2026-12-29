@@ -31,6 +31,7 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Reconnecting or waking panes whose programs bring many stylesheets could freeze the window when a lot was open
+- A window could freeze for seconds when very many animated labels or indicators showed in one place
 
 #### omp & agent chats
 
