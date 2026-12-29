@@ -62,7 +62,10 @@ fn plugin_test(package: &Path, args: &[&Path]) -> Output {
 		.env_remove("TERN_PANE_SOCKET")
 		.env_remove("TERN_WINDOW_SOCKET")
 		.env_remove("TERN_WINDOW_KEY");
-	#[cfg(unix)]
+	// The integration does not load in macOS's bash 3.2 as a login shell.
+	#[cfg(target_os = "macos")]
+	command.env("SHELL", "/bin/zsh");
+	#[cfg(all(unix, not(target_os = "macos")))]
 	command.env("SHELL", "/bin/bash");
 	command.output().expect("tern runs")
 }

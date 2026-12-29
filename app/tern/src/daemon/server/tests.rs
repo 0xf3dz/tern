@@ -7821,6 +7821,18 @@ mod hibernation {
 			.into_iter()
 			.filter_map(|shell| stencil_os::path::which(shell, &path, None));
 		for shell in shells {
+			// Older ones (macOS's 3.2) do not load the integration as login
+			// shells.
+			if shell.ends_with("bash")
+				&& !std::process::Command::new(&shell)
+					.args(["--noprofile", "--norc", "-c"])
+					.arg("(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 ))")
+					.status()
+					.unwrap()
+					.success()
+			{
+				continue;
+			}
 			let dir = tempfile::tempdir().unwrap();
 			let (wakeup, notes) = channel().unwrap();
 			let store = Store::new(Some(dir.path().join("daemon.state")));
@@ -8500,9 +8512,22 @@ mod hibernation {
 		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let window = hello_at(&mut daemon, 1, wire::VERSION);
 		install_chat(dir.path());
-		// Use a recognized shell name with a different resume syntax,
-		// without requiring Nushell to be installed.
-		std::fs::copy("/bin/bash", dir.path().join("nu")).unwrap();
+		// A recognized shell with a different resume syntax: Bash under
+		// Nushell's name, without requiring that to be installed. macOS kills
+		// copies of its programs, so there it is fish, when installed.
+		#[cfg(target_os = "macos")]
+		let (name, replace) = {
+			let path = std::env::var_os("PATH").unwrap_or_default();
+			let Some(fish) = stencil_os::path::which("fish", &path, None) else {
+				return;
+			};
+			("fish", format!("exec {} --no-config\r", fish.display()))
+		};
+		#[cfg(not(target_os = "macos"))]
+		let (name, replace) = {
+			std::fs::copy("/bin/bash", dir.path().join("nu")).unwrap();
+			("nu", String::from("exec ./nu --noprofile --norc -i\r"))
+		};
 		let mut spawn = shell(dir.path(), &[]);
 		spawn.program = "/bin/bash".into();
 		daemon.request(1, Request::Spawn(spawn));
@@ -8512,12 +8537,9 @@ mod hibernation {
 		run_until(&mut daemon, &wakeup, &[], |daemon, _| {
 			state::at_prompt(daemon.panes[&7].term.screen())
 		});
-		daemon.request(1, Request::Input {
-			pane:  7,
-			bytes: Bytes::from_static(b"exec ./nu --noprofile --norc -i\r"),
-		});
+		daemon.request(1, Request::Input { pane: 7, bytes: Bytes::from(replace) });
 		run_until(&mut daemon, &wakeup, &[], |_, _| {
-			process::name(shell_pid).as_deref() == Some("nu")
+			process::name(shell_pid).as_deref() == Some(name)
 		});
 		daemon
 			.request(1, Request::Input { pane: 7, bytes: Bytes::from(format!("{CHAT_PROGRAM}\r")) });
