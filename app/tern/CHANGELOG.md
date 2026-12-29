@@ -19,6 +19,7 @@ versions (`src/changelog.rs`).
 
 - Running `/fork` from an omp chat in Bash could leave the new pane blank when ble.sh attached from `.bashrc`.
 - Hibernated omp panes timed out on wake with "The program did not resume" in fish
+- Hibernation no longer stops a chat when the pane switched to a shell Tern cannot resume it through.
 
 ## 1.0.6
 

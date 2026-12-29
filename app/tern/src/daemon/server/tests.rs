@@ -8455,6 +8455,78 @@ mod hibernation {
 		assert!(!process::same_alive(group, None));
 	}
 
+	enum HibernateTrigger {
+		Manual,
+		Idle,
+	}
+
+	fn assert_exec_replaced_shell_keeps_chat_awake(trigger: HibernateTrigger) {
+		let dir = tempfile::tempdir().unwrap();
+		let (wakeup, notes) = channel().unwrap();
+		let store = Store::new(Some(dir.path().join("daemon.state")));
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
+		let window = hello_at(&mut daemon, 1, wire::VERSION);
+		install_chat(dir.path());
+		// Use a recognized shell name with a different resume syntax,
+		// without requiring Nushell to be installed.
+		std::fs::copy("/bin/bash", dir.path().join("nu")).unwrap();
+		let mut spawn = shell(dir.path(), &[]);
+		spawn.program = "/bin/bash".into();
+		daemon.request(1, Request::Spawn(spawn));
+		let term = &daemon.panes[&7].term;
+		assert!(term.integrated());
+		let shell_pid = term.child_pid().unwrap();
+		run_until(&mut daemon, &wakeup, &[], |daemon, _| {
+			state::at_prompt(daemon.panes[&7].term.screen())
+		});
+		daemon.request(1, Request::Input {
+			pane:  7,
+			bytes: Bytes::from_static(b"exec ./nu --noprofile --norc -i\r"),
+		});
+		run_until(&mut daemon, &wakeup, &[], |_, _| {
+			process::name(shell_pid).as_deref() == Some("nu")
+		});
+		daemon
+			.request(1, Request::Input { pane: 7, bytes: Bytes::from(format!("{CHAT_PROGRAM}\r")) });
+		run_until(&mut daemon, &wakeup, &[], |daemon, _| daemon.panes[&7].handles.handle.is_some());
+
+		let job = idle_job(&mut daemon);
+		match trigger {
+			HibernateTrigger::Manual => daemon.request(1, Request::Hibernate { id: 1, pane: 7 }),
+			HibernateTrigger::Idle => daemon.scan_idle_with(daemon.defaults.hibernate.clone()),
+		}
+		settle_sleep(&mut daemon, &wakeup);
+		assert!(daemon.panes[&7].sleep.is_awake());
+		assert!(job.alive(), "the pane stayed awake but lost the foreground chat");
+		if let HibernateTrigger::Manual = trigger {
+			assert!(
+				heard(&window)
+					.iter()
+					.any(|reply| matches!(reply, Reply::SleepAnswer {
+						id:    1,
+						pane:  7,
+						error: Some(_),
+						input: false,
+					}))
+			);
+		}
+
+		daemon.request(1, Request::Input { pane: 7, bytes: Bytes::from_static(b"still here\r") });
+		run_until(&mut daemon, &wakeup, &[], |_, _| {
+			std::fs::read(dir.path().join("received")).is_ok_and(|text| text == b"still here\n")
+		});
+	}
+
+	#[test]
+	fn manual_hibernation_leaves_chat_running_after_shell_exec() {
+		assert_exec_replaced_shell_keeps_chat_awake(HibernateTrigger::Manual);
+	}
+
+	#[test]
+	fn idle_hibernation_leaves_chat_running_after_shell_exec() {
+		assert_exec_replaced_shell_keeps_chat_awake(HibernateTrigger::Idle);
+	}
+
 	/// A job that takes the terminal as the chat leaves is a prompt hook
 	/// (atuin's) when the prompt follows, and the pane sleeps; one that stays
 	/// is the line's next job, and the pane goes live with it.
