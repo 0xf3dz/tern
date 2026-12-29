@@ -17,6 +17,10 @@ versions (`src/changelog.rs`).
 
 - Each tab remembers its own Files pane width
 
+#### Carly
+
+- Her voice follows your preferences in `USER.md`, talks about one task at a time, and passes on your yes or no instead of answering for you
+
 ## 1.0.7
 
 ### Changed
