@@ -30,6 +30,8 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Reconnecting or waking panes whose programs bring many stylesheets could freeze the window when a lot was open
+
 #### omp & agent chats
 
 - omp's questions rise out of the composer like approvals and secret prompts, instead of a tinted card at the end of the chat (needs the latest omp)
