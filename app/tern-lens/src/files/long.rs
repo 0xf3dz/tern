@@ -571,12 +571,33 @@ pub(super) fn rows<'l>(lines: &[&'l OutputLine], layout: &Layout) -> Option<Vec<
 /// (`alias ls='eza -al'`, which fish reports as `ls`), or `None` unless they
 /// hold eza's default long columns. The alias's flags are unknown, so every row
 /// must read left to right up to a single name: words left before it are
-/// columns the default layout doesn't have (`--git`'s status).
-pub(super) fn aliased_rows<'l>(lines: &[&'l OutputLine]) -> Option<Vec<Row<'l>>> {
+/// columns the default layout doesn't have (`--git`'s status). Nor may a line
+/// be left out, a size be a word, a name hold an arrow without being a link,
+/// or one end in an `-F` indicator the command didn't ask for (`classify`).
+pub(super) fn aliased_rows<'l>(lines: &[&'l OutputLine], classify: bool) -> Option<Vec<Row<'l>>> {
 	let rows = rows(lines, &eza(&[]))?;
-	let named =
-		|r: &Row<'_>| r.exact && name_start(&r.line.text[..r.end], r.at, false) == Some(r.at);
-	(!rows.is_empty() && rows.iter().all(named)).then_some(rows)
+	let named = |r: &Row<'_>| {
+		let sized = r
+			.meta
+			.size
+			.as_deref()
+			.is_some_and(|s| s == "-" || s.starts_with(|c: char| c.is_ascii_digit()));
+		let raw = &r.line.text[r.at..r.end];
+		let link = r.meta.mode.as_deref().is_some_and(|m| m.starts_with('l'));
+		let name = match raw.split_once(" -> ") {
+			Some((name, _)) if link => name,
+			Some(_) => return false,
+			None if raw.contains(" ⇒ ") => return false,
+			None => raw,
+		};
+		r.exact
+			&& sized
+			&& (classify || !name.ends_with(|c| Kind::of_suffix(c).is_some()))
+			&& shell_words(raw)
+				.first()
+				.is_some_and(|w| *w == (0..name.len()))
+	};
+	(!rows.is_empty() && rows.len() == lines.len() && rows.iter().all(named)).then_some(rows)
 }
 
 impl Layout {

@@ -1090,7 +1090,7 @@ fn ls_entries(rows: &[&OutputLine], ctx: &Ctx, dir: Option<&str>) -> Option<Vec<
 	let classify = has(a, "Fp", &["classify", "indicator-style", "file-type"]);
 	let read = long::Layout::of(ctx)
 		.and_then(|layout| long::rows(rows, &layout))
-		.or_else(|| long::aliased_rows(rows));
+		.or_else(|| long::aliased_rows(rows, classify));
 	if let Some(rows) = read {
 		return Some(rows.into_iter().map(|r| long_entry(r, classify)).collect());
 	}
@@ -3401,6 +3401,12 @@ mod tests {
 			"1234 drwxr-xr-x - me 21 Dec 17:26 alpha\n1235 drwxr-xr-x - me 21 Dec 17:26 beta\n",
 			"drwxr-xr-x - me 21 Dec 17:26 .\ndrwxr-xr-x - me 21 Dec 17:26 └── alpha\n",
 			"drwxr-xr-x - me 21 Dec 17:26 alpha    drwxr-xr-x - me 21 Dec 17:26 beta\n",
+			// eza --group --no-filesize, -F, a name with an arrow, a warning
+			"drwxr-xr-x alice staff 21 Dec 17:26 docs\n",
+			".rwxr-xr-x 940 me 21 Dec 17:26 run.sh*\n",
+			".rw-r--r-- 940 me 21 Dec 17:26 'A -> B'\n",
+			".rw-r--r-- 940 me 21 Dec 17:26 'A ⇒ B'\n",
+			"drwxr-xr-x - me 21 Dec 17:26 docs\n  warning: incomplete results\n",
 			// lsd -l
 			"drwxr-xr-x me me 4.0 KB Mon Dec 21 17:26:00 2026 alpha\n",
 		] {
