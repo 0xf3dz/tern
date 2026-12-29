@@ -3182,6 +3182,8 @@ declare tern: {
 	--- VM reads the file again when it changed on disk, so gets see other VMs' sets.
 	--- A missing store is empty. Read/invalid-JSON errors raise, retain the last
 	--- successful cache and retry on the next call; errors never overwrite it.
+	--- The window half never waits long for the disk: a get answers from the last read when the file
+	--- takes over 50 ms (raising after 1 s if there is none), and a set is written in the background.
 	kv: {
 		--- The value stored under `key`, or nil.
 		get: (key: string) -> any,
