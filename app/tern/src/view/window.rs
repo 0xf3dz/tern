@@ -148,7 +148,7 @@ pub fn options() -> WindowOptions {
 fn draggable(frame: Rect, displays: &[Display]) -> bool {
 	displays
 		.iter()
-		.any(|d| d.shows_window_grip(frame.as_drect()))
+		.any(|d| d.shows_window_grip(frame.as_drect(), 1.0))
 }
 
 /// Whether the window server has already been asked to show the window.

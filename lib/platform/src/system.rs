@@ -615,13 +615,15 @@ pub enum WindowAnchor {
 
 impl Display {
 	/// Whether the work area exposes enough of a window's title bar to drag it.
-	/// `frame` is in the same screen-point space as the display.
-	pub fn shows_window_grip(&self, frame: DRect) -> bool {
+	/// `frame` is in the same screen-point space as the display;
+	/// `window_point` is how many of the display's points one of the window's
+	/// own measures (1 unless they scale differently).
+	pub fn shows_window_grip(&self, frame: DRect, window_point: f64) -> bool {
 		let area = self.work_area.as_drect();
 		// Below the invisible resize border, with enough room to grab.
-		let grip_y = frame.y + 16.0;
+		let grip_y = frame.y + 16.0 * window_point;
 		let width = (frame.x + frame.w).min(area.x + area.w) - frame.x.max(area.x);
-		(area.y..area.y + area.h).contains(&grip_y) && width >= 64.0
+		(area.y..area.y + area.h).contains(&grip_y) && width >= 64.0 * window_point
 	}
 }
 

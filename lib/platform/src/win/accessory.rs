@@ -187,7 +187,10 @@ pub fn restore_target(
 			let size_px = size * display.scale;
 			(area > 0.0
 				&& displays.iter().any(|d| {
-					d.shows_window_grip(DRect::from_origin_size(origin / d.scale, size_px / d.scale))
+					d.shows_window_grip(
+						DRect::from_origin_size(origin / d.scale, size_px / d.scale),
+						display.scale / d.scale,
+					)
 				}))
 			.then_some(([x, y], display.scale))
 		},
@@ -197,7 +200,7 @@ pub fn restore_target(
 			// that keeps the most of the window on its candidate display.
 			let display = displays
 				.iter()
-				.filter(|d| d.shows_window_grip(frame))
+				.filter(|d| d.shows_window_grip(frame, 1.0))
 				.min_by(|a, b| {
 					intersection(b.frame.as_drect(), frame)
 						.total_cmp(&intersection(a.frame.as_drect(), frame))
