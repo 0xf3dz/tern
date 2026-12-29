@@ -24,6 +24,8 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Turning on MSAA or changing its level in Settings › Advanced › Rendering could freeze Tern for several seconds when it draws with OpenGL
+
 #### omp & agent chats
 
 - Opening, expanding, scrolling and moving the pointer over a long Bash command, such as an inline script, no longer stutters

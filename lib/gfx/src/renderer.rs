@@ -1190,8 +1190,9 @@ impl WindowMsaa {
 		}
 		let (tx, rx) = flume::bounded(1);
 		self.building = Some(rx);
+		let device_use = crate::DeviceUse::begin();
 		let (gpu, direct, wake) = (gpu.clone(), self.direct, Arc::clone(&self.wake));
-		stencil_thread::pool(stencil_thread::Qos::Utility).spawn(move || {
+		let build = move || {
 			// The window closed before this ran.
 			if tx.is_disconnected() || gpu.lost() {
 				return;
@@ -1212,6 +1213,11 @@ impl WindowMsaa {
 			if tx.send((direct, raster)).is_ok() {
 				wake();
 			}
+		};
+		stencil_thread::pool(stencil_thread::Qos::Utility).spawn(move || {
+			// `build` drops its device handle, maybe the last, as it returns.
+			build();
+			drop(device_use);
 		});
 		None
 	}
@@ -3607,11 +3613,11 @@ impl Renderer {
 			}
 			return (wanted, None);
 		}
-		// OpenGL links on the thread it draws with, so its frames would wait
-		// for the new pipelines either way.
+		// Also on OpenGL, whose device links on its own thread: a frame held
+		// up there is skipped (`Surface::buffer_free`), while this thread
+		// would wait for every link.
 		#[cfg(native)]
-		if !gpu.device.info().api.is_gl()
-			&& let Some(window) = self.window_msaa.get_mut()
+		if let Some(window) = self.window_msaa.get_mut()
 			&& window.drawn
 		{
 			let raster = window.request(gpu, wanted);
@@ -3627,8 +3633,8 @@ impl Renderer {
 	/// next frame (cached layer rasters hold the old edges); an unchanged call
 	/// is free, so drivers call it every frame. A window drawing already keeps
 	/// its sample count until the pipelines of a new one are built, except to
-	/// switch MSAA off, or on OpenGL. It also takes the fragment canvas
-	/// cache policy ([`RenderOptions::fragment_retain_bytes`],
+	/// switch MSAA off. It also takes the fragment canvas cache policy
+	/// ([`RenderOptions::fragment_retain_bytes`],
 	/// [`RenderOptions::fragment_retain_age`],
 	/// [`RenderOptions::planner_lanes`]).
 	pub fn set_options(&mut self, gpu: &Gpu, options: &RenderOptions) {
@@ -5685,10 +5691,29 @@ mod tests {
 	#[cfg(native)]
 	#[test]
 	fn a_window_keeps_drawing_until_the_pipelines_of_a_new_sample_count_land() {
+		draws_until_msaa_lands(&Gpu::new().unwrap());
+	}
+
+	/// OpenGL links on its device's thread: the UI thread must not wait for
+	/// it either.
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn an_opengl_window_keeps_drawing_until_the_pipelines_of_a_new_sample_count_land() {
+		let options = crate::GpuOptions { prefer: Some(gpu::Api::OpenGl), ..Default::default() };
+		let gpu = Gpu::with_options(options).unwrap();
+		// Systems without an OpenGL driver draw with Vulkan, tested above.
+		if gpu.api().is_gl() {
+			draws_until_msaa_lands(&gpu);
+		}
+	}
+
+	/// Changes the sample count of a window that drew while no pipeline can
+	/// build: it goes on drawing with the old one until the new one lands.
+	#[cfg(native)]
+	fn draws_until_msaa_lands(gpu: &Gpu) {
 		const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
-		let gpu = Gpu::new().unwrap();
-		let samples = supported_samples(&gpu, 4);
-		if samples == 1 || gpu.device.info().api.is_gl() {
+		let samples = supported_samples(gpu, 4);
+		if samples == 1 {
 			return;
 		}
 		let window = |gpu: &Gpu| {
@@ -5699,14 +5724,14 @@ mod tests {
 			});
 			(renderer, woken)
 		};
-		let (mut renderer, woken) = window(&gpu);
-		let (_other, other_woken) = window(&gpu);
+		let (mut renderer, woken) = window(gpu);
+		let (_other, other_woken) = window(gpu);
 		let mut scene = Scene::new(Rgba8::TRANSPARENT);
 		scene.fill(Rect::new(0.0, 0.0, 8.0, 8.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
 		let draw = |renderer: &mut Renderer| {
 			let target = renderer.offscreen_target(&gpu.device, [8, 8], TARGET_FORMAT);
 			renderer.draw_frame(
-				&gpu,
+				gpu,
 				Placement { size: [8, 8], origin: None, format: TARGET_FORMAT, opaque: Some(true) },
 				&scene,
 				&mut NoGlyphs,
@@ -5716,7 +5741,7 @@ mod tests {
 				Encoding::Here,
 			);
 			let drawn = renderer.drawn.take().expect("the frame drew");
-			renderer.submit_frame(&gpu, &target, drawn, None, None);
+			renderer.submit_frame(gpu, &target, drawn, None, None);
 			renderer.end_window_frame();
 			assert_eq!(gpu.device.read_texture(&target, [3, 3, 1, 1]), [255; 4]);
 		};
@@ -5737,12 +5762,12 @@ mod tests {
 				let _ = gate.recv();
 			});
 		}
-		renderer.set_options(&gpu, &on);
+		renderer.set_options(gpu, &on);
 		assert_eq!(renderer.samples(), 1, "a frame waited for MSAA");
 		draw(&mut renderer);
 		let first = building(&renderer);
-		renderer.set_options(&gpu, &off);
-		renderer.set_options(&gpu, &on);
+		renderer.set_options(gpu, &off);
+		renderer.set_options(gpu, &on);
 		assert!(building(&renderer).same_channel(&first), "a second build beside the first");
 		draw(&mut renderer);
 		assert!(woken.is_empty() && !renderer.pipelines_landed());
@@ -5755,21 +5780,21 @@ mod tests {
 		assert!(other_woken.is_empty(), "another window woke");
 		let copies = renderer.sh.pipes.warm.copies.lock().clone();
 		assert!(!copies.contains_key(&(TARGET_FORMAT, samples, true)), "a copy no frame here makes");
-		renderer.set_options(&gpu, &on);
+		renderer.set_options(gpu, &on);
 		assert_eq!(renderer.samples(), samples);
 		assert!(!renderer.pipelines_landed());
 		draw(&mut renderer);
 
 		// Switched off meanwhile: what lands then is dropped, not drawn with.
-		let lower = supported_samples(&gpu, samples - 1);
+		let lower = supported_samples(gpu, samples - 1);
 		if lower > 1 {
-			renderer.set_options(&gpu, &RenderOptions { msaa: lower, ..on });
+			renderer.set_options(gpu, &RenderOptions { msaa: lower, ..on });
 			assert_eq!(renderer.samples(), samples, "the old level should keep drawing");
-			renderer.set_options(&gpu, &off);
+			renderer.set_options(gpu, &off);
 			assert_eq!(renderer.samples(), 1);
 			woken.recv_timeout(PATIENCE).unwrap();
 		}
-		renderer.set_options(&gpu, &off);
+		renderer.set_options(gpu, &off);
 		assert_eq!(renderer.samples(), 1);
 		assert!(!renderer.pipelines_landed(), "a window redraws for nothing");
 	}
