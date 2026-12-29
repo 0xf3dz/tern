@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Body, Pane, Session, file::Where, hosts::host_of};
+use super::{Body, Pane, Session, file::Where, hosts::HostId};
 use crate::{
 	daemon::client::GitHubFound,
 	github::{Page, Target},
@@ -168,11 +168,12 @@ impl Session {
 		id
 	}
 
-	/// Asks the host of pane `id` for the github.com repository of the
-	/// checkout the pane is in ([`crate::daemon::client::GitLink::github`]);
-	/// `done` hears it, or why the host cannot say, on any thread.
-	pub fn find_github(&self, id: u64, done: GitHubFound) {
-		let host = self.host(host_of(id));
+	/// Asks host `at`, where pane `id`'s directory is, for the github.com
+	/// repository of the checkout there
+	/// ([`crate::daemon::client::GitLink::github`]); `done` hears it, or why
+	/// the host cannot say, on any thread.
+	pub fn find_github(&self, at: HostId, id: u64, done: GitHubFound) {
+		let host = self.host(at);
 		match (host.and_then(|h| h.git.as_ref()), self.pane(id)) {
 			(Some(git), Some(pane)) => git.github(&pane.dir.path, done),
 			_ => done(Err(stencil_i18n::tr!(

@@ -1017,9 +1017,7 @@ impl Daemon {
 				let looking =
 					stencil_thread::Builder::new("tern-daemon-github-repo", stencil_thread::Qos::User)
 						.spawn(move || {
-							let dir = crate::pathlink::host_path(Path::new(&dir))
-								.unwrap_or_else(|| PathBuf::from(dir));
-							let repo = crate::github::repo_at(&dir);
+							let repo = crate::github::repo_at(&expand_home(&dir));
 							if running.end() {
 								send_git(&tx, id, &GitReply::GitHub(Ok(repo)));
 							}

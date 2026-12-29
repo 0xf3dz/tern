@@ -48,11 +48,7 @@ use tern_icons::Icon;
 use super::{Tern, services::Capability};
 use crate::{
 	github::{Act, Fail, Page, Query, Repo, Slot, State, Target, model},
-	session::{
-		GitHubBlock, Pane,
-		file::Where,
-		hosts::{host_of, on_this_machine},
-	},
+	session::{GitHubBlock, Pane, file::Where, hosts::on_this_machine},
 };
 
 /// The toolbar, the state card and what every page shares.
@@ -703,20 +699,32 @@ pub fn list(app: &mut Tern, page: Page) {
 	app.github_finding = None;
 	let repo = match app.session.focused() {
 		Some(pane) if let Some(block) = pane.github() => Some(block.target.repo().clone()),
-		Some(pane) if on_this_machine(host_of(pane.id)) => crate::github::repo_at(&pane.dir.path),
-		Some(pane) => {
-			let pane = pane.id;
-			let (tx, rx) = flume::bounded(1);
-			let wake = app.service_wake(Capability::GitHub);
-			app.github_finding = Some(Finding { pane, page, rx });
-			app.session.find_github(
-				pane,
-				Box::new(move |found| {
-					let _ = tx.send(found);
-					wake.wake();
-				}),
-			);
-			return;
+		Some(pane) => match super::git::pane_host(app, pane) {
+			Ok(host) if on_this_machine(host) => crate::github::repo_at(&pane.dir.path),
+			Ok(host) => {
+				let pane = pane.id;
+				let (tx, rx) = flume::bounded(1);
+				let wake = app.service_wake(Capability::GitHub);
+				app.github_finding = Some(Finding { pane, page, rx });
+				app.session.find_github(
+					host,
+					pane,
+					Box::new(move |found| {
+						let _ = tx.send(found);
+						wake.wake();
+					}),
+				);
+				return;
+			},
+			Err(why) => {
+				stencil_kit::toast_level(
+					&mut app.ui,
+					ToastLevel::Error,
+					&tr!("github.cannot_find_repo"),
+					&why,
+				);
+				return;
+			},
 		},
 		None => None,
 	};
@@ -955,7 +963,7 @@ mod tests {
 			let app = window.app();
 			app.session.new_tab_in(dir.to_owned());
 			let id = app.session.focus_id().expect("a pane");
-			assert!(!super::on_this_machine(super::host_of(id)));
+			assert!(!super::on_this_machine(crate::session::hosts::host_of(id)));
 			app.render();
 			id
 		};
