@@ -352,11 +352,15 @@ not_maximized() { ! maximized; }
 fills_screen() { ((x1 == 0 && y1 == 0 && w1 == 1920 && h1 == 1200)); }
 copied() { [[ -n "$clip" && "$clip" == *x11-ok* && "$clip" != x11-paste ]]; }
 window_closed() { ! xwininfo -id "$1" >/dev/null 2>&1; }
+geometry_is() { [[ $(geometry "$1") == "$2" ]]; }
 
 # Closing through Tern's title bar must save the new origin before detaching.
 reopens_at_closed_place() {
 	local win=$1 before after reopened
 	timeout 5 xdotool windowactivate --sync "$win" || return 1
+	if maximized; then
+		ctl_log click .csd-max && wait_display not_maximized || return 1
+	fi
 	timeout 5 xdotool windowmove --sync -- "$win" -120 76 || return 1
 	before=$(geometry "$win") || return 1
 	[[ "$before" == "-120 76 "* ]] || return 1
@@ -367,6 +371,8 @@ reopens_at_closed_place() {
 	rm -f "$x11_sock"
 	"$tern" --control "$x11_sock" --out "$out/x11" >"$out/tern-x11-reopen.log" 2>&1 &
 	reopened=$(timeout 10 xdotool search --sync --onlyvisible --all --pid "$!" --class '^so\.stencil\.tern$') || return 1
+	# The window shows before the daemon's welcome places it.
+	wait_display geometry_is "$reopened" "$before"
 	after=$(geometry "$reopened") || return 1
 	printf 'closed at: %s\nreopened at: %s\n' "$before" "$after" >"$out/x11-reopen.txt"
 	[[ "$after" == "$before" ]]
