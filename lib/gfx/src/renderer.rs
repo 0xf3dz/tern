@@ -1133,7 +1133,8 @@ pub struct Renderer {
 	/// [`Self::pipelines_landed`] to report once a background shader lands.
 	#[cfg(native)]
 	pending_pipeline_epoch:   Option<u64>,
-	/// Only windows that can wake on completion defer changes to MSAA.
+	/// Only windows that can wake on completion draw without MSAA until its
+	/// pipelines are built.
 	#[cfg(native)]
 	window_msaa:              OnceLock<WindowMsaa>,
 }
@@ -1144,8 +1145,10 @@ pub struct Renderer {
 struct WindowMsaa {
 	/// Wakes this window alone: no other waits for its pipelines.
 	wake:     Arc<dyn Fn() + Send + Sync>,
-	/// Whether it drew a frame, which can stay on screen meanwhile.
+	/// Whether it drew a frame, which tells `direct`.
 	drawn:    bool,
+	/// The sample count asked for before that frame, which starts its build.
+	first:    Option<u32>,
 	/// The drawable's format if that frame drew straight into it
 	/// ([`Compose::Drawable`]).
 	direct:   Option<Format>,
@@ -1158,6 +1161,7 @@ impl std::fmt::Debug for WindowMsaa {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("WindowMsaa")
 			.field("drawn", &self.drawn)
+			.field("first", &self.first)
 			.field("direct", &self.direct)
 			.field("building", &self.building)
 			.finish_non_exhaustive()
@@ -1173,8 +1177,13 @@ impl WindowMsaa {
 	/// The pipelines for `samples` samples once they are built. One build runs
 	/// at a time, whatever the setting does meanwhile: a change waits for it,
 	/// then takes its pipelines or starts its own. Switching back and forth
-	/// queues nothing.
+	/// queues nothing. Before the window's first frame, [`Self::drew`] starts
+	/// it.
 	fn request(&mut self, gpu: &Gpu, samples: u32) -> Option<Raster> {
+		if !self.drawn {
+			self.first = Some(samples);
+			return None;
+		}
 		if let Some(rx) = &self.building {
 			match rx.try_recv() {
 				Err(flume::TryRecvError::Empty) => return None,
@@ -1214,6 +1223,16 @@ impl WindowMsaa {
 			}
 		});
 		None
+	}
+
+	/// Notes a frame drawn straight into a drawable of format `direct`, or
+	/// not, and starts the build its first frame did not wait for.
+	fn drew(&mut self, gpu: &Gpu, direct: Option<Format>) {
+		self.drawn = true;
+		self.direct = direct;
+		if let Some(samples) = self.first.take() {
+			self.request(gpu, samples);
+		}
 	}
 }
 
@@ -3600,10 +3619,11 @@ impl Renderer {
 			// Drop pipelines that landed for a setting since undone, but let a
 			// build under way finish: a later change may want it.
 			#[cfg(native)]
-			if let Some(window) = self.window_msaa.get_mut()
-				&& window.landed()
-			{
-				window.building = None;
+			if let Some(window) = self.window_msaa.get_mut() {
+				window.first = None;
+				if window.landed() {
+					window.building = None;
+				}
 			}
 			return (wanted, None);
 		}
@@ -3612,12 +3632,11 @@ impl Renderer {
 		#[cfg(native)]
 		if !gpu.device.info().api.is_gl()
 			&& let Some(window) = self.window_msaa.get_mut()
-			&& window.drawn
 		{
 			let raster = window.request(gpu, wanted);
 			return (if raster.is_some() { wanted } else { current }, raster);
 		}
-		// Startup and offscreen renders need the requested edges right away.
+		// Offscreen renders need the requested edges right away.
 		(wanted, Some(self.sh.pipes.multisampled(&gpu.device, wanted)))
 	}
 
@@ -3625,10 +3644,10 @@ impl Renderer {
 	/// and the MSAA sample count ([`RenderOptions::msaa`], lowered to what
 	/// the GPU supports: [`Self::samples`]). A change redraws everything the
 	/// next frame (cached layer rasters hold the old edges); an unchanged call
-	/// is free, so drivers call it every frame. A window drawing already keeps
-	/// its sample count until the pipelines of a new one are built, except to
-	/// switch MSAA off, or on OpenGL. It also takes the fragment canvas
-	/// cache policy ([`RenderOptions::fragment_retain_bytes`],
+	/// is free, so drivers call it every frame. A window keeps its sample
+	/// count (one, as it opens) until the pipelines of a new one are built,
+	/// except to switch MSAA off, or on OpenGL. It also takes the fragment
+	/// canvas cache policy ([`RenderOptions::fragment_retain_bytes`],
 	/// [`RenderOptions::fragment_retain_age`],
 	/// [`RenderOptions::planner_lanes`]).
 	pub fn set_options(&mut self, gpu: &Gpu, options: &RenderOptions) {
@@ -3817,6 +3836,7 @@ impl Renderer {
 		self.window_msaa.get_or_init(|| WindowMsaa {
 			wake:     wake.clone(),
 			drawn:    false,
+			first:    None,
 			direct:   None,
 			building: None,
 		});
@@ -4710,8 +4730,7 @@ impl Renderer {
 		if placement.opaque.is_some()
 			&& let Some(window) = self.window_msaa.get_mut()
 		{
-			window.drawn = true;
-			window.direct = matches!(compose, Compose::Drawable { .. }).then_some(format);
+			window.drew(gpu, matches!(compose, Compose::Drawable { .. }).then_some(format));
 		}
 		let ms = ms_since;
 		let start = web_time::Instant::now();
@@ -5700,7 +5719,8 @@ mod tests {
 			(renderer, woken)
 		};
 		let (mut renderer, woken) = window(&gpu);
-		let (_other, other_woken) = window(&gpu);
+		let (mut other, other_woken) = window(&gpu);
+		let (mut opening, opening_woken) = window(&gpu);
 		let mut scene = Scene::new(Rgba8::TRANSPARENT);
 		scene.fill(Rect::new(0.0, 0.0, 8.0, 8.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
 		let draw = |renderer: &mut Renderer| {
@@ -5747,6 +5767,17 @@ mod tests {
 		draw(&mut renderer);
 		assert!(woken.is_empty() && !renderer.pipelines_landed());
 
+		// A window opening with MSAA on shows its first frame without it.
+		opening.set_options(&gpu, &on);
+		assert_eq!(opening.samples(), 1, "the first frame waited for MSAA");
+		draw(&mut opening);
+		building(&opening);
+		// Switched off before the first frame: nothing to build.
+		other.set_options(&gpu, &on);
+		other.set_options(&gpu, &off);
+		draw(&mut other);
+		assert!(other.window_msaa.get().unwrap().building.is_none(), "a build no frame needs");
+
 		let epoch = renderer.sh.pipes.ready_epoch();
 		drop(open);
 		woken.recv_timeout(PATIENCE).unwrap();
@@ -5759,6 +5790,10 @@ mod tests {
 		assert_eq!(renderer.samples(), samples);
 		assert!(!renderer.pipelines_landed());
 		draw(&mut renderer);
+		opening_woken.recv_timeout(PATIENCE).unwrap();
+		opening.set_options(&gpu, &on);
+		assert_eq!(opening.samples(), samples);
+		draw(&mut opening);
 
 		// Switched off meanwhile: what lands then is dropped, not drawn with.
 		let lower = supported_samples(&gpu, samples - 1);
