@@ -99,8 +99,11 @@ use stencil_ui::{
 };
 use stencil_window::grammar::{Grammar, OnOff};
 use tern_icons::Icon;
+#[cfg(native)]
 use tern_plugins::replica::slots::Slot;
 
+#[cfg(native)]
+use super::replica::mount::rehost;
 use super::{
 	Tern, account,
 	commands::Command,
@@ -109,7 +112,6 @@ use super::{
 	guard::{self, Target},
 	hosts, inbox, menus, palette, place, prefs,
 	reactive::{self, Change, Phase, Reaction},
-	replica::mount::rehost,
 	stage,
 	tabbar::{self, TabRow},
 	touch::{self, Haptic},
@@ -937,12 +939,15 @@ pub fn apply(app: &mut Tern) {
 			app.ui.append(strip, bell);
 		}
 	}
-	let panels = if on {
-		slot(&app.ui, "tn-dw-panels")
-	} else {
-		app.regions.sidebar
-	};
-	rehost(&mut app.ui, Slot::Sidebar, panels);
+	#[cfg(native)]
+	{
+		let panels = if on {
+			slot(&app.ui, "tn-dw-panels")
+		} else {
+			app.regions.sidebar
+		};
+		rehost(&mut app.ui, Slot::Sidebar, panels);
+	}
 	let sheet = prefs::root(app);
 	let to = if on { app.ui.body() } else { app.stage.root() };
 	app.ui.append(to, sheet);
