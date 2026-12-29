@@ -29,6 +29,8 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- A window could freeze for seconds when very many animated labels or indicators showed in one place
+
 #### omp & agent chats
 
 - omp's questions rise out of the composer like approvals and secret prompts, instead of a tinted card at the end of the chat (needs the latest omp)
