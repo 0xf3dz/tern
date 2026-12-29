@@ -35,6 +35,9 @@ versions (`src/changelog.rs`).
 #### iOS & Android
 
 - Plugin panels made for the sidebar never showed on phones; they're now in the drawer, under the sessions
+#### Tabs
+
+- Dragging the side tabs' edge stuttered with long chats open
 
 ## 1.0.6
 
