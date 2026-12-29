@@ -37,6 +37,7 @@ versions (`src/changelog.rs`).
 - Turning on MSAA or changing its level in Settings › Advanced › Rendering could freeze Tern for several seconds when it draws with OpenGL
 - On Linux and Windows, Tern could freeze when its window changed size while a slow graphics driver was still showing a frame
 - Opening the first browser block could freeze Tern on Linux for several seconds on a busy machine
+- Closing or switching away from a video or audio file could freeze the window
 
 #### omp & agent chats
 
