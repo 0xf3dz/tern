@@ -35,6 +35,7 @@ versions (`src/changelog.rs`).
 - Chats and surfaces that give an element `display: contents` or `inline` could freeze the window or miss updates inside it
 - With MSAA on in Settings › Advanced › Rendering, windows could freeze for several seconds as they opened, above all after an update
 - Turning on MSAA or changing its level in Settings › Advanced › Rendering could freeze Tern for several seconds when it draws with OpenGL
+- On Linux and Windows, Tern could freeze when its window changed size while a slow graphics driver was still showing a frame
 
 #### omp & agent chats
 
