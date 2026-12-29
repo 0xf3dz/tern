@@ -211,6 +211,7 @@ pub use style::{Cascade, DeclStatus, InheritedTrace, TracedBlock, TracedDeclarat
 pub use tree::{
 	AttrValue, Dirty, Document, ElementState, ImageKey, Node, NodeId, NodeKind, Nodes, Tag,
 };
+pub use visibility::ItemMeasure;
 pub use wheel_scroll::WheelScroll;
 
 /// Helpers reached through `$crate` by `ui!`, `sheet!` and `css!`.
