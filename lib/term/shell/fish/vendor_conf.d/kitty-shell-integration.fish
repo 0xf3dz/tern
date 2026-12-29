@@ -364,6 +364,7 @@ function __ksi_resume --description "Runs the command the terminal resumes in th
 	# Before the first prompt only `full` gives a command its own group.
 	set --local mode interactive
 	status is-full-job-control; and set mode full
+	status is-no-job-control; and set mode none
 	status job-control full
 	command $resolved $args[2..-1]
 	set --local code $status
