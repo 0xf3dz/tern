@@ -481,7 +481,7 @@ The accessibility tree is built the way a browser maps HTML and WAI-ARIA, update
 
 - Every process writes a log file; `STENCIL_TRACE` at launch or `trace start` / `trace stop` over the control protocol writes a Chrome trace for [ui.perfetto.dev](https://ui.perfetto.dev).
 - Spans cover style, layout, paint, hit testing, animation, accessibility, the PTY read and parse path and shaping.
-- `STENCIL_PERF` prints frame timing; Tern's background profiling (Settings › Advanced, off by default) feeds `tern perf`.
+- `STENCIL_PERF` prints frame timing; Tern's background profiling (Settings › Advanced, off by default) feeds `tern perf`, and can send a digest to your own endpoint every 12 hours.
 - Panics leave a bounded crash report; Tern also reports freezes on desktop.
 
 ### Web and mobile
