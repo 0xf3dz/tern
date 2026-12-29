@@ -21,6 +21,9 @@ versions (`src/changelog.rs`).
 - Hibernated omp panes timed out on wake with "The program did not resume" in fish
 - Hibernation no longer stops a chat when the pane switched to a shell Tern cannot resume it through.
 - A chat started as `omp "PROMPT"` no longer gets its first prompt again when it wakes, reopens after a restart, or is forked
+#### Windows
+
+- Windows could reopen across two displays with different scaling after a restart or update
 
 ## 1.0.6
 
