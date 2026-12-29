@@ -13,41 +13,50 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Plain-text `tern capture --scrollback` uses less memory on long terminal histories without embedded surfaces
+
 ### Fixed
 
-#### omp & agent chats
-
-- Running `/fork` from an omp chat in Bash could leave the new pane blank when ble.sh attached from `.bashrc`.
-- Hibernated omp panes timed out on wake with "The program did not resume" in fish
-- Hibernation no longer stops a chat when the pane switched to a shell Tern cannot resume it through.
-- A chat started as `omp "PROMPT"` no longer gets its first prompt again when it wakes, reopens after a restart, or is forked
-#### Windows
-
-- Windows could reopen across two displays with different scaling after a restart or update
-- Closing the last window now remembers its position for the next launch.
-#### Remote
-
-- **Hibernate idle panes** could show the host’s old setting after reconnecting
-#### Plugins
-
-- Plugin-defined command lenses now work in `tern plugin test` and after `plugins load` in headless Tern.
-- The browser tool could list or open browser blocks in the first Tern window instead of the window containing the omp pane.
-#### iOS & Android
-
-- Plugin panels made for the sidebar never showed on phones; they're now in the drawer, under the sessions
-#### Tabs
-
-- Dragging the side tabs' edge stuttered with long chats open
-- The cursor no longer flickers when it rests on the outer edge of a chat’s scrollbar.
-- Long provider lists in omp’s `/model` dropdown now scroll so every provider is reachable
 - Files show their code again with the minimap on
 - List pull requests, List issues and List Actions runs open from a pane on a remote host, once Tern is updated there too
 - Terminal file hover previews now recognize scripts without extensions from their shebang, just like the editor
 - `ls` aliased to `eza -al` shows the listing table instead of pieces of rows as files
 - Hibernating a pane with long scrollback or opening the Clear confirmation on a phone could spike memory usage
-### Changed
 
-- Plain-text `tern capture --scrollback` uses less memory on long terminal histories without embedded surfaces
+#### omp & agent chats
+
+- A chat started as `omp "PROMPT"` no longer gets its first prompt again when it wakes, reopens after a restart, or is forked
+- Hibernated omp panes timed out on wake with "The program did not resume" in fish
+- Hibernation no longer stops a chat when the pane switched to a shell Tern cannot resume it through
+- Running `/fork` from an omp chat in Bash could leave the new pane blank when ble.sh attached from `.bashrc`
+- The browser tool could list or open browser blocks in the first Tern window instead of the window containing the omp pane
+- A streaming SVG diagram with many unmatched closing tags could make the chat freeze
+- Viewing many SVG figures could leave Tern using more memory even after you closed the chat
+- Long provider lists in omp's `/model` dropdown now scroll so every provider is reachable
+- The cursor no longer flickers when it rests on the outer edge of a chat's scrollbar
+
+#### Tabs
+
+- Dragging the side tabs' edge stuttered with long chats open
+- Closing the last window now remembers its position for the next launch
+
+#### Plugins
+
+- Plugin-defined command lenses now work in `tern plugin test` and after `plugins load` in headless Tern
+
+#### Remote
+
+- **Hibernate idle panes** could show the host's old setting after reconnecting
+
+#### Windows
+
+- Windows could reopen across two displays with different scaling after a restart or update
+
+#### iOS & Android
+
+- Plugin panels made for the sidebar never showed on phones; they're now in the drawer, under the sessions
 
 ## 1.0.6
 
@@ -92,17 +101,6 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Code blocks in Reader and Spine chats show a language icon, with Copy and Run sliding out on hover in Spine
-- Antigravity's model picker offered thinking levels the highlighted model doesn't have, and picking it could warn about a missing effort level
-- Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
-- Viewing many SVG figures could leave Tern using more memory even after you closed the chat
-- Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
-- Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
-- A streaming SVG diagram with many unmatched closing tags could make the chat freeze
-- The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
-
-#### Plugins
-
-- Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
 
 #### Tabs
 
