@@ -18,6 +18,10 @@ versions (`src/changelog.rs`).
 - Each tab remembers its own Files pane width
 - Relayout on close also evens out the blocks left behind when one is parked or moved to another tab, session or window
 
+#### Carly
+
+- Her voice follows your preferences in `USER.md`, talks about one task at a time, and passes on your yes or no instead of answering for you
+
 ## 1.0.7
 
 ### Changed
