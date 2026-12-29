@@ -29,6 +29,8 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Closing or switching away from a video or audio file could freeze the window
+
 #### omp & agent chats
 
 - omp's questions rise out of the composer like approvals and secret prompts, instead of a tinted card at the end of the chat (needs the latest omp)
