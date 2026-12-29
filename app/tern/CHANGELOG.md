@@ -39,6 +39,7 @@ versions (`src/changelog.rs`).
 - Opening the first browser block could freeze Tern on Linux for several seconds on a busy machine
 - Closing or switching away from a video or audio file could freeze the window
 - A plugin reading its saved values while the disk was slow to answer could freeze the window
+- A plugin that loads its modules inside a handler could freeze the window while the disk was slow to answer
 
 #### omp & agent chats
 
