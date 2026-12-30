@@ -23,6 +23,8 @@ use bytes::Bytes;
 use flume::Sender;
 use noq::{RecvStream, SendStream};
 use parking_lot::Mutex;
+#[cfg(desktop)]
+use rustls::NamedGroup;
 use stencil_hash::HashMap;
 #[cfg(desktop)]
 use stencil_net::PathKind;
@@ -543,6 +545,11 @@ pub fn connect(spec: &HostSpec) -> Result<(Client, Welcome), ConnectError> {
 /// # Errors
 /// See [`ConnectError`].
 pub fn connect_with(spec: &HostSpec, options: &Options) -> Result<(Client, Welcome), ConnectError> {
+	#[cfg(unix)]
+	if spec.is_demo() {
+		return crate::daemon::demo::connect(&options.window, options.every)
+			.map_err(ConnectError::unreachable);
+	}
 	let known = KnownHosts::at(&options.known_hosts);
 	let link = Link::new(spec, options, &known);
 	let (pinned, seen, trusted) = (link.pinned.clone(), Arc::clone(&link.seen), link.trusted());
@@ -664,6 +671,8 @@ pub(super) struct PathSeen {
 	/// How long after the login it was on a direct path (zero when it
 	/// logged in on one); `None` when it was not within the wait.
 	pub direct_after: Option<Duration>,
+	/// The key exchange the connection's handshake agreed on.
+	pub key_exchange: Option<NamedGroup>,
 }
 
 /// [`probe`], then, with `watch`, waits up to it for the connection to be
@@ -702,8 +711,9 @@ pub(super) fn probe_with(
 #[cfg(desktop)]
 async fn direct_within(conn: &Conn, within: Duration) -> PathSeen {
 	let at_login = conn.path();
+	let key_exchange = conn.key_exchange();
 	if at_login == PathKind::Direct {
-		return PathSeen { at_login, direct_after: Some(Duration::ZERO) };
+		return PathSeen { at_login, direct_after: Some(Duration::ZERO), key_exchange };
 	}
 	let start = tokio::time::Instant::now();
 	let mut changes = conn.path_changes();
@@ -716,7 +726,8 @@ async fn direct_within(conn: &Conn, within: Duration) -> PathSeen {
 		true
 	})
 	.await;
-	PathSeen { at_login, direct_after: matches!(moved, Ok(true)).then(|| start.elapsed()) }
+	let direct_after = matches!(moved, Ok(true)).then(|| start.elapsed());
+	PathSeen { at_login, direct_after, key_exchange }
 }
 
 /// Logs in to `spec`'s service asking to update it, and runs `then` on the
